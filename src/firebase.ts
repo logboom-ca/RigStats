@@ -92,21 +92,14 @@ if (isFirebaseConfigured) {
 
   // Initialize Firestore with multi-tab IndexedDB persistent local cache for true offline-first PWA behavior
   try {
-    dbInstance = initializeFirestore(
-      appInstance,
-      {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch {
-    // Fallback if Firestore was already initialized during a hot module reload
-    dbInstance = firebaseConfig.firestoreDatabaseId
-      ? getFirestore(appInstance, firebaseConfig.firestoreDatabaseId)
-      : getFirestore(appInstance);
-  }
+  dbInstance = initializeFirestore(appInstance, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  });
+} catch {
+  dbInstance = getFirestore(appInstance);
+}
 }
 
 export const app = appInstance;
