@@ -2,6 +2,7 @@ import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
 import {
   browserLocalPersistence,
   browserPopupRedirectResolver,
+  browserSessionPersistence,
   getAuth,
   GoogleAuthProvider,
   indexedDBLocalPersistence,
@@ -74,10 +75,15 @@ let authInstance: Auth | null = null;
 if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-  // Explicitly prioritize IndexedDB persistence (with localStorage fallback) for offline-first PWA sessions
+  // Explicitly prioritize IndexedDB persistence (with localStorage and session fallbacks)
+  // for offline-first PWA sessions so signInWithPopup can run synchronously inside click handlers
   try {
     authInstance = initializeAuth(appInstance, {
-      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+      persistence: [
+        indexedDBLocalPersistence,
+        browserLocalPersistence,
+        browserSessionPersistence,
+      ],
       popupRedirectResolver: browserPopupRedirectResolver,
     });
   } catch {
@@ -111,8 +117,9 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 /**
- * Guarantees IndexedDB (or localStorage fallback) persistence is active prior to sign-in
- * so PWA users remain signed in across app restarts and offline periods.
+ * Guarantees IndexedDB (or localStorage fallback) persistence is active for Email/Password
+ * sign-in flows. Avoid awaiting this immediately before signInWithPopup, because an async
+ * boundary breaks synchronous user-gesture popup allowance on mobile Safari and PWAs.
  */
 export async function ensurePersistentAuth(): Promise<void> {
   if (!auth) return;

@@ -1,10 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
+  browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   type User,
@@ -12,9 +15,20 @@ import {
 import {
   auth,
   ensurePersistentAuth,
+  firebaseConfig,
   googleProvider,
   isFirebaseConfigured,
 } from '../firebase';
+import {
+  clearPendingGoogleRedirect,
+  detectAuthEnvironment,
+  formatGoogleAuthError,
+  getPendingGoogleRedirect,
+  markPendingGoogleRedirect,
+  shouldFallbackToRedirect,
+  type AuthEnvironment,
+  type GoogleSignInMethod,
+} from '../utils/authEnvironment';
 import {
   batchAssignExpensesToTripInCloud,
   batchImportExpensesToCloud,
@@ -78,6 +92,10 @@ interface AppContextValue {
   isFirebaseReady: boolean;
   user: User | null;
   authLoading: boolean;
+  authEnvironment: AuthEnvironment;
+  completingGoogleRedirect: boolean;
+  authRedirectError: string | null;
+  clearAuthRedirectError: () => void;
   needsEmailVerification: boolean;
   driverDisplayName: string;
   // Connectivity & Sync
@@ -91,7 +109,7 @@ interface AppContextValue {
   expenses: Expense[];
   trips: Trip[];
   // Auth actions
-  signInGoogle: () => Promise<void>;
+  signInGoogle: (options?: { method?: 'auto' | GoogleSignInMethod }) => Promise<GoogleSignInMethod>;
   signInEmail: (email: string, password: string) => Promise<void>;
   signUpEmail: (name: string, email: string, password: string) => Promise<void>;
   refreshVerification: () => Promise<boolean>;
@@ -185,8 +203,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return 'demo';
   });
 
+  const authEnvironment = useMemo(() => detectAuthEnvironment(firebaseConfig.authDomain), []);
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
+  const [completingGoogleRedirect, setCompletingGoogleRedirect] = useState<boolean>(() =>
+    Boolean(isFirebaseConfigured && getPendingGoogleRedirect())
+  );
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
   const [garage, setGarage] = useState<Garage | null>(null);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
@@ -197,6 +220,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [dataLoading, setDataLoading] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const clearAuthRedirectError = useCallback(() => {
+    setAuthRedirectError(null);
+  }, []);
 
   const pushToast = useCallback((text: string, variant: ToastMessage['variant'] = 'success') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -259,16 +286,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [pushToast]
   );
 
-  // Firebase Auth listener — restores persistent IndexedDB session automatically (even offline)
+  // Firebase Auth listener + Google redirect completion on reload (PWA / mobile / popup fallback)
   useEffect(() => {
     if (!auth || !isFirebaseConfigured) {
       setAuthLoading(false);
+      setCompletingGoogleRedirect(false);
       return;
     }
+
+    const activeAuth = auth;
+    let cancelled = false;
     let handledInitialRestore = false;
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
+    let authStateSettled = false;
+    let redirectSettled = false;
+
+    const finishLoadingIfReady = () => {
+      if (!cancelled && authStateSettled && redirectSettled) {
+        setAuthLoading(false);
+      }
+    };
+
+    const unsub = onAuthStateChanged(activeAuth, (fbUser) => {
+      if (cancelled) return;
       setUser(fbUser);
-      setAuthLoading(false);
+      authStateSettled = true;
+      finishLoadingIfReady();
 
       if (!handledInitialRestore) {
         handledInitialRestore = true;
@@ -285,8 +327,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
     });
-    return () => unsub();
-  }, []);
+
+    const resolveRedirect = async () => {
+      const pendingRedirect = getPendingGoogleRedirect();
+      if (pendingRedirect) {
+        setCompletingGoogleRedirect(true);
+      }
+
+      try {
+        const result = await getRedirectResult(activeAuth, browserPopupRedirectResolver);
+        if (cancelled) return;
+
+        if (result?.user) {
+          clearPendingGoogleRedirect();
+          setAuthRedirectError(null);
+          setModeState('cloud');
+          try {
+            localStorage.setItem(MODE_STORAGE_KEY, 'cloud');
+          } catch {
+            // ignore storage errors
+          }
+          pushToast('Signed in with Google — persistent Cloud Sync active.');
+        } else if (pendingRedirect) {
+          await activeAuth.authStateReady();
+          if (cancelled) return;
+          clearPendingGoogleRedirect();
+
+          if (activeAuth.currentUser) {
+            setAuthRedirectError(null);
+            setModeState('cloud');
+            try {
+              localStorage.setItem(MODE_STORAGE_KEY, 'cloud');
+            } catch {
+              // ignore storage errors
+            }
+          } else {
+            const msg = authEnvironment.isSameOriginAuthDomain
+              ? 'Google redirect sign-in did not complete. Please try again or sign in with Email & Password.'
+              : 'Google redirect sign-in returned without a session. Your browser may be blocking cross-site sign-in storage in this mode — try Popup Sign-In below or sign in with Email & Password.';
+            setAuthRedirectError(msg);
+            pushToast('Google redirect sign-in could not complete. See Settings to retry.', 'error');
+          }
+        }
+      } catch (err) {
+        if (cancelled) return;
+        clearPendingGoogleRedirect();
+        if (pendingRedirect) {
+          const msg = formatGoogleAuthError(err, authEnvironment);
+          setAuthRedirectError(msg);
+          pushToast(msg, 'error');
+        }
+      } finally {
+        if (!cancelled) {
+          setCompletingGoogleRedirect(false);
+          redirectSettled = true;
+          finishLoadingIfReady();
+        }
+      }
+    };
+
+    void resolveRedirect();
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [authEnvironment, pushToast]);
 
   const needsEmailVerification = Boolean(
     mode === 'cloud' && user && !user.emailVerified
@@ -448,13 +554,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [mode, user]);
 
   // --- Auth Actions ---
-  const signInGoogle = useCallback(async () => {
-    if (!auth) throw new Error('Firebase Auth is not initialized.');
-    await ensurePersistentAuth();
-    await signInWithPopup(auth, googleProvider);
-    setMode('cloud');
-    pushToast('Signed in with Google — persistent Cloud Sync active.');
-  }, [setMode, pushToast]);
+  const signInGoogle = useCallback(
+    async (options?: { method?: 'auto' | GoogleSignInMethod }): Promise<GoogleSignInMethod> => {
+      if (!auth) throw new Error('Firebase Auth is not initialized.');
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw new Error(
+          'You are currently offline. Connect to the internet to sign in with Google.'
+        );
+      }
+
+      setAuthRedirectError(null);
+      const env = detectAuthEnvironment(firebaseConfig.authDomain);
+      const requestedMethod = options?.method ?? 'auto';
+      const useRedirectFirst =
+        requestedMethod === 'redirect' ||
+        (requestedMethod === 'auto' && env.preferredGoogleMethod === 'redirect');
+
+      if (useRedirectFirst) {
+        if (!env.canFallbackToRedirect) {
+          throw new Error(
+            'Redirect sign-in is not supported inside an embedded view. Use popup sign-in, or open the app directly in its own browser tab.'
+          );
+        }
+        markPendingGoogleRedirect(requestedMethod === 'redirect' ? 'manual' : 'preferred');
+        try {
+          await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+          return 'redirect';
+        } catch (err) {
+          clearPendingGoogleRedirect();
+          throw new Error(formatGoogleAuthError(err, env));
+        }
+      }
+
+      // IMPORTANT: Call signInWithPopup synchronously (no preceding await) so mobile browsers,
+      // Safari, and installed PWAs preserve the user-gesture token and allow the popup window.
+      // Persistence is already configured at initializeAuth() time.
+      try {
+        await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+        clearPendingGoogleRedirect();
+        setMode('cloud');
+        pushToast('Signed in with Google — persistent Cloud Sync active.');
+        return 'popup';
+      } catch (err) {
+        if (
+          requestedMethod === 'auto' &&
+          shouldFallbackToRedirect(err) &&
+          env.canFallbackToRedirect
+        ) {
+          markPendingGoogleRedirect('fallback');
+          pushToast('Popup was blocked — continuing with Google redirect…', 'info');
+          try {
+            await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+            return 'redirect';
+          } catch (redirectErr) {
+            clearPendingGoogleRedirect();
+            throw new Error(formatGoogleAuthError(redirectErr, env));
+          }
+        }
+        throw new Error(formatGoogleAuthError(err, env));
+      }
+    },
+    [setMode, pushToast]
+  );
 
   const signInEmail = useCallback(
     async (email: string, password: string) => {
@@ -500,6 +661,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [pushToast]);
 
   const logout = useCallback(async () => {
+    clearPendingGoogleRedirect();
+    setAuthRedirectError(null);
     if (auth) {
       await signOut(auth);
     }
@@ -947,6 +1110,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     isFirebaseReady: isFirebaseConfigured,
     user,
     authLoading,
+    authEnvironment,
+    completingGoogleRedirect,
+    authRedirectError,
+    clearAuthRedirectError,
     needsEmailVerification,
     driverDisplayName,
     isOnline,

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -61,9 +61,15 @@ const RigStatsMark: React.FC = () => (
 );
 
 export default function App() {
-  const { isOnline, driverDisplayName, toasts, dismissToast } = useApp();
+  const { isOnline, driverDisplayName, authRedirectError, toasts, dismissToast } = useApp();
 
   const [activeView, setActiveView] = useState<AppView>(getInitialAdaptiveView);
+
+  useEffect(() => {
+    if (authRedirectError) {
+      setActiveView('settings');
+    }
+  }, [authRedirectError]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [changelogOpen, setChangelogOpen] = useState(false);
