@@ -1,0 +1,411 @@
+{
+  "entities": {
+    "Garage": {
+      "title": "Garage",
+      "description": "Shared household garage containing vehicles and expense records.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the shared garage."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the garage owner."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (max 10) of verified household member UIDs."
+        },
+        "allowedEmails": {
+          "type": "array",
+          "description": "Owner-managed allowlist (max 10) of lowercase household email addresses permitted to join this garage."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": ["name", "ownerId", "memberUids", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolating email PII to the owning user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "activeGarageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "activeGarageId", "updatedAt"]
+    },
+    "Vehicle": {
+      "title": "Vehicle",
+      "description": "Tracked vehicle inside a household garage.",
+      "type": "object",
+      "properties": {
+        "garageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Synchronized household member UIDs (max 10) for secure list queries."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "year": {
+          "type": "number"
+        },
+        "make": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "fuelType": {
+          "type": "string",
+          "enum": ["Regular", "Mid", "Premium", "Diesel"]
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "initialOdometer": {
+          "type": "number"
+        },
+        "initialOdometerDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Optional YYYY-MM-DD baseline odometer anchor date."
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "garageId",
+        "ownerId",
+        "memberUids",
+        "name",
+        "year",
+        "make",
+        "model",
+        "fuelType",
+        "color",
+        "initialOdometer",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Fuel, maintenance, insurance, or operating expense logged for a vehicle.",
+      "type": "object",
+      "properties": {
+        "garageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Synchronized household member UIDs (max 10) for secure list queries."
+        },
+        "vehicleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "time": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "Optional 24-hour local transaction time (HH:MM)."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["fuel", "maintenance", "insurance", "operating"]
+        },
+        "odometer": {
+          "type": "number"
+        },
+        "totalCost": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["CAD", "USD"],
+          "description": "Optional currency code (defaults to CAD)."
+        },
+        "vendor": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "brand": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional station or service brand."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "Optional GPS latitude (-90 to 90)."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "Optional GPS longitude (-180 to 180)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "submittedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "submittedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "litres": {
+          "type": "number"
+        },
+        "pricePerLitre": {
+          "type": "number"
+        },
+        "isFullTank": {
+          "type": "boolean"
+        },
+        "fuelGrade": {
+          "type": "string",
+          "enum": ["Regular", "Mid", "Premium", "Diesel"]
+        },
+        "towing": {
+          "type": "boolean"
+        },
+        "subCategory": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "coverageMonths": {
+          "type": "number"
+        },
+        "tripId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional Trip ID linking a fuel or operating expense to a trip."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "garageId",
+        "ownerId",
+        "memberUids",
+        "vehicleId",
+        "date",
+        "type",
+        "odometer",
+        "totalCost",
+        "vendor",
+        "notes",
+        "submittedBy",
+        "submittedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Trip": {
+      "title": "Trip",
+      "description": "Dedicated road trip, business trip, towing trip, or personal trip grouping linked fuel and operating expenses.",
+      "type": "object",
+      "properties": {
+        "garageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Synchronized household member UIDs (max 10) for secure list queries."
+        },
+        "vehicleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["road_trip", "business", "towing", "personal"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"]
+        },
+        "startDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Optional YYYY-MM-DD trip end date."
+        },
+        "startOdometer": {
+          "type": "number",
+          "description": "Optional starting odometer reading in km."
+        },
+        "endOdometer": {
+          "type": "number",
+          "description": "Optional ending odometer reading in km."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "garageId",
+        "ownerId",
+        "memberUids",
+        "vehicleId",
+        "name",
+        "category",
+        "status",
+        "startDate",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/garages/{garageId}": {
+      "schema": { "$ref": "#/entities/Garage" },
+      "description": "Shared household garages."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles isolating PII (email) to the owner."
+    },
+    "/vehicles/{vehicleId}": {
+      "schema": { "$ref": "#/entities/Vehicle" },
+      "description": "Vehicles belonging to a household garage."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Vehicle operating cost entries (fuel, maintenance, insurance, operating)."
+    },
+    "/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/Trip" },
+      "description": "Trips grouping fuel and operating expenses for isolated reporting."
+    }
+  }
+}

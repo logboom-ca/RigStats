@@ -1,0 +1,1173 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Crosshair,
+  Fuel,
+  Loader2,
+  MapPin,
+  Receipt,
+  RefreshCw,
+  Route,
+  ShieldCheck,
+  Truck,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { IsoDateInput } from './IsoDateInput';
+import { getLatestOdometer } from '../utils/calculations';
+import {
+  findNearestLoggedStation,
+  formatCoordinates,
+  getLocalDateString,
+  getLocalTimeString,
+} from '../utils/telemetry';
+import {
+  CURRENCY_CODES,
+  FUEL_GRADES,
+  INSURANCE_OPERATING_SUBCATEGORIES,
+  MAINTENANCE_SUBCATEGORIES,
+  type CurrencyCode,
+  type Expense,
+  type ExpenseDraft,
+  type ExpenseType,
+  type FuelGrade,
+} from '../types';
+
+interface ExpenseFormProps {
+  initialExpense?: Expense | null;
+  defaultVehicleId?: string;
+  compact?: boolean;
+  onSuccess?: () => void;
+  onCancel?: () => void;
+}
+
+type FuelCalcField = 'litres' | 'pricePerLitre' | 'totalCost';
+type GpsState = 'idle' | 'locating' | 'locked' | 'unavailable';
+
+export const ExpenseForm: React.FC<ExpenseFormProps> = ({
+  initialExpense,
+  defaultVehicleId,
+  compact = false,
+  onSuccess,
+  onCancel,
+}) => {
+  const {
+    vehicles,
+    expenses,
+    trips,
+    driverDisplayName,
+    autoCaptureGps,
+    addExpense,
+    editExpense,
+  } = useApp();
+
+  const activeVehicles = useMemo(
+    () => vehicles.filter((v) => v.isActive !== false),
+    [vehicles]
+  );
+
+  const initialVehId =
+    initialExpense?.vehicleId ||
+    defaultVehicleId ||
+    activeVehicles[0]?.id ||
+    vehicles[0]?.id ||
+    '';
+
+  const [vehicleId, setVehicleId] = useState<string>(initialVehId);
+  const [type, setType] = useState<ExpenseType>(initialExpense?.type || 'fuel');
+  const [date, setDate] = useState<string>(initialExpense?.date || getLocalDateString());
+  const [time, setTime] = useState<string>(
+    initialExpense ? initialExpense.time || '' : getLocalTimeString()
+  );
+  const [odometer, setOdometer] = useState<string>(
+    initialExpense ? String(initialExpense.odometer) : ''
+  );
+  const [totalCost, setTotalCost] = useState<string>(
+    initialExpense ? initialExpense.totalCost.toFixed(2) : ''
+  );
+  const [currency, setCurrency] = useState<CurrencyCode>(initialExpense?.currency || 'CAD');
+  const [litres, setLitres] = useState<string>(
+    initialExpense?.litres !== undefined ? String(initialExpense.litres) : ''
+  );
+  const [pricePerLitre, setPricePerLitre] = useState<string>(
+    initialExpense?.pricePerLitre !== undefined ? String(initialExpense.pricePerLitre) : ''
+  );
+  const [isFullTank, setIsFullTank] = useState<boolean>(
+    initialExpense?.isFullTank !== undefined ? initialExpense.isFullTank : true
+  );
+  const [fuelGrade, setFuelGrade] = useState<FuelGrade>(
+    initialExpense?.fuelGrade ||
+      vehicles.find((v) => v.id === initialVehId)?.fuelType ||
+      'Regular'
+  );
+  const [towing, setTowing] = useState<boolean>(Boolean(initialExpense?.towing));
+  const [subCategory, setSubCategory] = useState<string>(
+    initialExpense?.subCategory ||
+      (initialExpense?.type === 'maintenance'
+        ? 'Oil Change'
+        : initialExpense?.type === 'insurance'
+        ? 'Insurance'
+        : 'Parking/Tolls')
+  );
+  const [coverageMonths, setCoverageMonths] = useState<string>(
+    initialExpense?.coverageMonths ? String(initialExpense.coverageMonths) : ''
+  );
+  const [vendor, setVendor] = useState<string>(initialExpense?.vendor || '');
+  const [brand, setBrand] = useState<string>(initialExpense?.brand || '');
+  const [latitude, setLatitude] = useState<string>(
+    initialExpense?.latitude !== undefined ? String(initialExpense.latitude) : ''
+  );
+  const [longitude, setLongitude] = useState<string>(
+    initialExpense?.longitude !== undefined ? String(initialExpense.longitude) : ''
+  );
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
+  const [gpsState, setGpsState] = useState<GpsState>(
+    initialExpense?.latitude !== undefined && initialExpense?.longitude !== undefined
+      ? 'locked'
+      : 'idle'
+  );
+  const [gpsHint, setGpsHint] = useState<string | null>(null);
+  const [showManualGps, setShowManualGps] = useState<boolean>(
+    Boolean(initialExpense?.latitude !== undefined || initialExpense?.longitude !== undefined)
+  );
+  const [notes, setNotes] = useState<string>(initialExpense?.notes || '');
+  const [tripId, setTripId] = useState<string>(initialExpense?.tripId || '');
+  const [tripTouchedByUser, setTripTouchedByUser] = useState<boolean>(Boolean(initialExpense));
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Tracks the last two user-edited numeric fuel fields for deterministic bi-directional auto-calc
+  const editedPairRef = useRef<FuelCalcField[]>(['litres', 'pricePerLitre']);
+  const autoGpsRequestedRef = useRef<boolean>(false);
+
+  const requestGpsFix = useCallback((isManualTrigger = false) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsState('unavailable');
+      if (isManualTrigger) {
+        setGpsHint('Location services are unavailable in this browser.');
+      }
+      return;
+    }
+
+    setGpsState('locating');
+    setGpsHint(null);
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lon = Number(pos.coords.longitude.toFixed(6));
+        setLatitude(String(lat));
+        setLongitude(String(lon));
+        setGpsAccuracy(
+          Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : null
+        );
+        setGpsState('locked');
+        setGpsHint(null);
+      },
+      (err) => {
+        setGpsState('unavailable');
+        if (isManualTrigger) {
+          setGpsHint(
+            err.code === err.PERMISSION_DENIED
+              ? 'Location permission denied — enter coordinates manually if needed.'
+              : 'Could not acquire GPS fix — enter manually or try again.'
+          );
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 9000,
+        maximumAge: 60_000,
+      }
+    );
+  }, []);
+
+  // Automatically prepopulate GPS when starting a fresh daily entry (controlled by autoCaptureGps preference)
+  useEffect(() => {
+    if (initialExpense || !autoCaptureGps || autoGpsRequestedRef.current) return;
+    autoGpsRequestedRef.current = true;
+    requestGpsFix(false);
+  }, [initialExpense, autoCaptureGps, requestGpsFix]);
+
+  useEffect(() => {
+    if (!vehicleId && activeVehicles[0]) {
+      setVehicleId(activeVehicles[0].id);
+    }
+  }, [vehicleId, activeVehicles]);
+
+  // Suggest default fuel grade when switching vehicle on a new entry
+  useEffect(() => {
+    if (initialExpense) return;
+    const veh = vehicles.find((v) => v.id === vehicleId);
+    if (veh) setFuelGrade(veh.fuelType);
+  }, [vehicleId, vehicles, initialExpense]);
+
+  const vehicleTrips = useMemo(
+    () => trips.filter((t) => t.vehicleId === vehicleId),
+    [trips, vehicleId]
+  );
+
+  const activeTripForVehicle = useMemo(
+    () => vehicleTrips.find((t) => t.status === 'active') || null,
+    [vehicleTrips]
+  );
+
+  // Auto-preselect the vehicle's active trip on new Fuel/Operating entries unless the user explicitly overrides
+  useEffect(() => {
+    if (initialExpense) return;
+    if (type !== 'fuel' && type !== 'operating') {
+      return;
+    }
+    if (!tripTouchedByUser) {
+      setTripId(activeTripForVehicle?.id || '');
+    } else if (tripId && !vehicleTrips.some((t) => t.id === tripId)) {
+      setTripId(activeTripForVehicle?.id || '');
+      setTripTouchedByUser(false);
+    }
+  }, [initialExpense, type, activeTripForVehicle, tripTouchedByUser, tripId, vehicleTrips]);
+
+  // Historical vendor & brand lists for native autocomplete
+  const knownVendors = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of expenses) {
+      if (e.vendor?.trim()) set.add(e.vendor.trim());
+    }
+    return Array.from(set).sort().slice(0, 40);
+  }, [expenses]);
+
+  const knownBrands = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of expenses) {
+      if (e.brand?.trim()) set.add(e.brand.trim());
+    }
+    return Array.from(set).sort().slice(0, 30);
+  }, [expenses]);
+
+  // Offline nearby-station match purely from the user's own historical GPS logs
+  const nearbyStation = useMemo(() => {
+    if (initialExpense) return null;
+    const latNum = parseFloat(latitude);
+    const lonNum = parseFloat(longitude);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lonNum)) return null;
+    const match = findNearestLoggedStation(latNum, lonNum, expenses, 250);
+    if (!match) return null;
+    // Hide suggestion once already applied
+    if (vendor.trim() === match.vendor && (!match.brand || brand.trim() === match.brand)) {
+      return null;
+    }
+    return match;
+  }, [initialExpense, latitude, longitude, expenses, vendor, brand]);
+
+  const handleSetNow = () => {
+    setDate(getLocalDateString());
+    setTime(getLocalTimeString());
+  };
+
+  const handleClearGps = () => {
+    setLatitude('');
+    setLongitude('');
+    setGpsAccuracy(null);
+    setGpsState('idle');
+    setGpsHint(null);
+  };
+
+  // Update default subCategory cleanly when switching category type
+  const handleTypeChange = (nextType: ExpenseType) => {
+    setType(nextType);
+    if (nextType === 'maintenance') {
+      if (!MAINTENANCE_SUBCATEGORIES.includes(subCategory as never)) {
+        setSubCategory('Oil Change');
+      }
+    } else if (nextType === 'insurance') {
+      setSubCategory('Insurance');
+      if (!coverageMonths) setCoverageMonths('12');
+    } else if (nextType === 'operating') {
+      if (
+        !INSURANCE_OPERATING_SUBCATEGORIES.includes(subCategory as never) ||
+        subCategory === 'Insurance'
+      ) {
+        setSubCategory('Parking/Tolls');
+      }
+    }
+  };
+
+  const latestOdoHint = useMemo(() => {
+    const veh = vehicles.find((v) => v.id === vehicleId);
+    return getLatestOdometer(expenses, vehicleId, veh?.initialOdometer || 0);
+  }, [expenses, vehicles, vehicleId]);
+
+  const handleFuelNumberChange = (field: FuelCalcField, raw: string) => {
+    const nextPair = [field, ...editedPairRef.current.filter((f) => f !== field)].slice(
+      0,
+      2
+    ) as FuelCalcField[];
+    editedPairRef.current = nextPair;
+
+    const lStr = field === 'litres' ? raw : litres;
+    const pStr = field === 'pricePerLitre' ? raw : pricePerLitre;
+    const tStr = field === 'totalCost' ? raw : totalCost;
+
+    if (field === 'litres') setLitres(raw);
+    if (field === 'pricePerLitre') setPricePerLitre(raw);
+    if (field === 'totalCost') setTotalCost(raw);
+
+    const lNum = parseFloat(lStr);
+    const pNum = parseFloat(pStr);
+    const tNum = parseFloat(tStr);
+
+    const target: FuelCalcField = (['litres', 'pricePerLitre', 'totalCost'] as FuelCalcField[]).find(
+      (f) => !nextPair.includes(f)
+    )!;
+
+    if (target === 'totalCost' && Number.isFinite(lNum) && Number.isFinite(pNum) && lNum >= 0 && pNum >= 0) {
+      setTotalCost((lNum * pNum).toFixed(2));
+    } else if (
+      target === 'pricePerLitre' &&
+      Number.isFinite(tNum) &&
+      Number.isFinite(lNum) &&
+      lNum > 0 &&
+      tNum >= 0
+    ) {
+      setPricePerLitre((tNum / lNum).toFixed(3));
+    } else if (
+      target === 'litres' &&
+      Number.isFinite(tNum) &&
+      Number.isFinite(pNum) &&
+      pNum > 0 &&
+      tNum >= 0
+    ) {
+      setLitres((tNum / pNum).toFixed(3));
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (!vehicleId) {
+      setErrorMsg('Select a vehicle first.');
+      return;
+    }
+
+    const parsedCost = parseFloat(totalCost);
+    if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+      setErrorMsg(`Enter a valid total cost (${currency}).`);
+      return;
+    }
+
+    const parsedOdo = odometer.trim() ? parseFloat(odometer) : 0;
+    if (!Number.isFinite(parsedOdo) || parsedOdo < 0) {
+      setErrorMsg('Enter a valid odometer reading in km.');
+      return;
+    }
+
+    if (type === 'fuel') {
+      const parsedLitres = parseFloat(litres);
+      if (!Number.isFinite(parsedLitres) || parsedLitres <= 0) {
+        setErrorMsg('Enter fuel volume in litres (L).');
+        return;
+      }
+      if (parsedOdo <= 0) {
+        setErrorMsg('Enter current odometer (km) to calculate L/100km.');
+        return;
+      }
+    }
+
+    const parsedLat = latitude.trim() ? parseFloat(latitude) : undefined;
+    const parsedLon = longitude.trim() ? parseFloat(longitude) : undefined;
+    if (
+      parsedLat !== undefined &&
+      (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90)
+    ) {
+      setErrorMsg('Latitude must be between -90 and 90.');
+      return;
+    }
+    if (
+      parsedLon !== undefined &&
+      (!Number.isFinite(parsedLon) || parsedLon < -180 || parsedLon > 180)
+    ) {
+      setErrorMsg('Longitude must be between -180 and 180.');
+      return;
+    }
+
+    const parsedLitres = parseFloat(litres);
+    const parsedPrice = parseFloat(pricePerLitre);
+    const parsedMonths = parseInt(coverageMonths, 10);
+    const trimmedTime = time.trim();
+
+    const draft: ExpenseDraft = {
+      vehicleId,
+      date,
+      ...(trimmedTime && /^[0-2][0-9]:[0-5][0-9]$/.test(trimmedTime) ? { time: trimmedTime } : {}),
+      type,
+      odometer: Math.round(parsedOdo),
+      totalCost: Number(parsedCost.toFixed(2)),
+      currency,
+      vendor: vendor.trim(),
+      ...(brand.trim() ? { brand: brand.trim().slice(0, 60) } : {}),
+      ...(parsedLat !== undefined ? { latitude: Number(parsedLat.toFixed(6)) } : {}),
+      ...(parsedLon !== undefined ? { longitude: Number(parsedLon.toFixed(6)) } : {}),
+      notes: notes.trim(),
+      submittedBy: initialExpense?.submittedBy || driverDisplayName,
+      ...((type === 'fuel' || type === 'operating') && tripId ? { tripId } : {}),
+      ...(type === 'fuel'
+        ? {
+            litres: Number.isFinite(parsedLitres) ? Number(parsedLitres.toFixed(3)) : undefined,
+            pricePerLitre: Number.isFinite(parsedPrice)
+              ? Number(parsedPrice.toFixed(4))
+              : Number.isFinite(parsedLitres) && parsedLitres > 0
+              ? Number((parsedCost / parsedLitres).toFixed(3))
+              : undefined,
+            isFullTank,
+            fuelGrade,
+            towing,
+          }
+        : {
+            subCategory,
+            ...((type === 'insurance' || type === 'operating') &&
+            Number.isFinite(parsedMonths) &&
+            parsedMonths >= 1
+              ? { coverageMonths: Math.min(60, parsedMonths) }
+              : {}),
+          }),
+    };
+
+    try {
+      setSubmitting(true);
+      if (initialExpense) {
+        await editExpense(initialExpense.id, draft);
+      } else {
+        await addExpense(draft);
+        // Reset for rapid next pump entry with fresh local date, time, and GPS readiness
+        setDate(getLocalDateString());
+        setTime(getLocalTimeString());
+        setOdometer('');
+        setTotalCost('');
+        setLitres('');
+        setPricePerLitre('');
+        setVendor('');
+        setBrand('');
+        setNotes('');
+        setTowing(false);
+        setIsFullTank(true);
+        setTripTouchedByUser(false);
+        setTripId(activeTripForVehicle?.id || '');
+        if (autoCaptureGps) {
+          requestGpsFix(false);
+        }
+      }
+      onSuccess?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not save expense.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const inputClass =
+    'w-full rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 sm:px-3.5 text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43] focus:ring-2 focus:ring-[#C96F43]/20 transition-colors';
+
+  const typeOptions: { id: ExpenseType; label: string; Icon: React.FC<{ className?: string }> }[] = [
+    { id: 'fuel', label: 'Fuel', Icon: Fuel },
+    { id: 'maintenance', label: 'Maint.', Icon: Wrench },
+    { id: 'insurance', label: 'Insurance', Icon: ShieldCheck },
+    { id: 'operating', label: 'Operating', Icon: Receipt },
+  ];
+
+  const subCategories =
+    type === 'maintenance' ? MAINTENANCE_SUBCATEGORIES : INSURANCE_OPERATING_SUBCATEGORIES;
+
+  const hasCoords =
+    latitude.trim() !== '' &&
+    longitude.trim() !== '' &&
+    Number.isFinite(parseFloat(latitude)) &&
+    Number.isFinite(parseFloat(longitude));
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      {/* Vehicle Selector */}
+      <div>
+        <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
+          Vehicle
+        </label>
+        <div
+          className={`grid gap-1.5 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] ${
+            vehicles.length <= 2 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
+          }`}
+        >
+          {vehicles.map((veh) => {
+            const active = vehicleId === veh.id;
+            return (
+              <button
+                key={veh.id}
+                type="button"
+                onClick={() => setVehicleId(veh.id)}
+                className={`min-h-[46px] px-2.5 sm:px-3 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors ${
+                  active
+                    ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs border border-[#D4CEC2] dark:border-[#343A35]'
+                    : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                }`}
+              >
+                <span className="inline-flex items-center justify-center gap-1.5 sm:gap-2 max-w-full">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: veh.color }}
+                  />
+                  <span className="truncate">{veh.name}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Expense Category Segmented Tabs */}
+      <div>
+        <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
+          Transaction Category
+        </label>
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]">
+          {typeOptions.map(({ id, label, Icon }) => {
+            const active = type === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleTypeChange(id)}
+                className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-md px-1.5 sm:px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#C96F43] text-white'
+                    : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0 hidden sm:inline" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Auto-Prepopulated Date, Time & Odometer Row */}
+      <div className="grid grid-cols-12 gap-2.5 sm:gap-3">
+        <div className="col-span-7 sm:col-span-4">
+          <label
+            htmlFor="exp-date"
+            className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
+          >
+            Date
+          </label>
+          <IsoDateInput
+            id="exp-date"
+            required
+            ariaLabel="Expense Date (yyyy-mm-dd)"
+            value={date}
+            onChange={setDate}
+            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'}`}
+          />
+        </div>
+
+        <div className="col-span-5 sm:col-span-3">
+          <div className="flex items-center justify-between gap-1 mb-1.5">
+            <label
+              htmlFor="exp-time"
+              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+            >
+              Time
+            </label>
+            <button
+              type="button"
+              onClick={handleSetNow}
+              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#C96F43] hover:underline whitespace-nowrap"
+              title="Refresh to current local date & time"
+            >
+              <Clock className="w-3 h-3" />
+              Now
+            </button>
+          </div>
+          <input
+            id="exp-time"
+            type="time"
+            value={time}
+            onChange={(e) => setTime(e.target.value)}
+            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+          />
+        </div>
+
+        <div className="col-span-12 sm:col-span-5">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label
+              htmlFor="exp-odo"
+              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+            >
+              Odometer (km)
+            </label>
+            {latestOdoHint > 0 && !initialExpense && (
+              <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap">
+                Last {latestOdoHint.toLocaleString()} km
+              </span>
+            )}
+          </div>
+          <input
+            id="exp-odo"
+            type="number"
+            inputMode="numeric"
+            min="0"
+            step="1"
+            placeholder={latestOdoHint > 0 ? String(latestOdoHint + 500) : 'e.g. 8450'}
+            value={odometer}
+            onChange={(e) => setOdometer(e.target.value)}
+            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+          />
+        </div>
+      </div>
+
+      {/* Fuel-Specific Bi-Directional Math Block */}
+      {type === 'fuel' ? (
+        <div className="space-y-3 pt-1">
+          <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 sm:gap-3">
+            <div className="sm:col-span-4">
+              <label
+                htmlFor="exp-litres"
+                className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5 whitespace-nowrap"
+              >
+                Volume (L)
+              </label>
+              <input
+                id="exp-litres"
+                type="number"
+                inputMode="decimal"
+                step="0.001"
+                min="0"
+                placeholder="74.924"
+                value={litres}
+                onChange={(e) => handleFuelNumberChange('litres', e.target.value)}
+                className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+              />
+            </div>
+
+            <div className="sm:col-span-3">
+              <label
+                htmlFor="exp-ppl"
+                className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5 whitespace-nowrap"
+              >
+                Price / L ($)
+              </label>
+              <input
+                id="exp-ppl"
+                type="number"
+                inputMode="decimal"
+                step="0.001"
+                min="0"
+                placeholder="1.929"
+                value={pricePerLitre}
+                onChange={(e) => handleFuelNumberChange('pricePerLitre', e.target.value)}
+                className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+              />
+            </div>
+
+            <div className="col-span-2 sm:col-span-5">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="exp-total"
+                  className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+                >
+                  Total Amount
+                </label>
+                <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+                  {CURRENCY_CODES.map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setCurrency(code)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
+                        currency === code
+                          ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                          : 'text-[#555B55] dark:text-[#9FA6A0]'
+                      }`}
+                    >
+                      {code}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                id="exp-total"
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0"
+                required
+                placeholder="144.53"
+                value={totalCost}
+                onChange={(e) => handleFuelNumberChange('totalCost', e.target.value)}
+                className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono font-semibold tabular-nums`}
+              />
+            </div>
+          </div>
+
+          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+            Enter any two of Volume, Price/L, or Total — the third calculates automatically.
+          </p>
+
+          {/* Fuel Grade & Quick Toggles */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
+                Fuel Grade
+              </label>
+              <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]">
+                {FUEL_GRADES.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => setFuelGrade(g)}
+                    className={`min-h-[44px] px-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      fuelGrade === g
+                        ? 'bg-[#87968D] text-white'
+                        : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                    }`}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 self-end">
+              <button
+                type="button"
+                onClick={() => setIsFullTank((prev) => !prev)}
+                className={`min-h-[48px] flex items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                  isFullTank
+                    ? 'border-[#87968D] bg-[#87968D]/15 text-[#1A1D1A] dark:text-[#F2EFE9]'
+                    : 'border-[#C96F43] bg-[#C96F43]/10 text-[#C96F43]'
+                }`}
+              >
+                <Check
+                  className={`w-4 h-4 ${
+                    isFullTank ? 'text-[#87968D] opacity-100' : 'opacity-30'
+                  }`}
+                />
+                <span>{isFullTank ? 'Full Tank' : 'Partial Fill'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTowing((prev) => !prev)}
+                className={`min-h-[48px] flex items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                  towing
+                    ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                    : 'border-[#D4CEC2] dark:border-[#343A35] bg-transparent text-[#555B55] dark:text-[#9FA6A0]'
+                }`}
+              >
+                <Truck className="w-4 h-4" />
+                <span>{towing ? 'Towing: Yes' : 'Not Towing'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Maintenance / Insurance / Operating Fields */
+        <div className="space-y-3 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label
+                htmlFor="exp-subcat"
+                className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
+              >
+                Sub-Category
+              </label>
+              <select
+                id="exp-subcat"
+                value={subCategory}
+                onChange={(e) => setSubCategory(e.target.value)}
+                className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'}`}
+              >
+                {subCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="exp-cost-other"
+                  className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
+                >
+                  Total Cost
+                </label>
+                <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+                  {CURRENCY_CODES.map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setCurrency(code)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
+                        currency === code
+                          ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                          : 'text-[#555B55] dark:text-[#9FA6A0]'
+                      }`}
+                    >
+                      {code}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <input
+                id="exp-cost-other"
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0"
+                required
+                placeholder="145.00"
+                value={totalCost}
+                onChange={(e) => setTotalCost(e.target.value)}
+                className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'} font-mono font-semibold tabular-nums`}
+              />
+            </div>
+          </div>
+
+          {(type === 'insurance' || type === 'operating') && (
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
+                <label
+                  htmlFor="exp-coverage"
+                  className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
+                >
+                  Coverage Period (Optional, months)
+                </label>
+                <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Amortizes across monthly charts
+                </span>
+              </div>
+              <input
+                id="exp-coverage"
+                type="number"
+                inputMode="numeric"
+                min="1"
+                max="60"
+                placeholder="e.g. 12 for annual policy"
+                value={coverageMonths}
+                onChange={(e) => setCoverageMonths(e.target.value)}
+                className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Trip Assignment (Fuel & Operating) — Auto-Selects Active Trip with 1-Tap Override */}
+      {(type === 'fuel' || type === 'operating') && vehicleTrips.length > 0 && (
+        <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="exp-trip"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]"
+            >
+              <Route className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+              <span>Assign to Trip</span>
+              {!initialExpense &&
+                tripId &&
+                activeTripForVehicle?.id === tripId &&
+                !tripTouchedByUser && (
+                  <span className="text-[11px] font-normal text-[#C96F43]">
+                    · Active trip auto-selected
+                  </span>
+                )}
+            </label>
+            {tripId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTripId('');
+                  setTripTouchedByUser(true);
+                }}
+                className="min-h-[30px] px-2 rounded-md text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43]"
+              >
+                No Trip
+              </button>
+            )}
+          </div>
+          <select
+            id="exp-trip"
+            value={tripId}
+            onChange={(e) => {
+              setTripId(e.target.value);
+              setTripTouchedByUser(true);
+            }}
+            className={`${inputClass} h-10 text-sm`}
+          >
+            <option value="">No Trip (General Ledger Only)</option>
+            {vehicleTrips.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.status === 'active' ? '● ' : ''}
+                {t.name} ({t.startDate}
+                {t.endDate ? ` → ${t.endDate}` : ' · Active'})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Auto-Captured GPS Telemetry Strip + Offline Nearby Station Suggestion */}
+      <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 text-xs">
+            {gpsState === 'locating' ? (
+              <Loader2 className="w-3.5 h-3.5 text-[#C96F43] animate-spin shrink-0" />
+            ) : (
+              <MapPin
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  hasCoords ? 'text-[#87968D]' : 'text-[#555B55] dark:text-[#9FA6A0]'
+                }`}
+              />
+            )}
+            <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">GPS Location</span>
+            <span className="font-mono tabular-nums text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+              {gpsState === 'locating'
+                ? 'Acquiring coordinates…'
+                : hasCoords
+                ? `${formatCoordinates(parseFloat(latitude), parseFloat(longitude))}${
+                    gpsAccuracy !== null ? ` (±${gpsAccuracy}m)` : ''
+                  }`
+                : 'Not set'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => requestGpsFix(true)}
+              disabled={gpsState === 'locating'}
+              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[11px] font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] disabled:opacity-50"
+            >
+              {hasCoords ? <RefreshCw className="w-3 h-3" /> : <Crosshair className="w-3 h-3" />}
+              {hasCoords ? 'Refresh' : 'Locate'}
+            </button>
+            {hasCoords && (
+              <button
+                type="button"
+                onClick={handleClearGps}
+                aria-label="Clear GPS coordinates"
+                className="min-h-[34px] px-2 rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowManualGps((prev) => !prev)}
+              aria-label="Toggle manual coordinates"
+              className="min-h-[34px] inline-flex items-center gap-0.5 px-2 rounded-md text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]"
+            >
+              <span>Coords</span>
+              {showManualGps ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {gpsHint && (
+          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">{gpsHint}</p>
+        )}
+
+        {nearbyStation && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+            <span className="text-xs text-[#1A1D1A] dark:text-[#F2EFE9]">
+              Previously logged{' '}
+              <strong>
+                {nearbyStation.brand && nearbyStation.brand !== nearbyStation.vendor
+                  ? `${nearbyStation.brand} · ${nearbyStation.vendor}`
+                  : nearbyStation.vendor}
+              </strong>{' '}
+              <span className="font-mono text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                ({nearbyStation.distanceMeters}m away)
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setVendor(nearbyStation.vendor);
+                if (nearbyStation.brand) setBrand(nearbyStation.brand);
+              }}
+              className="min-h-[32px] px-2.5 rounded-md bg-[#87968D] hover:bg-[#697870] text-white text-[11px] font-semibold"
+            >
+              Use Station
+            </button>
+          </div>
+        )}
+
+        {showManualGps && (
+          <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+            <div>
+              <label
+                htmlFor="exp-lat"
+                className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+              >
+                Latitude
+              </label>
+              <input
+                id="exp-lat"
+                type="number"
+                inputMode="decimal"
+                step="0.000001"
+                min="-90"
+                max="90"
+                placeholder="49.282700"
+                value={latitude}
+                onChange={(e) => {
+                  setLatitude(e.target.value);
+                  setGpsAccuracy(null);
+                  setGpsState(e.target.value.trim() ? 'locked' : 'idle');
+                }}
+                className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="exp-lon"
+                className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+              >
+                Longitude
+              </label>
+              <input
+                id="exp-lon"
+                type="number"
+                inputMode="decimal"
+                step="0.000001"
+                min="-180"
+                max="180"
+                placeholder="-123.120700"
+                value={longitude}
+                onChange={(e) => {
+                  setLongitude(e.target.value);
+                  setGpsAccuracy(null);
+                  setGpsState(e.target.value.trim() ? 'locked' : 'idle');
+                }}
+                className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Location / Vendor, Brand & Notes */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label
+            htmlFor="exp-vendor"
+            className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
+          >
+            Location / Vendor
+          </label>
+          <input
+            id="exp-vendor"
+            type="text"
+            list="rigstats-vendor-list"
+            maxLength={120}
+            placeholder={
+              type === 'fuel' ? 'e.g. Chevron Hope, Costco Burnaby…' : 'Shop or provider'
+            }
+            value={vendor}
+            onChange={(e) => setVendor(e.target.value)}
+            className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'}`}
+          />
+          <datalist id="rigstats-vendor-list">
+            {knownVendors.map((v) => (
+              <option key={v} value={v} />
+            ))}
+          </datalist>
+        </div>
+
+        <div>
+          <label
+            htmlFor="exp-brand"
+            className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
+          >
+            Brand (Optional)
+          </label>
+          <input
+            id="exp-brand"
+            type="text"
+            list="rigstats-brand-list"
+            maxLength={60}
+            placeholder={type === 'fuel' ? 'Chevron, Shell, Petro-Canada, Costco…' : 'Brand / Chain'}
+            value={brand}
+            onChange={(e) => setBrand(e.target.value)}
+            className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'}`}
+          />
+          <datalist id="rigstats-brand-list">
+            {knownBrands.map((b) => (
+              <option key={b} value={b} />
+            ))}
+          </datalist>
+        </div>
+      </div>
+
+      <div>
+        <label
+          htmlFor="exp-notes"
+          className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
+        >
+          Additional Notes / Details
+        </label>
+        <input
+          id="exp-notes"
+          type="text"
+          maxLength={500}
+          placeholder="e.g. 87 Regular, highway towing, specific repair details…"
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'}`}
+        />
+      </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-lg border border-[#C96F43] bg-[#C96F43]/10 px-3.5 py-2.5 text-xs font-medium text-[#C96F43]"
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Action Buttons */}
+      <div className="flex items-center gap-3 pt-2">
+        {onCancel && (
+          <button
+            type="button"
+            onClick={onCancel}
+            className="min-h-[48px] px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-sm font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F] transition-colors"
+          >
+            Cancel
+          </button>
+        )}
+        <button
+          type="submit"
+          disabled={submitting}
+          className="flex-1 min-h-[48px] px-5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-sm font-semibold transition-colors active:scale-[0.99]"
+        >
+          {submitting
+            ? 'Saving…'
+            : initialExpense
+            ? 'Save Changes'
+            : type === 'fuel'
+            ? 'Log Fuel Entry'
+            : 'Save Expense'}
+        </button>
+      </div>
+    </form>
+  );
+};

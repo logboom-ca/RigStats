@@ -1,0 +1,340 @@
+import React, { useState } from 'react';
+import {
+  BarChart3,
+  BookOpen,
+  History,
+  Plus,
+  PlusCircle,
+  Route,
+  Settings,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { useApp } from './context/AppContext';
+import { DashboardView } from './components/DashboardView';
+import { BatchEntryView } from './components/BatchEntryView';
+import { TripsView } from './components/TripsView';
+import { LedgerView } from './components/LedgerView';
+import { SettingsView } from './components/SettingsView';
+import { QuickAddDrawer } from './components/QuickAddDrawer';
+import { ChangelogModal } from './components/ChangelogModal';
+import { SyncStatusBadge } from './components/SyncStatusBadge';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { APP_VERSION } from './data/changelog';
+import type { AppView, Expense } from './types';
+
+function getInitialAdaptiveView(): AppView {
+  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+    return 'entry'; // Mobile defaults to thumb-friendly Quick Entry at the gas pump
+  }
+  return 'dashboard'; // Desktop & Tablet default to Analytics & Reports Dashboard
+}
+
+const RigStatsMark: React.FC = () => (
+  <svg viewBox="0 0 36 36" className="w-7 h-7 shrink-0" aria-hidden="true">
+    <rect width="36" height="36" rx="8" fill="#181A18" />
+    <path
+      d="M 8 23 A 10 10 0 1 1 28 23"
+      fill="none"
+      stroke="#87968D"
+      strokeWidth="3.2"
+      strokeLinecap="round"
+    />
+    <path
+      d="M 23.5 11.5 A 10 10 0 0 1 28 23"
+      fill="none"
+      stroke="#C96F43"
+      strokeWidth="3.2"
+      strokeLinecap="round"
+    />
+    <line
+      x1="18"
+      y1="21"
+      x2="24"
+      y2="14"
+      stroke="#EBE7DF"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+    />
+    <circle cx="18" cy="21" r="2.4" fill="#C96F43" />
+  </svg>
+);
+
+export default function App() {
+  const { isOnline, driverDisplayName, toasts, dismissToast } = useApp();
+
+  const [activeView, setActiveView] = useState<AppView>(getInitialAdaptiveView);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [hasUnseenRelease, setHasUnseenRelease] = useState<boolean>(() => {
+    try {
+      const seen = localStorage.getItem('rigstats_last_seen_version_v1');
+      return seen !== null && seen !== APP_VERSION;
+    } catch {
+      return false;
+    }
+  });
+
+  const openChangelog = () => {
+    setChangelogOpen(true);
+    setHasUnseenRelease(false);
+    try {
+      localStorage.setItem('rigstats_last_seen_version_v1', APP_VERSION);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const openQuickAdd = () => {
+    setEditingExpense(null);
+    setDrawerOpen(true);
+  };
+
+  const openEditExpense = (expense: Expense) => {
+    setEditingExpense(expense);
+    setDrawerOpen(true);
+  };
+
+  const closeDrawer = () => {
+    setDrawerOpen(false);
+    setEditingExpense(null);
+  };
+
+  const desktopNavItems: {
+    id: AppView;
+    label: string;
+    shortLabel: string;
+    Icon: React.FC<{ className?: string }>;
+  }[] = [
+    { id: 'dashboard', label: 'Dashboard', shortLabel: 'Stats', Icon: BarChart3 },
+    { id: 'entry', label: 'Entry & Batch', shortLabel: 'Entry', Icon: PlusCircle },
+    { id: 'trips', label: 'Trips', shortLabel: 'Trips', Icon: Route },
+    { id: 'ledger', label: 'Expense Ledger', shortLabel: 'Ledger', Icon: BookOpen },
+  ];
+
+  const mobileNavItems: { id: AppView; label: string; Icon: React.FC<{ className?: string }> }[] = [
+    { id: 'entry', label: 'Add', Icon: PlusCircle },
+    { id: 'dashboard', label: 'Stats', Icon: BarChart3 },
+    { id: 'trips', label: 'Trips', Icon: Route },
+    { id: 'ledger', label: 'Log', Icon: BookOpen },
+  ];
+
+  const pageTitle: Record<AppView, string> = {
+    dashboard: 'Analytics & Reports',
+    entry: 'Entry & Batch Logging',
+    trips: 'Trips & Road Logs',
+    ledger: 'Expense Ledger',
+    settings: 'Settings & Garage',
+  };
+
+  return (
+    <div className="min-h-screen bg-[#EBE7DF] dark:bg-[#181A18] text-[#1A1D1A] dark:text-[#F2EFE9] flex">
+      {/* Adaptive Tablet Rail (768–1023px) & Desktop Persistent Sidebar (>= 1024px) */}
+      <aside className="hidden md:flex md:w-20 lg:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] z-30 transition-[width] duration-150">
+        {/* Brand Wordmark */}
+        <div className="h-16 px-3 lg:px-5 flex items-center justify-center lg:justify-start gap-3 border-b border-[#D4CEC2] dark:border-[#343A35]">
+          <RigStatsMark />
+          <span className="hidden lg:inline font-display text-lg font-bold tracking-tight text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap">
+            RigStats
+          </span>
+        </div>
+
+        {/* Navigation Links */}
+        <nav aria-label="Primary navigation" className="flex-1 px-2 lg:px-3 py-4 space-y-1.5 lg:space-y-1">
+          {desktopNavItems.map(({ id, label, shortLabel, Icon }) => {
+            const active = activeView === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                title={label}
+                onClick={() => setActiveView(id)}
+                className={`w-full min-h-[52px] lg:min-h-[42px] flex flex-col lg:flex-row items-center justify-center lg:justify-start gap-1 lg:gap-3 px-1.5 lg:px-3.5 py-2 lg:py-0 rounded-lg text-[11px] lg:text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#EBE7DF] dark:bg-[#181A18] text-[#1A1D1A] dark:text-[#F2EFE9] font-semibold'
+                    : 'text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60 hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                }`}
+              >
+                <Icon
+                  className={`w-5 h-5 lg:w-4 lg:h-4 shrink-0 ${
+                    active ? 'text-[#C96F43]' : 'text-[#87968D]'
+                  }`}
+                />
+                <span className="lg:hidden leading-none">{shortLabel}</span>
+                <span className="hidden lg:inline">{label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Tablet Rail Compact Footer (768–1023px) */}
+        <div className="p-2.5 lg:hidden border-t border-[#D4CEC2] dark:border-[#343A35] flex flex-col items-center gap-2">
+          <button
+            type="button"
+            onClick={openChangelog}
+            aria-label={`Version ${APP_VERSION} changelog`}
+            title={`v${APP_VERSION} · Changelog`}
+            className="min-h-[40px] min-w-[40px] flex flex-col items-center justify-center rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60 transition-colors"
+          >
+            <History className="w-4 h-4" />
+            <span className="text-[10px] font-mono tabular-nums mt-0.5">v{APP_VERSION}</span>
+          </button>
+        </div>
+
+        {/* Desktop Sidebar Footer (>= 1024px) */}
+        <div className="hidden lg:block p-4 border-t border-[#D4CEC2] dark:border-[#343A35] space-y-3">
+          <PWAInstallButton />
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+              {driverDisplayName}
+            </p>
+            <button
+              type="button"
+              onClick={openChangelog}
+              className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] transition-colors mt-0.5"
+            >
+              <History className="w-3 h-3 shrink-0" />
+              <span>v{APP_VERSION} · Changelog</span>
+              {hasUnseenRelease && (
+                <span className="text-[#C96F43] font-sans font-semibold">· New</span>
+              )}
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content Shell */}
+      <div className="flex-1 flex flex-col min-w-0 md:pl-20 lg:pl-64">
+        {/* Top Header Bar (Desktop, Tablet & Compact Mobile) */}
+        <header className="sticky top-0 z-20 h-14 md:h-16 px-4 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-3">
+          {/* Mobile Brand / Tablet & Desktop Page Title */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="md:hidden flex items-center gap-2">
+              <RigStatsMark />
+              <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
+                RigStats
+              </span>
+            </div>
+            <span className="hidden md:inline font-display text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+              {pageTitle[activeView]}
+            </span>
+          </div>
+
+          {/* Right Utilities: Subtle Sync Status + Settings + Primary Quick Add */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <SyncStatusBadge onClick={() => setActiveView('settings')} />
+
+            {/* Upper-Bar Settings Button (All Viewports) */}
+            <button
+              type="button"
+              onClick={() => setActiveView('settings')}
+              aria-label="Settings and Garage"
+              title="Settings & Garage"
+              className={`min-h-[44px] min-w-[44px] md:min-h-[38px] md:min-w-[38px] lg:h-9 lg:w-9 flex items-center justify-center rounded-lg border transition-colors ${
+                activeView === 'settings'
+                  ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                  : 'border-transparent md:border-[#D4CEC2] md:dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
+              }`}
+            >
+              <Settings className="w-5 h-5 md:w-4 md:h-4" />
+            </button>
+
+            {/* Tablet & Desktop Primary Quick Add Action */}
+            <button
+              type="button"
+              onClick={openQuickAdd}
+              className="hidden md:inline-flex items-center gap-1.5 h-10 lg:h-9 px-3.5 lg:px-4 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              Quick Add
+            </button>
+          </div>
+        </header>
+
+        {/* Non-Intrusive Offline Banner */}
+        {!isOnline && (
+          <div className="px-4 md:px-5 lg:px-8 py-2 bg-[#C96F43]/15 border-b border-[#C96F43]/30 flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+            <WifiOff className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+            <span>Offline Mode — Entries save locally and sync automatically once back online.</span>
+          </div>
+        )}
+
+        {/* Active View Viewport */}
+        <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10">
+          {activeView === 'dashboard' && <DashboardView onQuickAdd={openQuickAdd} />}
+          {activeView === 'entry' && <BatchEntryView />}
+          {activeView === 'trips' && <TripsView onEditExpense={openEditExpense} />}
+          {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
+          {activeView === 'settings' && <SettingsView onOpenChangelog={openChangelog} />}
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation Bar (< 768px) — 4 Core Modules */}
+      <nav
+        aria-label="Mobile bottom navigation"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md pb-safe"
+      >
+        <div className="grid grid-cols-4 h-16">
+          {mobileNavItems.map(({ id, label, Icon }) => {
+            const active = activeView === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveView(id)}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                  active
+                    ? 'text-[#C96F43] font-semibold'
+                    : 'text-[#555B55] dark:text-[#9FA6A0]'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px] leading-none">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Slide-Over Quick Add / Edit Expense Drawer */}
+      <QuickAddDrawer
+        open={drawerOpen}
+        onClose={closeDrawer}
+        editingExpense={editingExpense}
+      />
+
+      {/* Version History & Changelog Modal */}
+      <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+
+      {/* Toast Stack */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 inset-x-3.5 sm:inset-x-auto sm:right-6 z-50 flex flex-col gap-2 sm:max-w-sm"
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              className={`flex items-center justify-between gap-3 rounded-lg px-4 py-3 text-xs font-medium shadow-md border ${
+                toast.variant === 'error'
+                  ? 'bg-[#C96F43] text-white border-[#B05B32]'
+                  : 'bg-[#181A18] dark:bg-[#F7F5F0] text-[#F2EFE9] dark:text-[#1A1D1A] border-[#343A35] dark:border-[#D4CEC2]'
+              }`}
+            >
+              <span>{toast.text}</span>
+              <button
+                type="button"
+                onClick={() => dismissToast(toast.id)}
+                aria-label="Dismiss notification"
+                className="opacity-70 hover:opacity-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

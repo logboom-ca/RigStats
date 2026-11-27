@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="108" fill="#181A18" />
+  <rect x="28" y="28" width="456" height="456" rx="84" fill="#242825" stroke="#87968D" stroke-opacity="0.35" stroke-width="6" />
+  <g transform="translate(88, 96)">
+    <!-- Telemetry Gauge Arc -->
+    <path d="M 48 228 A 128 128 0 1 1 288 228" fill="none" stroke="#87968D" stroke-width="26" stroke-linecap="round" opacity="0.35" />
+    <path d="M 48 228 A 128 128 0 0 1 246 84" fill="none" stroke="#87968D" stroke-width="26" stroke-linecap="round" />
+    <path d="M 246 84 A 128 128 0 0 1 288 228" fill="none" stroke="#C96F43" stroke-width="26" stroke-linecap="round" />
+    <!-- Needle -->
+    <line x1="168" y1="196" x2="246" y2="116" stroke="#EBE7DF" stroke-width="18" stroke-linecap="round" />
+    <circle cx="168" cy="196" r="22" fill="#C96F43" />
+    <circle cx="168" cy="196" r="9" fill="#181A18" />
+    <!-- Odometer readout bar -->
+    <rect x="82" y="252" width="172" height="44" rx="12" fill="#181A18" stroke="#87968D" stroke-opacity="0.45" stroke-width="4" />
+    <rect x="104" y="268" width="24" height="12" rx="4" fill="#87968D" />
+    <rect x="140" y="268" width="24" height="12" rx="4" fill="#87968D" />
+    <rect x="176" y="268" width="24" height="12" rx="4" fill="#EBE7DF" />
+    <rect x="212" y="268" width="20" height="12" rx="4" fill="#C96F43" />
+  </g>
+</svg>

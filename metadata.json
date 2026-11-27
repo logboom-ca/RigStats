@@ -1,0 +1,6 @@
+{
+  "name": "RigStats",
+  "description": "Offline-first multi-vehicle operating cost PWA for tracking fuel economy, maintenance, insurance, and operating expenses with real-time household Firebase sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
