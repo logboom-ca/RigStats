@@ -73,7 +73,7 @@ const EMPTY_MAPPING: ColumnMapping = {
 };
 
 export const CsvImportWizard: React.FC = () => {
-  const { vehicles, driverDisplayName, addExpensesBatch, editVehicle, mode, user } = useApp();
+  const { vehicles, driverDisplayName, addExpensesBatch, editVehicle } = useApp();
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [dragOver, setDragOver] = useState(false);
@@ -619,13 +619,6 @@ export const CsvImportWizard: React.FC = () => {
             </p>
           )}
 
-          {mode === 'cloud' && !user?.emailVerified && (
-            <p className="text-xs text-[#C96F43]">
-              Sign in with a verified account to upload to Firestore, or switch to Demo Mode to test
-              locally.
-            </p>
-          )}
-
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <button
               type="button"
@@ -637,11 +630,11 @@ export const CsvImportWizard: React.FC = () => {
             </button>
             <button
               type="button"
-              disabled={stats.selected === 0 || (mode === 'cloud' && !user?.emailVerified)}
+              disabled={stats.selected === 0}
               onClick={() => void handleRunImport()}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold"
             >
-              Import {stats.selected} Rows (450/batch)
+              Import {stats.selected} Rows (50/batch)
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -655,7 +648,7 @@ export const CsvImportWizard: React.FC = () => {
             <div className="flex items-center justify-between text-xs font-mono tabular-nums">
               <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
                 {importing
-                  ? 'Uploading chunked batches (450 docs/batch)…'
+                  ? 'Uploading chunked batches (50 rows/batch)…'
                   : importError
                   ? 'Import interrupted'
                   : 'Import complete'}

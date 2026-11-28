@@ -4,6 +4,8 @@ export type FuelGrade = 'Regular' | 'Mid' | 'Premium' | 'Diesel';
 
 export type CurrencyCode = 'CAD' | 'USD';
 
+export type SyncStatus = 'pending' | 'synced';
+
 export const CURRENCY_CODES: CurrencyCode[] = ['CAD', 'USD'];
 
 export const FUEL_GRADES: FuelGrade[] = ['Regular', 'Mid', 'Premium', 'Diesel'];
@@ -41,21 +43,17 @@ export const CATEGORY_META: Record<
   operating: { label: 'Operating', shortLabel: 'Operating', color: '#5C6B63' },
 };
 
-export interface Garage {
-  id: string;
-  name: string;
-  ownerId: string;
-  memberUids: string[];
-  allowedEmails?: string[];
-  createdAt?: string;
-  updatedAt?: string;
+export interface HouseholdProfile {
+  driverName: string;
+  householdPin: string;
+  householdId: string | null;
+  householdName: string | null;
+  onboardingCompleted: boolean;
 }
 
 export interface Vehicle {
   id: string;
-  garageId: string;
-  ownerId: string;
-  memberUids: string[];
+  householdId?: string;
   name: string;
   year: number;
   make: string;
@@ -65,15 +63,14 @@ export interface Vehicle {
   initialOdometer: number;
   initialOdometerDate?: string; // YYYY-MM-DD baseline anchor
   isActive: boolean;
+  syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface Expense {
   id: string;
-  garageId: string;
-  ownerId: string;
-  memberUids: string[];
+  householdId?: string;
   vehicleId: string;
   date: string; // YYYY-MM-DD
   time?: string; // HH:MM (24-hour local time)
@@ -87,7 +84,6 @@ export interface Expense {
   longitude?: number;
   notes: string;
   submittedBy: string;
-  submittedByUid: string;
   // Fuel-specific
   litres?: number;
   pricePerLitre?: number;
@@ -99,8 +95,44 @@ export interface Expense {
   coverageMonths?: number;
   // Optional Trip link (fuel & operating)
   tripId?: string;
+  // Receipt archive (R2 key or locally queued blob)
+  receiptKey?: string;
+  receiptMimeType?: string;
+  hasLocalReceipt?: boolean;
+  syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ScannedReceiptData {
+  date?: string | null;
+  type: ExpenseType;
+  subCategory?: string | null;
+  odometer?: number | null;
+  totalCost?: number | null;
+  currency?: CurrencyCode | null;
+  litres?: number | null;
+  pricePerLitre?: number | null;
+  fuelGrade?: FuelGrade | null;
+  vendor?: string | null;
+  brand?: string | null;
+  notes?: string | null;
+}
+
+export interface PendingReceiptBlob {
+  expenseId: string;
+  blob: Blob;
+  mimeType: string;
+  fileName: string;
+  year: string;
+  createdAt: string;
+}
+
+export interface PendingDelete {
+  key: string; // `${entityType}:${id}`
+  entityType: 'vehicle' | 'expense' | 'trip';
+  id: string;
+  createdAt: string;
 }
 
 export type TripCategory = 'road_trip' | 'business' | 'towing' | 'personal';
@@ -118,9 +150,7 @@ export const TRIP_CATEGORY_META: Record<
 
 export interface Trip {
   id: string;
-  garageId: string;
-  ownerId: string;
-  memberUids: string[];
+  householdId?: string;
   vehicleId: string;
   name: string;
   category: TripCategory;
@@ -130,23 +160,21 @@ export interface Trip {
   startOdometer?: number; // km
   endOdometer?: number; // km
   notes: string;
+  syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
 }
 
-export type TripDraft = Omit<
-  Trip,
-  'id' | 'garageId' | 'ownerId' | 'memberUids' | 'createdAt' | 'updatedAt'
->;
+export type TripDraft = Omit<Trip, 'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'>;
 
 export type ExpenseDraft = Omit<
   Expense,
-  'id' | 'garageId' | 'ownerId' | 'memberUids' | 'submittedByUid' | 'createdAt' | 'updatedAt'
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
 >;
 
 export type VehicleDraft = Omit<
   Vehicle,
-  'id' | 'garageId' | 'ownerId' | 'memberUids' | 'createdAt' | 'updatedAt'
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
 >;
 
 export type DateRangePreset = 'ytd' | 'last12' | 'year' | 'all';
@@ -163,7 +191,7 @@ export interface DashboardFilters {
 
 export type AppView = 'dashboard' | 'entry' | 'trips' | 'ledger' | 'settings';
 
-export type DataMode = 'demo' | 'cloud';
+export type DataMode = 'demo' | 'synced';
 
 export interface FuelEconomyPoint {
   expenseId: string;

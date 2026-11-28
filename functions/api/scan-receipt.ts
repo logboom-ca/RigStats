@@ -1,0 +1,175 @@
+import {
+  ALLOWED_RECEIPT_MIME_TYPES,
+  jsonResponse,
+  MAX_RECEIPT_BYTES,
+  requireHouseholdAuth,
+} from './_auth';
+import type { PagesContext } from './_types';
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    chunks.push(String.fromCharCode(...slice));
+  }
+  return btoa(chunks.join(''));
+}
+
+const EXTRACTION_PROMPT = `You are a vehicle expense receipt and dealership invoice parser for RigStats.
+Analyze the attached receipt photo or PDF document (fuel receipt, mechanic/dealership service invoice, tire shop bill, insurance renewal, registration, parking/toll receipt, or parts bill) and extract structured JSON fields.
+
+Rules:
+- date: Transaction date in YYYY-MM-DD format if visible, else null.
+- type: One of "fuel", "maintenance", "insurance", or "operating".
+- subCategory: For maintenance use one of ["Oil Change","Tires","Brakes","Scheduled Service","Repairs","Parts/DIY","Inspection","Other"]. For insurance use "Insurance". For operating use one of ["Registration/Licensing","Parking/Tolls","Car Wash","Accessories/Upgrades","Other"]. For fuel set null.
+- odometer: Integer odometer reading in km if printed on the receipt/work order (if printed in miles, note that in notes), else null.
+- totalCost: Final total amount paid as a decimal number (including taxes), else null.
+- currency: "CAD" or "USD" if detectable from address/taxes (GST/PST/HST -> CAD), else "CAD".
+- litres: Fuel volume in litres as a decimal number (if gallons, convert to litres using 3.78541 and note in notes), else null.
+- pricePerLitre: Fuel price per litre in dollars (e.g. 1.659, converting cents/L like 165.9 to 1.659), else null.
+- fuelGrade: One of "Regular", "Mid", "Premium", "Diesel" if fuel receipt, else null.
+- vendor: Store, gas station, dealership, or insurer name (concise, max 100 chars), else "".
+- brand: Fuel chain or brand name if applicable (e.g. Chevron, Shell, Costco, Toyota), else null.
+- notes: Concise plain-text summary (max 450 chars). For multi-line mechanic or dealership PDFs, summarize the major services/parts performed (e.g. "0W-20 synthetic oil change, tire rotation, cabin air filter, multi-point inspection").
+
+Return valid JSON only matching the requested schema. Do not invent values not present on the document.`;
+
+export async function onRequestPost(context: PagesContext): Promise<Response> {
+  const auth = await requireHouseholdAuth(context.request, context.env);
+  if ('response' in auth) return auth.response;
+
+  if (!context.env.GEMINI_API_KEY) {
+    return jsonResponse(
+      { error: 'GEMINI_API_KEY is not configured on the server.' },
+      500
+    );
+  }
+
+  let formData: FormData;
+  try {
+    formData = await context.request.formData();
+  } catch {
+    return jsonResponse({ error: 'Expected multipart/form-data upload.' }, 400);
+  }
+
+  const file = formData.get('file');
+  if (!file || !(file instanceof File)) {
+    return jsonResponse({ error: 'No receipt file uploaded.' }, 400);
+  }
+
+  if (file.size === 0 || file.size > MAX_RECEIPT_BYTES) {
+    return jsonResponse({ error: 'Receipt file must be between 1 byte and 15 MB.' }, 400);
+  }
+
+  const mimeType = (file.type || '').toLowerCase();
+  if (!ALLOWED_RECEIPT_MIME_TYPES[mimeType]) {
+    return jsonResponse(
+      { error: 'Unsupported file type. Upload a JPEG, PNG, WebP, HEIC image, or PDF.' },
+      400
+    );
+  }
+
+  const base64Data = arrayBufferToBase64(await file.arrayBuffer());
+
+  const geminiEndpoint =
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+
+  const geminiPayload = {
+    contents: [
+      {
+        parts: [
+          {
+            inline_data: {
+              mime_type: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+              data: base64Data,
+            },
+          },
+          {
+            text: EXTRACTION_PROMPT,
+          },
+        ],
+      },
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          date: { type: 'STRING', nullable: true },
+          type: {
+            type: 'STRING',
+            enum: ['fuel', 'maintenance', 'insurance', 'operating'],
+          },
+          subCategory: { type: 'STRING', nullable: true },
+          odometer: { type: 'NUMBER', nullable: true },
+          totalCost: { type: 'NUMBER', nullable: true },
+          currency: { type: 'STRING', enum: ['CAD', 'USD'], nullable: true },
+          litres: { type: 'NUMBER', nullable: true },
+          pricePerLitre: { type: 'NUMBER', nullable: true },
+          fuelGrade: {
+            type: 'STRING',
+            enum: ['Regular', 'Mid', 'Premium', 'Diesel'],
+            nullable: true,
+          },
+          vendor: { type: 'STRING', nullable: true },
+          brand: { type: 'STRING', nullable: true },
+          notes: { type: 'STRING', nullable: true },
+        },
+        required: ['type'],
+      },
+    },
+  };
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(geminiEndpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': context.env.GEMINI_API_KEY,
+        'User-Agent': 'aistudio-build',
+      },
+      body: JSON.stringify(geminiPayload),
+    });
+  } catch (err) {
+    return jsonResponse(
+      {
+        error:
+          err instanceof Error
+            ? `Failed to reach Gemini API: ${err.message}`
+            : 'Failed to reach Gemini API.',
+      },
+      502
+    );
+  }
+
+  if (!upstream.ok) {
+    const errText = await upstream.text().catch(() => '');
+    return jsonResponse(
+      {
+        error: `Gemini receipt scan failed (${upstream.status}): ${errText.slice(0, 240)}`,
+      },
+      upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502
+    );
+  }
+
+  const payload = (await upstream.json()) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string }> };
+    }>;
+  };
+
+  const rawText = payload.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+  if (!rawText) {
+    return jsonResponse({ error: 'Gemini returned an empty extraction response.' }, 502);
+  }
+
+  try {
+    const extracted = JSON.parse(rawText);
+    return jsonResponse({ extracted });
+  } catch {
+    return jsonResponse({ error: 'Could not parse structured JSON from receipt scan.' }, 502);
+  }
+}

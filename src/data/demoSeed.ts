@@ -1,7 +1,7 @@
 import type { Expense, Trip, Vehicle } from '../types';
 
-export const DEMO_GARAGE_ID = 'demo-household';
-export const DEMO_OWNER_ID = 'demo-owner';
+export const DEMO_HOUSEHOLD_ID = 'demo-household';
+const DEMO_STORAGE_KEY = 'rigstats_demo_state_v2';
 
 export const DEFAULT_VEHICLES_BLUEPRINT = [
   {
@@ -32,9 +32,8 @@ export function createDefaultDemoVehicles(): Vehicle[] {
   const now = new Date().toISOString();
   return DEFAULT_VEHICLES_BLUEPRINT.map((v) => ({
     ...v,
-    garageId: DEMO_GARAGE_ID,
-    ownerId: DEMO_OWNER_ID,
-    memberUids: [DEMO_OWNER_ID],
+    householdId: DEMO_HOUSEHOLD_ID,
+    syncStatus: 'synced' as const,
     createdAt: now,
     updatedAt: now,
   }));
@@ -57,10 +56,8 @@ function isoDaysAgo(daysAgo: number): string {
 export function createDemoExpenses(): Expense[] {
   const now = new Date().toISOString();
   const base = {
-    garageId: DEMO_GARAGE_ID,
-    ownerId: DEMO_OWNER_ID,
-    memberUids: [DEMO_OWNER_ID],
-    submittedByUid: DEMO_OWNER_ID,
+    householdId: DEMO_HOUSEHOLD_ID,
+    syncStatus: 'synced' as const,
     createdAt: now,
     updatedAt: now,
   };
@@ -595,9 +592,8 @@ export function createDemoExpenses(): Expense[] {
 export function createDemoTrips(): Trip[] {
   const now = new Date().toISOString();
   const base = {
-    garageId: DEMO_GARAGE_ID,
-    ownerId: DEMO_OWNER_ID,
-    memberUids: [DEMO_OWNER_ID],
+    householdId: DEMO_HOUSEHOLD_ID,
+    syncStatus: 'synced' as const,
     createdAt: now,
     updatedAt: now,
   };
@@ -630,3 +626,64 @@ export function createDemoTrips(): Trip[] {
     },
   ];
 }
+
+// --- Local Demo Mode Persistence Helpers ---
+export interface DemoStateBundle {
+  vehicles: Vehicle[];
+  expenses: Expense[];
+  trips: Trip[];
+}
+
+export function loadDemoState(): DemoStateBundle {
+  try {
+    const raw = localStorage.getItem(DEMO_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<DemoStateBundle>;
+      if (Array.isArray(parsed.vehicles) && Array.isArray(parsed.expenses)) {
+        return {
+          vehicles: parsed.vehicles,
+          expenses: parsed.expenses,
+          trips: Array.isArray(parsed.trips) ? parsed.trips : createDemoTrips(),
+        };
+      }
+    }
+  } catch {
+    // fallback to seed
+  }
+  const seeded: DemoStateBundle = {
+    vehicles: createDefaultDemoVehicles(),
+    expenses: createDemoExpenses(),
+    trips: createDemoTrips(),
+  };
+  saveDemoState(seeded.vehicles, seeded.expenses, seeded.trips);
+  return seeded;
+}
+
+export function saveDemoState(vehicles: Vehicle[], expenses: Expense[], trips: Trip[]): void {
+  try {
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ vehicles, expenses, trips }));
+  } catch {
+    // ignore storage quota errors in demo mode
+  }
+}
+
+export function clearDemoExpensesOnly(currentVehicles: Vehicle[]): DemoStateBundle {
+  const next: DemoStateBundle = {
+    vehicles: currentVehicles,
+    expenses: [],
+    trips: [],
+  };
+  saveDemoState(next.vehicles, next.expenses, next.trips);
+  return next;
+}
+
+export function resetDemoToSampleData(): DemoStateBundle {
+  const fresh: DemoStateBundle = {
+    vehicles: createDefaultDemoVehicles(),
+    expenses: createDemoExpenses(),
+    trips: createDemoTrips(),
+  };
+  saveDemoState(fresh.vehicles, fresh.expenses, fresh.trips);
+  return fresh;
+}
+

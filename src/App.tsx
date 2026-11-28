@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -18,6 +18,7 @@ import { LedgerView } from './components/LedgerView';
 import { SettingsView } from './components/SettingsView';
 import { QuickAddDrawer } from './components/QuickAddDrawer';
 import { ChangelogModal } from './components/ChangelogModal';
+import { HouseholdSetupModal } from './components/HouseholdSetupModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { APP_VERSION } from './data/changelog';
@@ -61,15 +62,9 @@ const RigStatsMark: React.FC = () => (
 );
 
 export default function App() {
-  const { isOnline, driverDisplayName, authRedirectError, toasts, dismissToast } = useApp();
+  const { isOnline, driverDisplayName, profile, mode, toasts, dismissToast } = useApp();
 
   const [activeView, setActiveView] = useState<AppView>(getInitialAdaptiveView);
-
-  useEffect(() => {
-    if (authRedirectError) {
-      setActiveView('settings');
-    }
-  }, [authRedirectError]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [changelogOpen, setChangelogOpen] = useState(false);
@@ -195,6 +190,11 @@ export default function App() {
             <p className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
               {driverDisplayName}
             </p>
+            {mode === 'synced' && profile.householdName && (
+              <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+                {profile.householdName}
+              </p>
+            )}
             <button
               type="button"
               onClick={openChangelog}
@@ -312,6 +312,9 @@ export default function App() {
 
       {/* Version History & Changelog Modal */}
       <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+
+      {/* First-Launch Household PIN / Local Demo Setup Modal */}
+      <HouseholdSetupModal />
 
       {/* Toast Stack */}
       {toasts.length > 0 && (

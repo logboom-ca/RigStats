@@ -1,9 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Car,
   Cloud,
   Database,
+  Download,
+  Eye,
+  EyeOff,
+  FileJson,
   History,
+  KeyRound,
+  Loader2,
+  LogOut,
   MapPin,
   Monitor,
   Moon,
@@ -13,15 +20,13 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
-  UserPlus,
-  Users,
-  X,
+  User,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { AuthPanel } from './AuthPanel';
 import { CsvImportWizard } from './CsvImportWizard';
 import { IsoDateInput } from './IsoDateInput';
 import { PWAInstallButton } from './PWAInstallButton';
+import { exportExpensesToCsv, triggerFileDownload } from '../utils/calculations';
 import { APP_VERSION, LATEST_RELEASE } from '../data/changelog';
 import { FUEL_GRADES, type FuelGrade, type Vehicle } from '../types';
 
@@ -40,50 +45,128 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     setAutoCaptureGps,
     mode,
     setMode,
+    profile,
+    bootstrapStatus,
+    isOnline,
+    isSyncing,
+    pendingCount,
+    lastSyncedAt,
+    syncError,
     vehicles,
     expenses,
-    garage,
-    user,
-    syncError,
+    trips,
+    updateDriverName,
+    configureHousehold,
+    createLocalHousehold,
+    disconnectHousehold,
+    syncNow,
     addVehicle,
     editVehicle,
     removeVehicle,
     clearDemoHistory,
     resetDemoHistory,
-    syncHouseholdNow,
-    inviteHouseholdEmail,
-    removeInvitedEmail,
-    revokeHouseholdMember,
   } = useApp();
 
-  const [inviteEmailInput, setInviteEmailInput] = useState('');
-  const [updatingAccess, setUpdatingAccess] = useState(false);
+  // Household Profile Form state
+  const [driverInput, setDriverInput] = useState(profile.driverName || '');
+  const [pinInput, setPinInput] = useState(profile.householdPin || '');
+  const [showPin, setShowPin] = useState(false);
+  const [verifyingPin, setVerifyingPin] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
 
-  const isGarageOwner = Boolean(
-    mode === 'demo' || (garage && user && garage.ownerId === user.uid)
-  );
+  // Local preview household creation helper (only shown when local server supports /api/auth/bootstrap)
+  const [showCreateLocal, setShowCreateLocal] = useState(false);
+  const [newHouseholdName, setNewHouseholdName] = useState('');
+  const [newHouseholdPin, setNewHouseholdPin] = useState('');
+  const [creatingLocal, setCreatingLocal] = useState(false);
 
-  const resolveDriverLabel = (uid: string): string => {
-    if (user && uid === user.uid) {
-      return `${user.displayName || user.email || 'You'} (You)`;
-    }
-    const matchedExpense = expenses.find((e) => e.submittedByUid === uid && e.submittedBy);
-    if (matchedExpense) return matchedExpense.submittedBy;
-    return `Household Driver (${uid.slice(0, 6)}…)`;
-  };
+  useEffect(() => {
+    setDriverInput(profile.driverName || '');
+    setPinInput(profile.householdPin || '');
+  }, [profile.driverName, profile.householdPin]);
 
-  const handleInviteSubmit = async (e: React.FormEvent) => {
+  const handleConnectHousehold = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteEmailInput.trim()) return;
-    setUpdatingAccess(true);
+    setProfileError(null);
+    if (!driverInput.trim()) {
+      setProfileError('Enter your Driver Name.');
+      return;
+    }
+    if (!pinInput.trim()) {
+      setProfileError('Enter a Household PIN to verify.');
+      return;
+    }
+    setVerifyingPin(true);
     try {
-      await inviteHouseholdEmail(inviteEmailInput);
-      setInviteEmailInput('');
+      await configureHousehold({
+        driverName: driverInput.trim(),
+        householdPin: pinInput.trim(),
+      });
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Invalid Household PIN.');
     } finally {
-      setUpdatingAccess(false);
+      setVerifyingPin(false);
     }
   };
 
+  const handleSaveDriverOnly = () => {
+    if (!driverInput.trim()) return;
+    updateDriverName(driverInput.trim());
+  };
+
+  const handleCreateLocalHousehold = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProfileError(null);
+    if (!newHouseholdName.trim()) {
+      setProfileError('Enter a Household Name.');
+      return;
+    }
+    if (newHouseholdPin.trim().length < 4) {
+      setProfileError('PIN must be at least 4 characters.');
+      return;
+    }
+    setCreatingLocal(true);
+    try {
+      await createLocalHousehold({
+        driverName: driverInput.trim() || 'Driver',
+        householdName: newHouseholdName.trim(),
+        pin: newHouseholdPin.trim(),
+      });
+      setNewHouseholdName('');
+      setNewHouseholdPin('');
+      setShowCreateLocal(false);
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Could not create household.');
+    } finally {
+      setCreatingLocal(false);
+    }
+  };
+
+  // Export Backups
+  const handleExportBackupJson = () => {
+    const payload = JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        mode,
+        householdName: mode === 'synced' ? profile.householdName : 'Demo Household Garage',
+        vehicles,
+        trips,
+        expenses,
+      },
+      null,
+      2
+    );
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerFileDownload(payload, `rigstats-backup-${stamp}.json`, 'application/json');
+  };
+
+  const handleExportBackupCsv = () => {
+    const csv = exportExpensesToCsv(expenses, vehicles, trips);
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerFileDownload(csv, `rigstats-backup-${stamp}.csv`, 'text/csv;charset=utf-8;');
+  };
+
+  // Vehicles Manager state
   const [showAddVehicle, setShowAddVehicle] = useState(false);
   const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
   const [vName, setVName] = useState('');
@@ -162,21 +245,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
           Settings &amp; Garage
         </h1>
         <p className="text-xs sm:text-sm text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-          Manage vehicles, Firebase multi-user syncing, historical CSV migration, and PWA
-          installation.
+          Configure your Household PIN &amp; Driver Profile, manage vehicles, export backups, or
+          import historical CSVs.
         </p>
       </div>
 
-      {/* Section 1: Sync Mode & Firebase Account */}
+      {/* Section 1: Sync & Household Profile */}
       <section className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-              Data Storage &amp; Multi-User Sync
+              Sync &amp; Household Profile
             </h2>
             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-              Switch between local Demo Mode and live offline-first Firebase Firestore household
-              sync.
+              Offline-first IndexedDB storage synced to Cloudflare D1 &amp; R2 using your shared
+              Household PIN.
             </p>
           </div>
 
@@ -195,18 +278,61 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
             </button>
             <button
               type="button"
-              onClick={() => setMode('cloud')}
+              onClick={() => setMode('synced')}
               className={`min-h-[38px] sm:min-h-[32px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                mode === 'cloud'
+                mode === 'synced'
                   ? 'bg-[#C96F43] text-white'
                   : 'text-[#555B55] dark:text-[#9FA6A0]'
               }`}
             >
               <Cloud className="w-3.5 h-3.5" />
-              Cloud Sync
+              Household Sync
             </button>
           </div>
         </div>
+
+        {/* Active Household Banner */}
+        {mode === 'synced' && profile.householdPin && (
+          <div className="rounded-lg border border-[#87968D]/50 bg-[#87968D]/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-[#87968D] mt-0.5 shrink-0" />
+              <div className="text-xs space-y-0.5 min-w-0">
+                <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                  Active Household: {profile.householdName || 'Verified Household'}
+                </p>
+                <p className="text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
+                  {isOnline ? 'Online' : 'Offline'} ·{' '}
+                  {pendingCount > 0 ? `${pendingCount} pending change${pendingCount === 1 ? '' : 's'}` : 'All synced'}
+                  {lastSyncedAt
+                    ? ` · Last sync ${new Date(lastSyncedAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
+                    : ''}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={!isOnline || isSyncing}
+                onClick={() => void syncNow()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                {isSyncing ? 'Syncing…' : 'Sync Now'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void disconnectHousehold()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43]"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Disconnect
+              </button>
+            </div>
+          </div>
+        )}
 
         {syncError && (
           <div className="rounded-lg border border-[#C96F43] bg-[#C96F43]/10 p-3 text-xs text-[#C96F43]">
@@ -214,193 +340,197 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
           </div>
         )}
 
-        {mode === 'demo' ? (
-          <div className="space-y-4">
-            <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#181A18]/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs space-y-1">
-                <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                  Demo / Local-Only Mode Active
-                </p>
-                <p className="text-[#555B55] dark:text-[#9FA6A0]">
-                  Changes are saved to this browser&apos;s local storage with 12 months of sample
-                  Tundra &amp; 4Runner history.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={clearDemoHistory}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#C96F43]"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Clear Sample Data
-                </button>
-                <button
-                  type="button"
-                  onClick={resetDemoHistory}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#87968D] hover:bg-[#697870] text-white text-xs font-medium"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Restore 12M Demo
-                </button>
-              </div>
-            </div>
-
-            <div className="pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
-              <p className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-3">
-                Ready for real-time household sync across phones &amp; desktops? Sign in below:
-              </p>
-              <AuthPanel />
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            <AuthPanel />
-
-            {user?.emailVerified && garage && (
-              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#181A18]/60 p-4 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-2.5">
-                    <ShieldCheck className="w-4 h-4 text-[#87968D] mt-0.5 shrink-0" />
-                    <div className="text-xs space-y-0.5">
-                      <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                        {garage.name} · Invite-Only Household Access · {garage.memberUids.length}{' '}
-                        driver{garage.memberUids.length === 1 ? '' : 's'}
-                      </p>
-                      <p className="text-[#555B55] dark:text-[#9FA6A0]">
-                        {isGarageOwner
-                          ? 'Only verified emails listed below can join this household garage. Revoking a driver blocks writes immediately.'
-                          : 'You are connected as an invited household driver. Contact the garage owner to manage invitations or remove vehicles.'}
-                      </p>
-                    </div>
-                  </div>
+        {/* Driver Name & Household PIN Form */}
+        <form onSubmit={handleConnectHousehold} className="space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label
+                htmlFor="settings-driver-name"
+                className="flex items-center gap-1.5 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
+              >
+                <User className="w-3.5 h-3.5" />
+                Driver Name (attached to new entries)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="settings-driver-name"
+                  type="text"
+                  maxLength={60}
+                  placeholder="e.g. Michael or Sarah"
+                  value={driverInput}
+                  onChange={(e) => setDriverInput(e.target.value)}
+                  className={inputClass}
+                />
+                {driverInput.trim() !== (profile.driverName || '') && (
                   <button
                     type="button"
-                    onClick={() => void syncHouseholdNow()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] whitespace-nowrap shrink-0"
+                    onClick={handleSaveDriverOnly}
+                    className="px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF] dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] shrink-0"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Sync Member Access
+                    Save
                   </button>
-                </div>
-
-                {/* Connected Drivers */}
-                <div className="pt-3 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
-                    <Users className="w-3.5 h-3.5" />
-                    Connected Drivers ({garage.memberUids.length}/10)
-                  </div>
-                  <div className="space-y-1.5">
-                    {garage.memberUids.map((uid) => {
-                      const isRowOwner = uid === garage.ownerId;
-                      return (
-                        <div
-                          key={uid}
-                          className="flex items-center justify-between gap-2 rounded-md border border-[#D4CEC2]/80 dark:border-[#343A35]/80 bg-[#F7F5F0] dark:bg-[#242825] px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                              {resolveDriverLabel(uid)}
-                            </span>
-                            <span className="ml-2 text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                              {isRowOwner ? 'Owner' : 'Driver'}
-                            </span>
-                          </div>
-                          {isGarageOwner && !isRowOwner && (
-                            <button
-                              type="button"
-                              disabled={updatingAccess}
-                              onClick={async () => {
-                                setUpdatingAccess(true);
-                                try {
-                                  await revokeHouseholdMember(uid);
-                                } finally {
-                                  setUpdatingAccess(false);
-                                }
-                              }}
-                              className="px-2.5 py-1 rounded-md text-[11px] font-semibold text-[#C96F43] hover:bg-[#C96F43]/10 shrink-0"
-                            >
-                              Revoke
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Owner-Only Invited Email Allowlist */}
-                {isGarageOwner && (
-                  <div className="pt-3 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 space-y-2.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
-                      <UserPlus className="w-3.5 h-3.5" />
-                      Invited Household Emails ({(garage.allowedEmails || []).length}/10)
-                    </div>
-
-                    <form onSubmit={handleInviteSubmit} className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="email"
-                        required
-                        maxLength={160}
-                        placeholder="family.driver@gmail.com"
-                        value={inviteEmailInput}
-                        onChange={(e) => setInviteEmailInput(e.target.value)}
-                        className={`${inputClass} flex-1`}
-                      />
-                      <button
-                        type="submit"
-                        disabled={updatingAccess || (garage.allowedEmails || []).length >= 10}
-                        className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0"
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        Invite Email
-                      </button>
-                    </form>
-
-                    {(garage.allowedEmails || []).length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {(garage.allowedEmails || []).map((email) => {
-                          const isOwnerEmail = Boolean(
-                            user.email && email.toLowerCase() === user.email.toLowerCase()
-                          );
-                          return (
-                            <div
-                              key={email}
-                              className="inline-flex items-center gap-1.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] px-2.5 py-1 text-xs font-mono text-[#1A1D1A] dark:text-[#F2EFE9]"
-                            >
-                              <span>{email}</span>
-                              {!isOwnerEmail && (
-                                <button
-                                  type="button"
-                                  aria-label={`Remove ${email}`}
-                                  disabled={updatingAccess}
-                                  onClick={async () => {
-                                    setUpdatingAccess(true);
-                                    try {
-                                      await removeInvitedEmail(email);
-                                    } finally {
-                                      setUpdatingAccess(false);
-                                    }
-                                  }}
-                                  className="text-[#555B55] hover:text-[#C96F43]"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
                 )}
               </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="settings-household-pin"
+                className="flex items-center gap-1.5 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Household PIN
+              </label>
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <input
+                    id="settings-household-pin"
+                    type={showPin ? 'text' : 'password'}
+                    autoComplete="off"
+                    placeholder="Enter Household PIN"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    className={`${inputClass} pr-9 font-mono`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((p) => !p)}
+                    aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#555B55] dark:text-[#9FA6A0]"
+                  >
+                    {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <button
+                  type="submit"
+                  disabled={verifyingPin || !pinInput.trim()}
+                  className="px-3.5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  {verifyingPin && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {verifyingPin
+                    ? 'Verifying…'
+                    : profile.householdPin && pinInput.trim() !== profile.householdPin
+                    ? 'Switch PIN'
+                    : 'Verify & Sync'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+            Changing the Household PIN automatically clears local IndexedDB vehicles, expenses,
+            trips, and cached receipts before pulling the new household&apos;s data so records never
+            leak between households.
+          </p>
+
+          {profileError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-[#C96F43] bg-[#C96F43]/10 p-3 text-xs font-medium text-[#C96F43]"
+            >
+              {profileError}
+            </div>
+          )}
+        </form>
+
+        {/* Local Preview Household Creation Helper */}
+        {bootstrapStatus.supported && (
+          <div className="pt-3 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                Local Preview Server: Create a household PIN to test multi-household isolation &amp;
+                AI scanning.
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCreateLocal((p) => !p)}
+                className="text-xs font-semibold text-[#C96F43] hover:underline"
+              >
+                {showCreateLocal ? 'Hide Creator' : '+ Create Local Household'}
+              </button>
+            </div>
+
+            {showCreateLocal && (
+              <form
+                onSubmit={handleCreateLocalHousehold}
+                className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#181A18]/60 p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end"
+              >
+                <div>
+                  <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Household Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    placeholder="e.g. Sweet Family Garage"
+                    value={newHouseholdName}
+                    onChange={(e) => setNewHouseholdName(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    New PIN (min 4 chars)
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={4}
+                    autoComplete="off"
+                    placeholder="Choose a PIN"
+                    value={newHouseholdPin}
+                    onChange={(e) => setNewHouseholdPin(e.target.value)}
+                    className={`${inputClass} font-mono`}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={creatingLocal}
+                  className="h-10 px-4 rounded-lg bg-[#87968D] hover:bg-[#697870] disabled:opacity-50 text-white text-xs font-semibold"
+                >
+                  {creatingLocal ? 'Creating…' : 'Create & Switch'}
+                </button>
+              </form>
             )}
+          </div>
+        )}
+
+        {/* Demo Mode Sample Controls */}
+        {mode === 'demo' && (
+          <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#181A18]/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs space-y-1">
+              <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                Demo / Local-Only Mode Active
+              </p>
+              <p className="text-[#555B55] dark:text-[#9FA6A0]">
+                Pre-loaded with 12 months of sample Tundra &amp; 4Runner history stored locally in
+                this browser.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={clearDemoHistory}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#C96F43]"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear Sample Data
+              </button>
+              <button
+                type="button"
+                onClick={resetDemoHistory}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#87968D] hover:bg-[#697870] text-white text-xs font-medium"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Restore 12M Demo
+              </button>
+            </div>
           </div>
         )}
       </section>
 
-      {/* Section 2: Garage Vehicles */}
+      {/* Section 2: Per-Household Vehicles Manager */}
       <section className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -408,7 +538,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
               Vehicles
             </h2>
             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-              Edit pre-populated vehicles or add additional trucks, SUVs, or trailers to your fleet.
+              Per-household fleet synced to IndexedDB &amp; Cloudflare D1. Add, edit, or remove
+              vehicles anytime.
             </p>
           </div>
           {!showAddVehicle && (
@@ -423,39 +554,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
           )}
         </div>
 
-        <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
-          {vehicles.map((veh) => (
-            <div
-              key={veh.id}
-              className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div
-                  className="w-9 h-9 rounded-lg flex items-center justify-center text-white shrink-0"
-                  style={{ backgroundColor: veh.color }}
-                >
-                  <Car className="w-4 h-4" />
+        {vehicles.length === 0 && !showAddVehicle ? (
+          <div className="rounded-lg border border-dashed border-[#D4CEC2] dark:border-[#343A35] p-6 text-center space-y-2">
+            <p className="text-sm font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+              No vehicles in this household yet
+            </p>
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+              Add your first truck, SUV, or commuter car to start logging fuel &amp; expenses.
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
+            {vehicles.map((veh) => (
+              <div
+                key={veh.id}
+                className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className="w-9 h-9 rounded-lg flex items-center justify-center text-white shrink-0"
+                    style={{ backgroundColor: veh.color }}
+                  >
+                    <Car className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                      {veh.name}
+                      {veh.syncStatus === 'pending' && (
+                        <span className="ml-2 text-[10px] font-mono text-[#C96F43]">
+                          · Pending sync
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
+                      {veh.year} {veh.make} {veh.model} · {veh.fuelType} · Start{' '}
+                      {veh.initialOdometer.toLocaleString()} km
+                      {veh.initialOdometerDate ? ` (${veh.initialOdometerDate})` : ''}
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                    {veh.name}
-                  </p>
-                  <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
-                    {veh.year} {veh.make} {veh.model} · {veh.fuelType} · Start{' '}
-                    {veh.initialOdometer.toLocaleString()} km
-                    {veh.initialOdometerDate ? ` (${veh.initialOdometerDate})` : ''}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => startEditVehicle(veh)}
-                  className="px-3 py-1.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]"
-                >
-                  Edit
-                </button>
-                {vehicles.length > 1 && isGarageOwner && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startEditVehicle(veh)}
+                    className="px-3 py-1.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]"
+                  >
+                    Edit
+                  </button>
                   <button
                     type="button"
                     onClick={() => void removeVehicle(veh.id)}
@@ -463,11 +608,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
                   >
                     Remove
                   </button>
-                )}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
 
         {showAddVehicle && (
           <form
@@ -540,7 +685,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
                 <input
                   type="text"
                   maxLength={60}
-                  placeholder="Tacoma, RAV4…"
+                  placeholder="Tundra, 4Runner, RAV4…"
                   value={vModel}
                   onChange={(e) => setVModel(e.target.value)}
                   className={inputClass}
@@ -608,17 +753,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
         )}
       </section>
 
-      {/* Section 3: Historical CSV Import Wizard */}
-      <section className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-6 space-y-4">
-        <div>
-          <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-            Import Historical CSV
-          </h2>
-          <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-            Migrate existing Google Sheets or Excel fuel &amp; maintenance logs in one guided pass.
-          </p>
+      {/* Section 3: Backup & Export + Historical CSV Import Wizard */}
+      <section className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+          <div>
+            <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              Data Backup &amp; Export
+            </h2>
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+              Download a full snapshot of your active household&apos;s vehicles, trips, and{' '}
+              {expenses.length} expenses anytime.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportBackupJson}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#181A18]/70 hover:border-[#87968D] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap"
+            >
+              <FileJson className="w-3.5 h-3.5 text-[#C96F43]" />
+              Export Backup (JSON)
+            </button>
+            <button
+              type="button"
+              onClick={handleExportBackupCsv}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#181A18]/70 hover:border-[#87968D] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#87968D]" />
+              Export Backup (CSV)
+            </button>
+          </div>
         </div>
-        <CsvImportWizard />
+
+        <div className="space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              Import Historical CSV
+            </h3>
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+              Migrate existing Google Sheets or Excel fuel &amp; maintenance logs in one guided
+              pass.
+            </p>
+          </div>
+          <CsvImportWizard />
+        </div>
       </section>
 
       {/* Section 4: Appearance, Units & PWA Install */}
@@ -633,7 +811,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
               <p className="text-sm font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">Appearance</p>
               <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
                 {themePreference === 'system'
-                  ? `Auto — matching device (${theme === 'light' ? 'Warm Sandstone Light' : 'Basalt Charcoal Dark'})`
+                  ? `Auto — matching device (${
+                      theme === 'light' ? 'Warm Sandstone Light' : 'Basalt Charcoal Dark'
+                    })`
                   : theme === 'light'
                   ? 'Warm Sandstone (Light)'
                   : 'Basalt Charcoal (Dark)'}

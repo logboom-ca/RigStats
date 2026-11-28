@@ -15,6 +15,39 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '0.2.0',
+    date: '2026-11-28',
+    title: 'Multi-Household IndexedDB + Cloudflare D1/R2 & AI Receipt Scanner',
+    summary:
+      'Complete migration to an offline-first IndexedDB + Cloudflare D1/R2 backend with isolated Household PIN authentication, AI photo & PDF receipt scanning, and mandatory human-in-the-loop review.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Multi-household PIN authentication via SHA-256 verification (/api/auth/verify) with strict server-side household isolation and automatic local IndexedDB clearing on PIN switch.',
+      },
+      {
+        category: 'Added',
+        text: 'AI Photo & PDF Receipt Scanner (Snap Receipt camera capture + Import Photo/PDF up to 15 MB with client-side 1600px JPEG compression) powered by Gemini 2.5 Flash.',
+      },
+      {
+        category: 'Added',
+        text: 'Mandatory Review & Approve drawer so AI-extracted receipt fields and dealership PDF summaries are always verified and assigned to a vehicle before saving.',
+      },
+      {
+        category: 'Added',
+        text: 'Offline-first IndexedDB storage (vehicles, expenses, trips, receiptBlobs, pendingDeletes) with header Online/Offline + pending count indicator and manual Sync Now button.',
+      },
+      {
+        category: 'Added',
+        text: 'Isolated per-household Cloudflare R2 receipt archiving and in-ledger receipt photo/PDF viewer with download support, plus Export Backup (JSON) and Export Backup (CSV) in Settings.',
+      },
+      {
+        category: 'Improved',
+        text: 'Per-household Vehicles manager replacing hardcoded vehicle entries, plus Cloudflare Wrangler deployment kit (wrangler.toml, D1 SQL schema, and PIN hash helper).',
+      },
+    ],
+  },
+  {
     version: '0.1.0',
     date: '2026-11-26',
     title: 'Initial Beta Release — Offline-First Multi-Vehicle Operating Cost PWA',
@@ -27,11 +60,7 @@ export const CHANGELOG_RELEASES: ChangelogRelease[] = [
       },
       {
         category: 'Added',
-        text: 'Offline-first Progressive Web App (PWA) with Workbox precaching, home-screen install prompt, and multi-tab Firestore IndexedDB persistence.',
-      },
-      {
-        category: 'Added',
-        text: 'Shared household garage sync via persistent Firebase Authentication (Google Sign-In & Email/Password stored in IndexedDB for offline PWA launches) alongside an instant Demo / Local-Only Mode pre-loaded with 12 months of 2026 Toyota Tundra & 2012 Toyota 4Runner sample data.',
+        text: 'Offline-first Progressive Web App (PWA) with Workbox precaching, home-screen install prompt, and instant Demo / Local-Only Mode pre-loaded with 12 months of sample data.',
       },
       {
         category: 'Added',
@@ -43,7 +72,7 @@ export const CHANGELOG_RELEASES: ChangelogRelease[] = [
       },
       {
         category: 'Added',
-        text: 'Slide-over Quick Add drawer, full-width desktop Batch Keyboard Grid, searchable/sortable Expense Ledger with CSV/JSON backup export, and 4-step Historical CSV Import Wizard chunked at 450 documents per Firestore batch.',
+        text: 'Slide-over Quick Add drawer, full-width desktop Batch Keyboard Grid, Trips & Road Logs tracker, searchable/sortable Expense Ledger, and 4-step Historical CSV Import Wizard.',
       },
       {
         category: 'Added',

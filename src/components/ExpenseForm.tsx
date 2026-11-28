@@ -1,24 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
   Clock,
   Crosshair,
+  FileText,
+  FileUp,
   Fuel,
   Loader2,
   MapPin,
+  Paperclip,
   Receipt,
   RefreshCw,
   Route,
   ShieldCheck,
+  Sparkles,
   Truck,
   Wrench,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { IsoDateInput } from './IsoDateInput';
+import { ReceiptReviewDrawer } from './ReceiptReviewDrawer';
 import { getLatestOdometer } from '../utils/calculations';
+import { prepareReceiptFile, type PreparedReceiptFile } from '../utils/receiptMedia';
 import {
   findNearestLoggedStation,
   formatCoordinates,
@@ -35,6 +42,7 @@ import {
   type ExpenseDraft,
   type ExpenseType,
   type FuelGrade,
+  type ScannedReceiptData,
 } from '../types';
 
 interface ExpenseFormProps {
@@ -59,10 +67,14 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     vehicles,
     expenses,
     trips,
+    mode,
+    profile,
+    isOnline,
     driverDisplayName,
     autoCaptureGps,
     addExpense,
     editExpense,
+    scanReceipt,
   } = useApp();
 
   const activeVehicles = useMemo(
@@ -140,9 +152,114 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Receipt AI Scan & Offline Attachment state
+  const [scanningReceipt, setScanningReceipt] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewFile, setReviewFile] = useState<PreparedReceiptFile | null>(null);
+  const [reviewExtracted, setReviewExtracted] = useState<ScannedReceiptData | null>(null);
+  const [reviewScanMode, setReviewScanMode] = useState<'ai' | 'manual'>('ai');
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
+  const [manualAttachment, setManualAttachment] = useState<PreparedReceiptFile | null>(null);
+
+  const snapInputRef = useRef<HTMLInputElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const manualAttachInputRef = useRef<HTMLInputElement | null>(null);
+
   // Tracks the last two user-edited numeric fuel fields for deterministic bi-directional auto-calc
   const editedPairRef = useRef<FuelCalcField[]>(['litres', 'pricePerLitre']);
   const autoGpsRequestedRef = useRef<boolean>(false);
+
+  // Cleanup object URLs on unmount
+  useEffect(() => {
+    return () => {
+      if (reviewFile?.previewUrl) URL.revokeObjectURL(reviewFile.previewUrl);
+      if (manualAttachment?.previewUrl) URL.revokeObjectURL(manualAttachment.previewUrl);
+    };
+  }, [reviewFile, manualAttachment]);
+
+  const closeReviewDrawer = useCallback(() => {
+    setReviewOpen(false);
+    setReviewFile((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    setReviewExtracted(null);
+    setReviewNotice(null);
+  }, []);
+
+  const handleReceiptSelectedForScan = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const rawFile = event.target.files?.[0];
+    event.target.value = '';
+    if (!rawFile) return;
+
+    setScanError(null);
+    setScanningReceipt(true);
+
+    try {
+      const prepared = await prepareReceiptFile(rawFile);
+
+      // Can run AI scan when online and connected to a Household PIN
+      const canAiScan = mode === 'synced' && Boolean(profile.householdPin) && isOnline;
+
+      if (!canAiScan) {
+        setReviewFile(prepared);
+        setReviewExtracted(null);
+        setReviewScanMode('manual');
+        setReviewNotice(
+          !isOnline
+            ? 'Offline mode — receipt attached locally without AI scanning. Enter the details below and click Approve & Save to queue upload.'
+            : 'Demo / Local mode — receipt attached without AI scanning. Connect a Household PIN in Settings to enable Gemini AI extraction.'
+        );
+        setReviewOpen(true);
+        return;
+      }
+
+      try {
+        const extracted = await scanReceipt(prepared.file);
+        setReviewFile(prepared);
+        setReviewExtracted(extracted);
+        setReviewScanMode('ai');
+        setReviewNotice(null);
+        setReviewOpen(true);
+      } catch (aiErr) {
+        // Fallback gracefully to manual review with file attached so user never loses their photo/PDF
+        setReviewFile(prepared);
+        setReviewExtracted(null);
+        setReviewScanMode('manual');
+        setReviewNotice(
+          `AI scan unavailable (${
+            aiErr instanceof Error ? aiErr.message : 'network error'
+          }). Your receipt is attached — enter the fields manually and click Approve & Save.`
+        );
+        setReviewOpen(true);
+      }
+    } catch (prepErr) {
+      setScanError(prepErr instanceof Error ? prepErr.message : 'Could not read receipt file.');
+    } finally {
+      setScanningReceipt(false);
+    }
+  };
+
+  const handleManualAttachmentChange = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const rawFile = event.target.files?.[0];
+    event.target.value = '';
+    if (!rawFile) return;
+    setErrorMsg(null);
+    try {
+      const prepared = await prepareReceiptFile(rawFile);
+      setManualAttachment((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return prepared;
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Could not attach receipt.');
+    }
+  };
 
   const requestGpsFix = useCallback((isManualTrigger = false) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -438,10 +555,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
     try {
       setSubmitting(true);
+      const attachedFile = manualAttachment?.file ?? null;
       if (initialExpense) {
-        await editExpense(initialExpense.id, draft);
+        await editExpense(initialExpense.id, draft, attachedFile);
       } else {
-        await addExpense(draft);
+        await addExpense(draft, attachedFile);
         // Reset for rapid next pump entry with fresh local date, time, and GPS readiness
         setDate(getLocalDateString());
         setTime(getLocalTimeString());
@@ -456,6 +574,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         setIsFullTank(true);
         setTripTouchedByUser(false);
         setTripId(activeTripForVehicle?.id || '');
+        setManualAttachment((prev) => {
+          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+          return null;
+        });
         if (autoCaptureGps) {
           requestGpsFix(false);
         }
@@ -488,42 +610,113 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     Number.isFinite(parseFloat(longitude));
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      {/* Vehicle Selector */}
-      <div>
-        <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
-          Vehicle
-        </label>
-        <div
-          className={`grid gap-1.5 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] ${
-            vehicles.length <= 2 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
-          }`}
-        >
-          {vehicles.map((veh) => {
-            const active = vehicleId === veh.id;
-            return (
+    <>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {/* AI Photo & PDF Receipt Capture Bar (New Entries) */}
+        {!initialExpense && (
+          <div className="rounded-xl border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/65 dark:bg-[#181A18]/65 p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                <Sparkles className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                <span>Scan or Attach Receipt (Photo / PDF)</span>
+              </div>
+              <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                {mode === 'synced' && profile.householdPin && isOnline
+                  ? 'AI Review & Approve'
+                  : 'Offline / Manual Attach'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                ref={snapInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleReceiptSelectedForScan}
+                className="hidden"
+              />
+              <input
+                ref={importInputRef}
+                type="file"
+                accept="image/*,application/pdf"
+                onChange={handleReceiptSelectedForScan}
+                className="hidden"
+              />
               <button
-                key={veh.id}
                 type="button"
-                onClick={() => setVehicleId(veh.id)}
-                className={`min-h-[46px] px-2.5 sm:px-3 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors ${
-                  active
-                    ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs border border-[#D4CEC2] dark:border-[#343A35]'
-                    : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-                }`}
+                disabled={scanningReceipt}
+                onClick={() => snapInputRef.current?.click()}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-xs font-semibold transition-colors"
               >
-                <span className="inline-flex items-center justify-center gap-1.5 sm:gap-2 max-w-full">
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: veh.color }}
-                  />
-                  <span className="truncate">{veh.name}</span>
-                </span>
+                {scanningReceipt ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <Camera className="w-4 h-4 shrink-0" />
+                )}
+                <span>{scanningReceipt ? 'Scanning…' : 'Snap Receipt'}</span>
               </button>
-            );
-          })}
+              <button
+                type="button"
+                disabled={scanningReceipt}
+                onClick={() => importInputRef.current?.click()}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:border-[#87968D] disabled:opacity-60 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors"
+              >
+                <FileUp className="w-4 h-4 text-[#87968D] shrink-0" />
+                <span>Import Photo / PDF</span>
+              </button>
+            </div>
+
+            {scanError && (
+              <p className="text-xs font-medium text-[#C96F43]" role="alert">
+                {scanError}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Vehicle Selector */}
+        <div>
+          <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
+            Vehicle
+          </label>
+          {vehicles.length === 0 ? (
+            <div className="rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3.5 py-2.5 text-xs text-[#C96F43]">
+              No vehicles configured for this household yet. Open Settings to add your first
+              vehicle.
+            </div>
+          ) : (
+            <div
+              className={`grid gap-1.5 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] ${
+                vehicles.length <= 2 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
+              }`}
+            >
+              {vehicles.map((veh) => {
+                const active = vehicleId === veh.id;
+                return (
+                  <button
+                    key={veh.id}
+                    type="button"
+                    onClick={() => setVehicleId(veh.id)}
+                    className={`min-h-[46px] px-2.5 sm:px-3 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors ${
+                      active
+                        ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs border border-[#D4CEC2] dark:border-[#343A35]'
+                        : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center justify-center gap-1.5 sm:gap-2 max-w-full">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: veh.color }}
+                      />
+                      <span className="truncate">{veh.name}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
-      </div>
 
       {/* Expense Category Segmented Tabs */}
       <div>
@@ -1134,40 +1327,102 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         />
       </div>
 
-      {errorMsg && (
-        <div
-          role="alert"
-          className="rounded-lg border border-[#C96F43] bg-[#C96F43]/10 px-3.5 py-2.5 text-xs font-medium text-[#C96F43]"
-        >
-          {errorMsg}
+        {/* Optional Direct Receipt Attachment (Works Offline Without AI Scan) */}
+        <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/45 px-3 py-2.5 flex items-center justify-between gap-3">
+          <input
+            ref={manualAttachInputRef}
+            type="file"
+            accept="image/*,application/pdf"
+            onChange={handleManualAttachmentChange}
+            className="hidden"
+          />
+          <div className="flex items-center gap-2 min-w-0 text-xs">
+            {manualAttachment?.isPdf ? (
+              <FileText className="w-4 h-4 text-[#C96F43] shrink-0" />
+            ) : (
+              <Paperclip className="w-4 h-4 text-[#87968D] shrink-0" />
+            )}
+            <span className="truncate text-[#1A1D1A] dark:text-[#F2EFE9]">
+              {manualAttachment
+                ? manualAttachment.fileName
+                : initialExpense?.receiptKey || initialExpense?.hasLocalReceipt
+                ? 'Receipt attached (choose file to replace)'
+                : 'Attach photo or PDF without AI scan (optional)'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {manualAttachment && (
+              <button
+                type="button"
+                onClick={() => {
+                  setManualAttachment((prev) => {
+                    if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+                    return null;
+                  });
+                }}
+                aria-label="Remove attached file"
+                className="p-1.5 rounded text-[#555B55] hover:text-[#C96F43]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => manualAttachInputRef.current?.click()}
+              className="min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[11px] font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]"
+            >
+              {manualAttachment ? 'Replace' : 'Attach File'}
+            </button>
+          </div>
         </div>
-      )}
 
-      {/* Action Buttons */}
-      <div className="flex items-center gap-3 pt-2">
-        {onCancel && (
-          <button
-            type="button"
-            onClick={onCancel}
-            className="min-h-[48px] px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-sm font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F] transition-colors"
+        {errorMsg && (
+          <div
+            role="alert"
+            className="rounded-lg border border-[#C96F43] bg-[#C96F43]/10 px-3.5 py-2.5 text-xs font-medium text-[#C96F43]"
           >
-            Cancel
-          </button>
+            {errorMsg}
+          </div>
         )}
-        <button
-          type="submit"
-          disabled={submitting}
-          className="flex-1 min-h-[48px] px-5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-sm font-semibold transition-colors active:scale-[0.99]"
-        >
-          {submitting
-            ? 'Saving…'
-            : initialExpense
-            ? 'Save Changes'
-            : type === 'fuel'
-            ? 'Log Fuel Entry'
-            : 'Save Expense'}
-        </button>
-      </div>
-    </form>
+
+        {/* Action Buttons */}
+        <div className="flex items-center gap-3 pt-2">
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="min-h-[48px] px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-sm font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F] transition-colors"
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={submitting || vehicles.length === 0}
+            className="flex-1 min-h-[48px] px-5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-sm font-semibold transition-colors active:scale-[0.99]"
+          >
+            {submitting
+              ? 'Saving…'
+              : initialExpense
+              ? 'Save Changes'
+              : type === 'fuel'
+              ? 'Log Fuel Entry'
+              : 'Save Expense'}
+          </button>
+        </div>
+      </form>
+
+      {/* Mandatory Human-in-the-Loop Receipt Review & Approve Drawer */}
+      <ReceiptReviewDrawer
+        open={reviewOpen}
+        preparedFile={reviewFile}
+        extracted={reviewExtracted}
+        scanMode={reviewScanMode}
+        scanNotice={reviewNotice}
+        defaultVehicleId={vehicleId}
+        onClose={closeReviewDrawer}
+        onSaved={onSuccess}
+      />
+    </>
   );
 };

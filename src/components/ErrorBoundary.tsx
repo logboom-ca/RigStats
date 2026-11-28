@@ -25,15 +25,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
 
   render() {
     if (this.state.hasError) {
-      let friendly = this.state.message;
-      try {
-        const parsed = JSON.parse(this.state.message);
-        if (parsed?.error && parsed?.operationType) {
-          friendly = `Cloud sync permission or configuration error during ${parsed.operationType} (${parsed.path || 'database'}): ${parsed.error}`;
-        }
-      } catch {
-        // use raw message
-      }
+      const friendly = this.state.message || 'An unexpected application error occurred.';
 
       return (
         <div className="min-h-screen flex items-center justify-center bg-[#EBE7DF] dark:bg-[#181A18] p-6">

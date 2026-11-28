@@ -2,16 +2,20 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Clock,
   Download,
   Edit3,
   FileJson,
+  FileText,
   MapPin,
+  Paperclip,
   Route,
   Search,
   Trash2,
   Truck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { ReceiptViewerModal } from './ReceiptViewerModal';
 import {
   exportExpensesToCsv,
   formatCurrency,
@@ -37,6 +41,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [viewingReceiptExpense, setViewingReceiptExpense] = useState<Expense | null>(null);
 
   const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
   const tripMap = useMemo(() => new Map(trips.map((t) => [t.id, t])), [trips]);
@@ -284,7 +289,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                       className="hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors"
                     >
                       <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap text-[#1A1D1A] dark:text-[#F2EFE9]">
-                        <span>{exp.date}</span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{exp.date}</span>
+                          {exp.syncStatus === 'pending' && (
+                            <span
+                              title="Pending sync to household database"
+                              className="inline-flex items-center text-[#C96F43]"
+                            >
+                              <Clock className="w-3 h-3" />
+                            </span>
+                          )}
+                        </span>
                         {exp.time && (
                           <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
                             {exp.time}
@@ -399,6 +414,25 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                           </div>
                         ) : (
                           <div className="inline-flex items-center gap-1">
+                            {(exp.receiptKey || exp.hasLocalReceipt) && (
+                              <button
+                                type="button"
+                                onClick={() => setViewingReceiptExpense(exp)}
+                                aria-label="View attached receipt"
+                                title={
+                                  exp.receiptMimeType?.includes('pdf')
+                                    ? 'View attached PDF receipt'
+                                    : 'View attached receipt photo'
+                                }
+                                className="p-1.5 rounded-md text-[#C96F43] hover:bg-[#C96F43]/10"
+                              >
+                                {exp.receiptMimeType?.includes('pdf') ? (
+                                  <FileText className="w-4 h-4" />
+                                ) : (
+                                  <Paperclip className="w-4 h-4" />
+                                )}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onEditExpense(exp)}
@@ -506,48 +540,78 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                   <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">{exp.notes}</p>
                 )}
 
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
-                  <button
-                    type="button"
-                    onClick={() => onEditExpense(exp)}
-                    className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F]"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    Edit
-                  </button>
-                  {confirmDeleteId === exp.id ? (
-                    <>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+                  <div className="flex items-center gap-2">
+                    {(exp.receiptKey || exp.hasLocalReceipt) && (
                       <button
                         type="button"
-                        onClick={() => void handleDelete(exp.id)}
-                        className="min-h-[40px] px-3 rounded-lg bg-[#C96F43] text-white text-xs font-medium"
+                        onClick={() => setViewingReceiptExpense(exp)}
+                        className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#C96F43]/10 text-xs font-semibold text-[#C96F43] hover:bg-[#C96F43]/15"
                       >
-                        Confirm Delete
+                        {exp.receiptMimeType?.includes('pdf') ? (
+                          <FileText className="w-3.5 h-3.5" />
+                        ) : (
+                          <Paperclip className="w-3.5 h-3.5" />
+                        )}
+                        Receipt
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="min-h-[40px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs"
-                      >
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
+                    )}
+                    {exp.syncStatus === 'pending' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#C96F43]">
+                        <Clock className="w-3 h-3" />
+                        Pending
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setConfirmDeleteId(exp.id)}
-                      className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-[#C96F43] hover:bg-[#C96F43]/10"
+                      onClick={() => onEditExpense(exp)}
+                      className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F]"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Delete
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Edit
                     </button>
-                  )}
+                    {confirmDeleteId === exp.id ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(exp.id)}
+                          className="min-h-[40px] px-3 rounded-lg bg-[#C96F43] text-white text-xs font-medium"
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="min-h-[40px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(exp.id)}
+                        className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-[#C96F43] hover:bg-[#C96F43]/10"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );
           })
         )}
       </div>
+
+      {/* Archived Receipt Photo / PDF Viewer Modal */}
+      <ReceiptViewerModal
+        expense={viewingReceiptExpense}
+        onClose={() => setViewingReceiptExpense(null)}
+      />
     </div>
   );
 };
