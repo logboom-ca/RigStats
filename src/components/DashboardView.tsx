@@ -1,6 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
+  BellOff,
+  BellRing,
   CalendarRange,
   CheckCircle2,
   CircleDot,
@@ -14,6 +17,19 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import {
+  clearSentNotificationHistory,
+  dispatchMaintenanceAlertsIfNeeded,
+  getNotificationPermission,
+  isNotificationSupported,
+  loadNotificationPrefs,
+  NOTIF_PREFS_EVENT,
+  requestNotificationPermission,
+  saveNotificationPrefs,
+  sendTestMaintenanceNotification,
+  type MaintenanceNotificationPrefs,
+  type NotificationPermissionState,
+} from '../services/maintenanceNotifications';
 import {
   calculateCategoryBreakdown,
   calculateFuelEconomySeries,
@@ -51,7 +67,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onEditExpense,
   onOpenReport,
 }) => {
-  const { vehicles, expenses, tireSets, tireEvents, maintenancePlans, dataLoading } = useApp();
+  const { vehicles, expenses, tireSets, tireEvents, maintenancePlans, dataLoading, pushToast } =
+    useApp();
+
+  const [notifPrefs, setNotifPrefs] = useState<MaintenanceNotificationPrefs>(() =>
+    loadNotificationPrefs()
+  );
+  const [notifPerm, setNotifPerm] = useState<NotificationPermissionState>(() =>
+    getNotificationPermission()
+  );
+
+  useEffect(() => {
+    const syncNotifs = () => {
+      setNotifPrefs(loadNotificationPrefs());
+      setNotifPerm(getNotificationPermission());
+    };
+    window.addEventListener(NOTIF_PREFS_EVENT, syncNotifs);
+    window.addEventListener('focus', syncNotifs);
+    return () => {
+      window.removeEventListener(NOTIF_PREFS_EVENT, syncNotifs);
+      window.removeEventListener('focus', syncNotifs);
+    };
+  }, []);
 
   const availableYears = useMemo(() => getAvailableYears(expenses), [expenses]);
 
@@ -489,6 +526,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </span>
                   )}
                 </div>
+              )}
+              {isNotificationSupported() && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (notifPrefs.enabled && notifPerm === 'granted') {
+                      const next = { ...notifPrefs, enabled: false };
+                      saveNotificationPrefs(next);
+                      setNotifPrefs(next);
+                      pushToast('Browser maintenance popups paused.');
+                      return;
+                    }
+                    const perm = await requestNotificationPermission();
+                    setNotifPerm(perm);
+                    if (perm === 'granted') {
+                      const next = { ...notifPrefs, enabled: true };
+                      clearSentNotificationHistory();
+                      saveNotificationPrefs(next);
+                      setNotifPrefs(next);
+                      const sent = await dispatchMaintenanceAlertsIfNeeded(
+                        maintenanceAlerts,
+                        next,
+                        onOpenReport
+                      );
+                      if (sent === 0) {
+                        await sendTestMaintenanceNotification(maintenanceAlerts, onOpenReport);
+                      }
+                      pushToast('Browser maintenance reminder popups enabled.');
+                    } else if (perm === 'denied') {
+                      pushToast(
+                        'Notifications are blocked in your browser settings. Allow notifications for RigStats to enable popups.',
+                        'error'
+                      );
+                    }
+                  }}
+                  title={
+                    notifPerm === 'denied'
+                      ? 'Notifications blocked in browser settings'
+                      : notifPrefs.enabled && notifPerm === 'granted'
+                      ? 'Browser maintenance popup reminders are on (click to pause)'
+                      : 'Enable browser popup notifications for maintenance reminders'
+                  }
+                  className={`min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                    notifPrefs.enabled && notifPerm === 'granted'
+                      ? 'border-[#87968D] bg-[#87968D]/15 text-[#1A1D1A] dark:text-[#F2EFE9]'
+                      : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/60 dark:bg-[#181A18]/60 hover:border-[#87968D] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                  }`}
+                >
+                  {notifPerm === 'denied' ? (
+                    <BellOff className="w-3.5 h-3.5 text-[#B8432E] shrink-0" />
+                  ) : notifPrefs.enabled && notifPerm === 'granted' ? (
+                    <BellRing className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                  ) : (
+                    <Bell className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                  )}
+                  <span>
+                    {notifPerm === 'denied'
+                      ? 'Popups Blocked'
+                      : notifPrefs.enabled && notifPerm === 'granted'
+                      ? 'Popups On'
+                      : 'Enable Popups'}
+                  </span>
+                </button>
               )}
               {onOpenReport && (
                 <button

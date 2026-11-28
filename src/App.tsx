@@ -25,6 +25,7 @@ import { SyncStatusBadge } from './components/SyncStatusBadge';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
+import { MaintenanceNotificationManager } from './components/MaintenanceNotificationManager';
 import { APP_VERSION } from './data/changelog';
 import type { AppView, Expense, VehicleReportTab } from './types';
 
@@ -355,9 +356,10 @@ export default function App() {
       {/* First-Launch Household PIN / Local Demo Setup Modal */}
       <HouseholdSetupModal />
 
-      {/* Automatic PWA Install Pop-up & Auto-Update Reload Manager */}
+      {/* Automatic PWA Install Pop-up, Auto-Update Reload & Maintenance Reminder Popups */}
       <PWAInstallPrompt />
       <PWAUpdateBanner />
+      <MaintenanceNotificationManager onOpenReport={openVehicleReport} />
 
       {/* Toast Stack */}
       {toasts.length > 0 && (

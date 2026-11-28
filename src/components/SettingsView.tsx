@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
+  BellRing,
   Car,
   Cloud,
   Database,
@@ -26,7 +28,23 @@ import { useApp } from '../context/AppContext';
 import { CsvImportWizard } from './CsvImportWizard';
 import { IsoDateInput } from './IsoDateInput';
 import { PWAInstallButton } from './PWAInstallButton';
-import { exportExpensesToCsv, triggerFileDownload } from '../utils/calculations';
+import {
+  calculateUpcomingMaintenanceAlerts,
+  exportExpensesToCsv,
+  triggerFileDownload,
+} from '../utils/calculations';
+import {
+  clearSentNotificationHistory,
+  getNotificationPermission,
+  isNotificationSupported,
+  loadNotificationPrefs,
+  NOTIF_PREFS_EVENT,
+  requestNotificationPermission,
+  saveNotificationPrefs,
+  sendTestMaintenanceNotification,
+  type MaintenanceNotificationPrefs,
+  type NotificationPermissionState,
+} from '../services/maintenanceNotifications';
 import { APP_VERSION, LATEST_RELEASE } from '../data/changelog';
 import { FUEL_GRADES, type FuelGrade, type Vehicle } from '../types';
 
@@ -68,7 +86,86 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     removeVehicle,
     clearDemoHistory,
     resetDemoHistory,
+    pushToast,
   } = useApp();
+
+  // Browser Maintenance Reminder Notifications state
+  const [notifPrefs, setNotifPrefs] = useState<MaintenanceNotificationPrefs>(() =>
+    loadNotificationPrefs()
+  );
+  const [notifPerm, setNotifPerm] = useState<NotificationPermissionState>(() =>
+    getNotificationPermission()
+  );
+
+  useEffect(() => {
+    const sync = () => {
+      setNotifPrefs(loadNotificationPrefs());
+      setNotifPerm(getNotificationPermission());
+    };
+    window.addEventListener(NOTIF_PREFS_EVENT, sync);
+    window.addEventListener('focus', sync);
+    return () => {
+      window.removeEventListener(NOTIF_PREFS_EVENT, sync);
+      window.removeEventListener('focus', sync);
+    };
+  }, []);
+
+  const updateNotifPrefs = (patch: Partial<MaintenanceNotificationPrefs>) => {
+    const next = { ...notifPrefs, ...patch };
+    saveNotificationPrefs(next);
+    setNotifPrefs(next);
+  };
+
+  const handleToggleBrowserNotifications = async () => {
+    if (!isNotificationSupported()) {
+      pushToast(
+        'This browser does not support notifications. On iPhone/iPad, install RigStats to your Home Screen first.',
+        'error'
+      );
+      return;
+    }
+    if (notifPrefs.enabled && notifPerm === 'granted') {
+      updateNotifPrefs({ enabled: false });
+      pushToast('Browser maintenance reminder popups paused.');
+      return;
+    }
+    const perm = await requestNotificationPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      clearSentNotificationHistory();
+      updateNotifPrefs({ enabled: true });
+      pushToast('Browser maintenance reminder popups enabled.');
+    } else if (perm === 'denied') {
+      pushToast(
+        'Notifications are blocked for this site. Re-enable them in your browser site settings.',
+        'error'
+      );
+    }
+  };
+
+  const handleSendTestPopup = async () => {
+    const perm = notifPerm === 'granted' ? 'granted' : await requestNotificationPermission();
+    setNotifPerm(perm);
+    if (perm !== 'granted') {
+      pushToast('Allow browser notifications first to preview a reminder popup.', 'error');
+      return;
+    }
+    const currentAlerts = calculateUpcomingMaintenanceAlerts(
+      vehicles,
+      expenses,
+      tireSets,
+      tireEvents,
+      'all',
+      undefined,
+      maintenancePlans
+    );
+    const sent = await sendTestMaintenanceNotification(currentAlerts);
+    if (sent) {
+      pushToast('Test maintenance notification sent.');
+    } else {
+      pushToast('Could not display browser notification — check OS Do Not Disturb settings.', 'error');
+    }
+  };
 
   // Household Profile Form state
   const [driverInput, setDriverInput] = useState(profile.driverName || '');
@@ -898,6 +995,109 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
             >
               {autoCaptureGps ? 'Auto-GPS: On' : 'Auto-GPS: Off'}
             </button>
+          </div>
+
+          {/* Browser Popup Notifications for Maintenance Reminders */}
+          <div className="sm:col-span-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] p-4 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                {notifPrefs.enabled && notifPerm === 'granted' ? (
+                  <BellRing className="w-4 h-4 text-[#C96F43] mt-0.5 shrink-0" />
+                ) : (
+                  <Bell className="w-4 h-4 text-[#87968D] mt-0.5 shrink-0" />
+                )}
+                <div>
+                  <p className="text-sm font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+                    Browser Popup Maintenance Reminders
+                  </p>
+                  <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                    Show OS/browser popup alerts for overdue &amp; due-soon oil changes,
+                    manufacturer intervals, tire rotations, and warranties.
+                  </p>
+                  <p className="text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] mt-1">
+                    Status:{' '}
+                    {notifPerm === 'unsupported'
+                      ? 'Unavailable (on iOS, install RigStats to Home Screen first)'
+                      : notifPerm === 'denied'
+                      ? 'Blocked in browser site settings'
+                      : notifPerm === 'granted' && notifPrefs.enabled
+                      ? 'Active & allowed'
+                      : notifPerm === 'granted'
+                      ? 'Allowed (paused)'
+                      : 'Not enabled yet'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {notifPerm === 'granted' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSendTestPopup()}
+                    className="min-h-[38px] sm:min-h-[36px] px-3 py-1.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#181A18] hover:border-[#87968D] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap"
+                  >
+                    Test Popup
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={notifPrefs.enabled && notifPerm === 'granted'}
+                  onClick={() => void handleToggleBrowserNotifications()}
+                  className={`min-h-[38px] sm:min-h-[36px] px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                    notifPrefs.enabled && notifPerm === 'granted'
+                      ? 'bg-[#C96F43] hover:bg-[#B05B32] text-white'
+                      : 'border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF] dark:bg-[#181A18] text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]'
+                  }`}
+                >
+                  {notifPrefs.enabled && notifPerm === 'granted'
+                    ? 'Popups: On'
+                    : 'Enable Popups'}
+                </button>
+              </div>
+            </div>
+
+            {notifPerm !== 'unsupported' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 text-xs">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-2 text-[#1A1D1A] dark:text-[#F2EFE9] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={notifPrefs.notifyOverdue}
+                      onChange={(e) => updateNotifPrefs({ notifyOverdue: e.target.checked })}
+                      className="w-4 h-4 rounded accent-[#C96F43]"
+                    />
+                    <span>Overdue &amp; Expired</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-[#1A1D1A] dark:text-[#F2EFE9] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={notifPrefs.notifyDueSoon}
+                      onChange={(e) => updateNotifPrefs({ notifyDueSoon: e.target.checked })}
+                      className="w-4 h-4 rounded accent-[#C96F43]"
+                    />
+                    <span>Due Soon (≤ 1,000 km or 30d)</span>
+                  </label>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-[#555B55] dark:text-[#9FA6A0]">
+                  <span>Repeat cooldown:</span>
+                  <select
+                    value={notifPrefs.cooldownHours}
+                    onChange={(e) =>
+                      updateNotifPrefs({
+                        cooldownHours: Number(e.target.value) as 24 | 72 | 168,
+                      })
+                    }
+                    className="h-8 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  >
+                    <option value={24}>Every 24 hours</option>
+                    <option value={72}>Every 3 days</option>
+                    <option value={168}>Weekly</option>
+                  </select>
+                </label>
+              </div>
+            )}
           </div>
         </div>
       </section>

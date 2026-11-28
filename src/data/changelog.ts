@@ -15,6 +15,23 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '0.4.2',
+    date: '2026-11-28',
+    title: 'Browser Popup Maintenance Notifications',
+    summary:
+      'Added native browser and installed-PWA popup notifications for overdue and due-soon maintenance intervals, tire rotations, and expiring warranties with smart cooldowns.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'One-click Enable Popups toggle on the Dashboard Upcoming Maintenance card plus full notification settings (Overdue/Due Soon filters, 24h/3d/7d cooldown, and Test Popup button) in Settings.',
+      },
+      {
+        category: 'Added',
+        text: 'Automatic popup delivery on app open and foreground resume with click-to-open routing straight to the matching Vehicle Report or Tires sub-module, bundling 3+ alerts cleanly.',
+      },
+    ],
+  },
+  {
     version: '0.4.1',
     date: '2026-11-28',
     title: 'PWA Install Pop-up & Automatic Update Reload',
