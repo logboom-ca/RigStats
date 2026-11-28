@@ -1,0 +1,385 @@
+import { isValidId, jsonResponse, requireHouseholdAuth } from './_auth';
+import type { PagesContext } from './_types';
+
+interface TireSetRow {
+  id: string;
+  householdId: string;
+  vehicleId: string;
+  name: string;
+  season: string;
+  brand: string;
+  model: string;
+  size: string;
+  dotCode: string | null;
+  purchaseDate: string | null;
+  purchaseCost: number | null;
+  warrantyKm: number | null;
+  rotationIntervalKm: number;
+  initialTreadDepthMm: number | null;
+  status: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface TireEventRow {
+  id: string;
+  householdId: string;
+  vehicleId: string;
+  tireSetId: string;
+  eventType: string;
+  date: string;
+  time: string | null;
+  odometer: number;
+  treadDepthFL: number | null;
+  treadDepthFR: number | null;
+  treadDepthRL: number | null;
+  treadDepthRR: number | null;
+  rotationPattern: string | null;
+  notes: string;
+  submittedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const VALID_SEASONS = new Set(['all_season', 'winter', 'all_terrain', 'summer']);
+const VALID_STATUSES = new Set(['mounted', 'stored', 'retired']);
+const VALID_EVENT_TYPES = new Set(['mount', 'remove', 'rotate', 'inspect']);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+function parseOptionalTread(val: unknown): number | null {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0 || n > 30) return null;
+  return Number(n.toFixed(1));
+}
+
+export async function onRequestGet(context: PagesContext): Promise<Response> {
+  const auth = await requireHouseholdAuth(context.request, context.env);
+  if ('response' in auth) return auth.response;
+
+  const householdId = auth.household.householdId;
+
+  const [setsRes, eventsRes] = await Promise.all([
+    context.env.DB.prepare(
+      'SELECT * FROM tire_sets WHERE householdId = ? ORDER BY name ASC'
+    )
+      .bind(householdId)
+      .all<TireSetRow>(),
+    context.env.DB.prepare(
+      'SELECT * FROM tire_events WHERE householdId = ? ORDER BY date DESC, time DESC, odometer DESC'
+    )
+      .bind(householdId)
+      .all<TireEventRow>(),
+  ]);
+
+  const tireSets = (setsRes.results || []).map((row) => ({
+    id: row.id,
+    householdId: row.householdId,
+    vehicleId: row.vehicleId,
+    name: row.name,
+    season: VALID_SEASONS.has(row.season) ? row.season : 'all_season',
+    brand: row.brand || '',
+    model: row.model || '',
+    size: row.size || '',
+    ...(row.dotCode ? { dotCode: row.dotCode } : {}),
+    ...(row.purchaseDate && ISO_DATE_RE.test(row.purchaseDate)
+      ? { purchaseDate: row.purchaseDate }
+      : {}),
+    ...(row.purchaseCost !== null && row.purchaseCost !== undefined
+      ? { purchaseCost: Number(row.purchaseCost) }
+      : {}),
+    ...(row.warrantyKm !== null && row.warrantyKm !== undefined
+      ? { warrantyKm: Math.round(Number(row.warrantyKm)) }
+      : {}),
+    rotationIntervalKm: Math.max(1000, Math.round(Number(row.rotationIntervalKm) || 10000)),
+    ...(row.initialTreadDepthMm !== null && row.initialTreadDepthMm !== undefined
+      ? { initialTreadDepthMm: Number(row.initialTreadDepthMm) }
+      : {}),
+    status: VALID_STATUSES.has(row.status) ? row.status : 'stored',
+    notes: row.notes || '',
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    syncStatus: 'synced' as const,
+  }));
+
+  const tireEvents = (eventsRes.results || []).map((row) => ({
+    id: row.id,
+    householdId: row.householdId,
+    vehicleId: row.vehicleId,
+    tireSetId: row.tireSetId,
+    eventType: VALID_EVENT_TYPES.has(row.eventType) ? row.eventType : 'inspect',
+    date: row.date,
+    ...(row.time ? { time: row.time } : {}),
+    odometer: Math.max(0, Math.round(Number(row.odometer) || 0)),
+    ...(row.treadDepthFL !== null && row.treadDepthFL !== undefined
+      ? { treadDepthFL: Number(row.treadDepthFL) }
+      : {}),
+    ...(row.treadDepthFR !== null && row.treadDepthFR !== undefined
+      ? { treadDepthFR: Number(row.treadDepthFR) }
+      : {}),
+    ...(row.treadDepthRL !== null && row.treadDepthRL !== undefined
+      ? { treadDepthRL: Number(row.treadDepthRL) }
+      : {}),
+    ...(row.treadDepthRR !== null && row.treadDepthRR !== undefined
+      ? { treadDepthRR: Number(row.treadDepthRR) }
+      : {}),
+    ...(row.rotationPattern ? { rotationPattern: row.rotationPattern } : {}),
+    notes: row.notes || '',
+    submittedBy: row.submittedBy || 'Driver',
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    syncStatus: 'synced' as const,
+  }));
+
+  return jsonResponse({ tireSets, tireEvents });
+}
+
+export async function onRequestPost(context: PagesContext): Promise<Response> {
+  const auth = await requireHouseholdAuth(context.request, context.env);
+  if ('response' in auth) return auth.response;
+
+  let body: { tireSets?: unknown[]; tireEvents?: unknown[] };
+  try {
+    body = (await context.request.json()) as { tireSets?: unknown[]; tireEvents?: unknown[] };
+  } catch {
+    return jsonResponse({ error: 'Invalid JSON body.' }, 400);
+  }
+
+  const rawSets = Array.isArray(body?.tireSets) ? body.tireSets : [];
+  const rawEvents = Array.isArray(body?.tireEvents) ? body.tireEvents : [];
+
+  if (rawSets.length + rawEvents.length === 0) {
+    return jsonResponse({ syncedSetIds: [], syncedEventIds: [] });
+  }
+  if (rawSets.length + rawEvents.length > 50) {
+    return jsonResponse({ error: 'Batch limit exceeded (max 50 tire records per request).' }, 400);
+  }
+
+  const householdId = auth.household.householdId;
+  const now = new Date().toISOString();
+  const statements = [];
+  const syncedSetIds: string[] = [];
+  const syncedEventIds: string[] = [];
+
+  for (const item of rawSets) {
+    if (!item || typeof item !== 'object') {
+      return jsonResponse({ error: 'Each tire set must be an object.' }, 400);
+    }
+    const s = item as Record<string, unknown>;
+    if (!isValidId(s.id) || !isValidId(s.vehicleId)) {
+      return jsonResponse({ error: 'Each tire set requires valid id and vehicleId.' }, 400);
+    }
+    const name = String(s.name || '').trim().slice(0, 100);
+    if (!name) {
+      return jsonResponse({ error: 'Tire set name is required.' }, 400);
+    }
+
+    const season = VALID_SEASONS.has(String(s.season)) ? String(s.season) : 'all_season';
+    const brand = String(s.brand || '').trim().slice(0, 60);
+    const model = String(s.model || '').trim().slice(0, 80);
+    const size = String(s.size || '').trim().slice(0, 40);
+    const dotCode =
+      typeof s.dotCode === 'string' && s.dotCode.trim() ? s.dotCode.trim().slice(0, 32) : null;
+    const purchaseDate =
+      typeof s.purchaseDate === 'string' && ISO_DATE_RE.test(s.purchaseDate.trim())
+        ? s.purchaseDate.trim()
+        : null;
+    const purchaseCostRaw =
+      s.purchaseCost !== undefined && s.purchaseCost !== null && s.purchaseCost !== ''
+        ? Number(s.purchaseCost)
+        : NaN;
+    const purchaseCost =
+      Number.isFinite(purchaseCostRaw) && purchaseCostRaw >= 0
+        ? Number(purchaseCostRaw.toFixed(2))
+        : null;
+    const warrantyRaw =
+      s.warrantyKm !== undefined && s.warrantyKm !== null && s.warrantyKm !== ''
+        ? Number(s.warrantyKm)
+        : NaN;
+    const warrantyKm =
+      Number.isFinite(warrantyRaw) && warrantyRaw >= 1000
+        ? Math.min(500_000, Math.round(warrantyRaw))
+        : null;
+    const rotRaw = Number(s.rotationIntervalKm);
+    const rotationIntervalKm =
+      Number.isFinite(rotRaw) && rotRaw >= 1000
+        ? Math.min(100_000, Math.round(rotRaw))
+        : 10000;
+    const initialTreadDepthMm = parseOptionalTread(s.initialTreadDepthMm);
+    const status = VALID_STATUSES.has(String(s.status)) ? String(s.status) : 'stored';
+    const notes = String(s.notes || '').trim().slice(0, 500);
+    const createdAt = typeof s.createdAt === 'string' && s.createdAt ? s.createdAt : now;
+    const updatedAt = typeof s.updatedAt === 'string' && s.updatedAt ? s.updatedAt : now;
+
+    statements.push(
+      context.env.DB.prepare(
+        `INSERT INTO tire_sets (
+          id, householdId, vehicleId, name, season, brand, model, size, dotCode,
+          purchaseDate, purchaseCost, warrantyKm, rotationIntervalKm, initialTreadDepthMm,
+          status, notes, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          vehicleId = excluded.vehicleId,
+          name = excluded.name,
+          season = excluded.season,
+          brand = excluded.brand,
+          model = excluded.model,
+          size = excluded.size,
+          dotCode = excluded.dotCode,
+          purchaseDate = excluded.purchaseDate,
+          purchaseCost = excluded.purchaseCost,
+          warrantyKm = excluded.warrantyKm,
+          rotationIntervalKm = excluded.rotationIntervalKm,
+          initialTreadDepthMm = excluded.initialTreadDepthMm,
+          status = excluded.status,
+          notes = excluded.notes,
+          updatedAt = excluded.updatedAt
+        WHERE tire_sets.householdId = excluded.householdId`
+      ).bind(
+        s.id,
+        householdId,
+        s.vehicleId,
+        name,
+        season,
+        brand,
+        model,
+        size,
+        dotCode,
+        purchaseDate,
+        purchaseCost,
+        warrantyKm,
+        rotationIntervalKm,
+        initialTreadDepthMm,
+        status,
+        notes,
+        createdAt,
+        updatedAt
+      )
+    );
+    syncedSetIds.push(s.id);
+  }
+
+  for (const item of rawEvents) {
+    if (!item || typeof item !== 'object') {
+      return jsonResponse({ error: 'Each tire event must be an object.' }, 400);
+    }
+    const ev = item as Record<string, unknown>;
+    if (!isValidId(ev.id) || !isValidId(ev.vehicleId) || !isValidId(ev.tireSetId)) {
+      return jsonResponse({ error: 'Each tire event requires valid id, vehicleId, and tireSetId.' }, 400);
+    }
+    const date = String(ev.date || '').trim();
+    if (!ISO_DATE_RE.test(date)) {
+      return jsonResponse({ error: `Invalid YYYY-MM-DD date on tire event ${ev.id}.` }, 400);
+    }
+    const eventType = VALID_EVENT_TYPES.has(String(ev.eventType)) ? String(ev.eventType) : 'inspect';
+    const time =
+      typeof ev.time === 'string' && TIME_RE.test(ev.time.trim()) ? ev.time.trim() : null;
+    const odometer = Math.max(0, Math.round(Number(ev.odometer) || 0));
+    const treadDepthFL = parseOptionalTread(ev.treadDepthFL);
+    const treadDepthFR = parseOptionalTread(ev.treadDepthFR);
+    const treadDepthRL = parseOptionalTread(ev.treadDepthRL);
+    const treadDepthRR = parseOptionalTread(ev.treadDepthRR);
+    const rotationPattern =
+      typeof ev.rotationPattern === 'string' && ev.rotationPattern.trim()
+        ? ev.rotationPattern.trim().slice(0, 60)
+        : null;
+    const notes = String(ev.notes || '').trim().slice(0, 500);
+    const submittedBy = String(ev.submittedBy || 'Driver').trim().slice(0, 80) || 'Driver';
+    const createdAt = typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : now;
+    const updatedAt = typeof ev.updatedAt === 'string' && ev.updatedAt ? ev.updatedAt : now;
+
+    statements.push(
+      context.env.DB.prepare(
+        `INSERT INTO tire_events (
+          id, householdId, vehicleId, tireSetId, eventType, date, time, odometer,
+          treadDepthFL, treadDepthFR, treadDepthRL, treadDepthRR, rotationPattern,
+          notes, submittedBy, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          vehicleId = excluded.vehicleId,
+          tireSetId = excluded.tireSetId,
+          eventType = excluded.eventType,
+          date = excluded.date,
+          time = excluded.time,
+          odometer = excluded.odometer,
+          treadDepthFL = excluded.treadDepthFL,
+          treadDepthFR = excluded.treadDepthFR,
+          treadDepthRL = excluded.treadDepthRL,
+          treadDepthRR = excluded.treadDepthRR,
+          rotationPattern = excluded.rotationPattern,
+          notes = excluded.notes,
+          submittedBy = excluded.submittedBy,
+          updatedAt = excluded.updatedAt
+        WHERE tire_events.householdId = excluded.householdId`
+      ).bind(
+        ev.id,
+        householdId,
+        ev.vehicleId,
+        ev.tireSetId,
+        eventType,
+        date,
+        time,
+        odometer,
+        treadDepthFL,
+        treadDepthFR,
+        treadDepthRL,
+        treadDepthRR,
+        rotationPattern,
+        notes,
+        submittedBy,
+        createdAt,
+        updatedAt
+      )
+    );
+    syncedEventIds.push(ev.id);
+  }
+
+  await context.env.DB.batch(statements);
+  return jsonResponse({ syncedSetIds, syncedEventIds });
+}
+
+export async function onRequestDelete(context: PagesContext): Promise<Response> {
+  const auth = await requireHouseholdAuth(context.request, context.env);
+  if ('response' in auth) return auth.response;
+
+  const url = new URL(context.request.url);
+  let id = url.searchParams.get('id');
+  let kind = url.searchParams.get('kind');
+
+  if (!id || !kind) {
+    try {
+      const body = (await context.request.json()) as { id?: string; kind?: string };
+      id = id || body?.id || null;
+      kind = kind || body?.kind || null;
+    } catch {
+      // ignore empty body
+    }
+  }
+
+  if (!isValidId(id) || (kind !== 'set' && kind !== 'event')) {
+    return jsonResponse({ error: 'Valid id and kind (set|event) are required.' }, 400);
+  }
+
+  const householdId = auth.household.householdId;
+
+  if (kind === 'set') {
+    await context.env.DB.batch([
+      context.env.DB.prepare('DELETE FROM tire_events WHERE tireSetId = ? AND householdId = ?').bind(
+        id,
+        householdId
+      ),
+      context.env.DB.prepare('DELETE FROM tire_sets WHERE id = ? AND householdId = ?').bind(
+        id,
+        householdId
+      ),
+    ]);
+  } else {
+    await context.env.DB.prepare('DELETE FROM tire_events WHERE id = ? AND householdId = ?')
+      .bind(id, householdId)
+      .run();
+  }
+
+  return jsonResponse({ deletedId: id, kind });
+}

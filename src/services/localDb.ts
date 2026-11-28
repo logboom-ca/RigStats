@@ -1,12 +1,24 @@
-import type { Expense, PendingDelete, PendingReceiptBlob, Trip, Vehicle } from '../types';
+import type {
+  Expense,
+  MaintenancePlanItem,
+  PendingDelete,
+  PendingReceiptBlob,
+  TireEvent,
+  TireSet,
+  Trip,
+  Vehicle,
+} from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 3;
 
 const STORES = {
   vehicles: 'vehicles',
   expenses: 'expenses',
   trips: 'trips',
+  tireSets: 'tireSets',
+  tireEvents: 'tireEvents',
+  maintenancePlans: 'maintenancePlans',
   receiptBlobs: 'receiptBlobs',
   pendingDeletes: 'pendingDeletes',
 } as const;
@@ -27,6 +39,15 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.trips)) {
         db.createObjectStore(STORES.trips, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.tireSets)) {
+        db.createObjectStore(STORES.tireSets, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.tireEvents)) {
+        db.createObjectStore(STORES.tireEvents, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORES.maintenancePlans)) {
+        db.createObjectStore(STORES.maintenancePlans, { keyPath: 'id' });
       }
       if (!db.objectStoreNames.contains(STORES.receiptBlobs)) {
         db.createObjectStore(STORES.receiptBlobs, { keyPath: 'expenseId' });
@@ -222,6 +243,81 @@ export async function clearAllHouseholdIndexedDb(): Promise<void> {
   });
 }
 
+// --- Tire Sets ---
+export async function getAllTireSetsLocal(): Promise<TireSet[]> {
+  return runTx<TireSet[]>(STORES.tireSets, 'readonly', (tx) =>
+    tx.objectStore(STORES.tireSets).getAll()
+  );
+}
+
+export async function putTireSetLocal(set: TireSet): Promise<void> {
+  await runTx(STORES.tireSets, 'readwrite', (tx) => tx.objectStore(STORES.tireSets).put(set));
+}
+
+export async function putTireSetsBulkLocal(sets: TireSet[]): Promise<void> {
+  if (sets.length === 0) return;
+  await runTx(STORES.tireSets, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.tireSets);
+    for (const s of sets) store.put(s);
+  });
+}
+
+export async function deleteTireSetLocal(id: string): Promise<void> {
+  await runTx(STORES.tireSets, 'readwrite', (tx) => tx.objectStore(STORES.tireSets).delete(id));
+}
+
+// --- Tire Events ---
+export async function getAllTireEventsLocal(): Promise<TireEvent[]> {
+  return runTx<TireEvent[]>(STORES.tireEvents, 'readonly', (tx) =>
+    tx.objectStore(STORES.tireEvents).getAll()
+  );
+}
+
+export async function putTireEventLocal(event: TireEvent): Promise<void> {
+  await runTx(STORES.tireEvents, 'readwrite', (tx) =>
+    tx.objectStore(STORES.tireEvents).put(event)
+  );
+}
+
+export async function putTireEventsBulkLocal(events: TireEvent[]): Promise<void> {
+  if (events.length === 0) return;
+  await runTx(STORES.tireEvents, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.tireEvents);
+    for (const ev of events) store.put(ev);
+  });
+}
+
+export async function deleteTireEventLocal(id: string): Promise<void> {
+  await runTx(STORES.tireEvents, 'readwrite', (tx) => tx.objectStore(STORES.tireEvents).delete(id));
+}
+
+// --- Maintenance Plans ---
+export async function getAllMaintenancePlansLocal(): Promise<MaintenancePlanItem[]> {
+  return runTx<MaintenancePlanItem[]>(STORES.maintenancePlans, 'readonly', (tx) =>
+    tx.objectStore(STORES.maintenancePlans).getAll()
+  );
+}
+
+export async function putMaintenancePlanLocal(item: MaintenancePlanItem): Promise<void> {
+  await runTx(STORES.maintenancePlans, 'readwrite', (tx) =>
+    tx.objectStore(STORES.maintenancePlans).put(item)
+  );
+}
+
+export async function putMaintenancePlansBulkLocal(items: MaintenancePlanItem[]): Promise<void> {
+  if (items.length === 0) return;
+  await runTx(STORES.maintenancePlans, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.maintenancePlans);
+    for (const item of items) store.put(item);
+  });
+}
+
+export async function deleteMaintenancePlanLocal(id: string): Promise<void> {
+  await runTx(STORES.maintenancePlans, 'readwrite', (tx) =>
+    tx.objectStore(STORES.maintenancePlans).delete(id)
+  );
+}
+
 // --- Sorting helpers ---
 export function sortExpensesDesc(list: Expense[]): Expense[] {
   return [...list].sort((a, b) => {
@@ -238,5 +334,23 @@ export function sortTripsDesc(list: Trip[]): Trip[] {
     if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
     const cmp = b.startDate.localeCompare(a.startDate);
     return cmp !== 0 ? cmp : b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
+export function sortTireEventsDesc(list: TireEvent[]): TireEvent[] {
+  return [...list].sort((a, b) => {
+    const cmp = b.date.localeCompare(a.date);
+    if (cmp !== 0) return cmp;
+    const timeCmp = (b.time || '').localeCompare(a.time || '');
+    if (timeCmp !== 0) return timeCmp;
+    if (b.odometer !== a.odometer) return b.odometer - a.odometer;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
+export function sortMaintenancePlans(list: MaintenancePlanItem[]): MaintenancePlanItem[] {
+  return [...list].sort((a, b) => {
+    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+    return a.title.localeCompare(b.title);
   });
 }

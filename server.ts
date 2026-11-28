@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
@@ -27,6 +28,11 @@ const VALID_FUEL_GRADES = new Set(['Regular', 'Mid', 'Premium', 'Diesel']);
 const VALID_CURRENCIES = new Set(['CAD', 'USD']);
 const VALID_TRIP_CATEGORIES = new Set(['road_trip', 'business', 'towing', 'personal']);
 const VALID_TRIP_STATUSES = new Set(['active', 'completed']);
+const VALID_TIRE_SEASONS = new Set(['all_season', 'winter', 'all_terrain', 'summer']);
+const VALID_TIRE_STATUSES = new Set(['mounted', 'stored', 'retired']);
+const VALID_TIRE_EVENT_TYPES = new Set(['mount', 'remove', 'rotate', 'inspect']);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 interface HouseholdRow {
   id: string;
@@ -40,6 +46,9 @@ interface StoreData {
   vehicles: Record<string, unknown>[];
   trips: Record<string, unknown>[];
   expenses: Record<string, unknown>[];
+  tireSets: Record<string, unknown>[];
+  tireEvents: Record<string, unknown>[];
+  maintenancePlans: Record<string, unknown>[];
 }
 
 interface AuthedRequest extends Request {
@@ -71,9 +80,20 @@ async function readStore(): Promise<StoreData> {
       vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : [],
       trips: Array.isArray(parsed.trips) ? parsed.trips : [],
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      tireSets: Array.isArray(parsed.tireSets) ? parsed.tireSets : [],
+      tireEvents: Array.isArray(parsed.tireEvents) ? parsed.tireEvents : [],
+      maintenancePlans: Array.isArray(parsed.maintenancePlans) ? parsed.maintenancePlans : [],
     };
   } catch {
-    data = { households: [], vehicles: [], trips: [], expenses: [] };
+    data = {
+      households: [],
+      vehicles: [],
+      trips: [],
+      expenses: [],
+      tireSets: [],
+      tireEvents: [],
+      maintenancePlans: [],
+    };
   }
 
   // Optional env-configured household for local preview
@@ -168,6 +188,9 @@ Rules:
 - vendor: Store, gas station, dealership, or insurer name (max 100 chars), else "".
 - brand: Fuel chain or brand name if applicable, else null.
 - notes: Concise plain-text summary (max 450 chars). For multi-line mechanic/dealership PDFs, summarize all major services and parts performed.
+- nextDueOdometer: For maintenance receipts only, integer next service due odometer in km if printed on the invoice/sticker, else null.
+- nextDueDate: For maintenance receipts only, next service due date in YYYY-MM-DD format if printed, else null.
+- warrantyExpires: For maintenance receipts only, parts/labor warranty expiration date in YYYY-MM-DD format if explicitly stated, else null.
 
 Return valid JSON only matching the requested schema.`;
 
@@ -566,6 +589,24 @@ async function startServer() {
                   Number(e.coverageMonths) >= 1
                     ? { coverageMonths: Math.min(60, Math.round(Number(e.coverageMonths))) }
                     : {}),
+                  ...(type === 'maintenance' &&
+                  e.nextDueOdometer !== undefined &&
+                  e.nextDueOdometer !== null &&
+                  e.nextDueOdometer !== '' &&
+                  Number.isFinite(Number(e.nextDueOdometer)) &&
+                  Number(e.nextDueOdometer) >= 1
+                    ? { nextDueOdometer: Math.min(10_000_000, Math.round(Number(e.nextDueOdometer))) }
+                    : {}),
+                  ...(type === 'maintenance' &&
+                  typeof e.nextDueDate === 'string' &&
+                  ISO_DATE_RE.test(e.nextDueDate.trim())
+                    ? { nextDueDate: e.nextDueDate.trim() }
+                    : {}),
+                  ...(type === 'maintenance' &&
+                  typeof e.warrantyExpires === 'string' &&
+                  ISO_DATE_RE.test(e.warrantyExpires.trim())
+                    ? { warrantyExpires: e.warrantyExpires.trim() }
+                    : {}),
                 }),
             ...(receiptKey ? { receiptKey } : {}),
             ...(receiptMimeType ? { receiptMimeType } : {}),
@@ -617,6 +658,350 @@ async function startServer() {
       }
     }
 
+    res.json({ deletedId: id });
+  });
+
+  // --- /api/tires ---
+  const parseOptionalTread = (val: unknown): number | undefined => {
+    if (val === undefined || val === null || val === '') return undefined;
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < 0 || n > 30) return undefined;
+    return Number(n.toFixed(1));
+  };
+
+  app.get('/api/tires', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const store = await readStore();
+    const householdId = req.household!.householdId;
+    const tireSets = store.tireSets
+      .filter((s) => s.householdId === householdId)
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+      .map((s) => ({ ...s, syncStatus: 'synced' }));
+    const tireEvents = store.tireEvents
+      .filter((ev) => ev.householdId === householdId)
+      .sort((a, b) => {
+        const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+        if (dCmp !== 0) return dCmp;
+        const tCmp = String(b.time || '').localeCompare(String(a.time || ''));
+        if (tCmp !== 0) return tCmp;
+        return Number(b.odometer || 0) - Number(a.odometer || 0);
+      })
+      .map((ev) => ({ ...ev, syncStatus: 'synced' }));
+    res.json({ tireSets, tireEvents });
+  });
+
+  app.post('/api/tires', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const rawSets = Array.isArray(req.body?.tireSets) ? req.body.tireSets : [];
+    const rawEvents = Array.isArray(req.body?.tireEvents) ? req.body.tireEvents : [];
+
+    if (rawSets.length + rawEvents.length > 50) {
+      res.status(400).json({ error: 'Batch limit exceeded (max 50 tire records per request).' });
+      return;
+    }
+
+    const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
+    const syncedSetIds: string[] = [];
+    const syncedEventIds: string[] = [];
+
+    try {
+      await withStoreLock(async () => {
+        const store = await readStore();
+
+        for (const item of rawSets as unknown[]) {
+          if (!item || typeof item !== 'object') throw new Error('Invalid tire set object.');
+          const s = item as Record<string, unknown>;
+          if (!isValidId(s.id) || !isValidId(s.vehicleId)) {
+            throw new Error('Each tire set requires valid id and vehicleId.');
+          }
+          const name = String(s.name || '').trim().slice(0, 100);
+          if (!name) throw new Error('Tire set name is required.');
+
+          const existingIdx = store.tireSets.findIndex((row) => row.id === s.id);
+          if (existingIdx >= 0 && store.tireSets[existingIdx].householdId !== householdId) {
+            continue;
+          }
+
+          const purchaseCostRaw =
+            s.purchaseCost !== undefined && s.purchaseCost !== null && s.purchaseCost !== ''
+              ? Number(s.purchaseCost)
+              : NaN;
+          const warrantyRaw =
+            s.warrantyKm !== undefined && s.warrantyKm !== null && s.warrantyKm !== ''
+              ? Number(s.warrantyKm)
+              : NaN;
+          const rotRaw = Number(s.rotationIntervalKm);
+          const initTread = parseOptionalTread(s.initialTreadDepthMm);
+
+          const record: Record<string, unknown> = {
+            id: s.id,
+            householdId,
+            vehicleId: s.vehicleId,
+            name,
+            season: VALID_TIRE_SEASONS.has(String(s.season)) ? String(s.season) : 'all_season',
+            brand: String(s.brand || '').trim().slice(0, 60),
+            model: String(s.model || '').trim().slice(0, 80),
+            size: String(s.size || '').trim().slice(0, 40),
+            ...(typeof s.dotCode === 'string' && s.dotCode.trim()
+              ? { dotCode: s.dotCode.trim().slice(0, 32) }
+              : {}),
+            ...(typeof s.purchaseDate === 'string' && ISO_DATE_RE.test(s.purchaseDate.trim())
+              ? { purchaseDate: s.purchaseDate.trim() }
+              : {}),
+            ...(Number.isFinite(purchaseCostRaw) && purchaseCostRaw >= 0
+              ? { purchaseCost: Number(purchaseCostRaw.toFixed(2)) }
+              : {}),
+            ...(Number.isFinite(warrantyRaw) && warrantyRaw >= 1000
+              ? { warrantyKm: Math.min(500_000, Math.round(warrantyRaw)) }
+              : {}),
+            rotationIntervalKm:
+              Number.isFinite(rotRaw) && rotRaw >= 1000 ? Math.min(100_000, Math.round(rotRaw)) : 10000,
+            ...(initTread !== undefined ? { initialTreadDepthMm: initTread } : {}),
+            status: VALID_TIRE_STATUSES.has(String(s.status)) ? String(s.status) : 'stored',
+            notes: String(s.notes || '').trim().slice(0, 500),
+            createdAt: typeof s.createdAt === 'string' && s.createdAt ? s.createdAt : now,
+            updatedAt: typeof s.updatedAt === 'string' && s.updatedAt ? s.updatedAt : now,
+          };
+
+          if (existingIdx >= 0) {
+            store.tireSets[existingIdx] = record;
+          } else {
+            store.tireSets.push(record);
+          }
+          syncedSetIds.push(s.id);
+        }
+
+        for (const item of rawEvents as unknown[]) {
+          if (!item || typeof item !== 'object') throw new Error('Invalid tire event object.');
+          const ev = item as Record<string, unknown>;
+          if (!isValidId(ev.id) || !isValidId(ev.vehicleId) || !isValidId(ev.tireSetId)) {
+            throw new Error('Each tire event requires valid id, vehicleId, and tireSetId.');
+          }
+          const date = String(ev.date || '').trim();
+          if (!ISO_DATE_RE.test(date)) {
+            throw new Error(`Invalid YYYY-MM-DD date on tire event ${ev.id}.`);
+          }
+
+          const existingIdx = store.tireEvents.findIndex((row) => row.id === ev.id);
+          if (existingIdx >= 0 && store.tireEvents[existingIdx].householdId !== householdId) {
+            continue;
+          }
+
+          const fl = parseOptionalTread(ev.treadDepthFL);
+          const fr = parseOptionalTread(ev.treadDepthFR);
+          const rl = parseOptionalTread(ev.treadDepthRL);
+          const rr = parseOptionalTread(ev.treadDepthRR);
+
+          const record: Record<string, unknown> = {
+            id: ev.id,
+            householdId,
+            vehicleId: ev.vehicleId,
+            tireSetId: ev.tireSetId,
+            eventType: VALID_TIRE_EVENT_TYPES.has(String(ev.eventType))
+              ? String(ev.eventType)
+              : 'inspect',
+            date,
+            ...(typeof ev.time === 'string' && TIME_RE.test(ev.time.trim())
+              ? { time: ev.time.trim() }
+              : {}),
+            odometer: Math.max(0, Math.round(Number(ev.odometer) || 0)),
+            ...(fl !== undefined ? { treadDepthFL: fl } : {}),
+            ...(fr !== undefined ? { treadDepthFR: fr } : {}),
+            ...(rl !== undefined ? { treadDepthRL: rl } : {}),
+            ...(rr !== undefined ? { treadDepthRR: rr } : {}),
+            ...(typeof ev.rotationPattern === 'string' && ev.rotationPattern.trim()
+              ? { rotationPattern: ev.rotationPattern.trim().slice(0, 60) }
+              : {}),
+            notes: String(ev.notes || '').trim().slice(0, 500),
+            submittedBy: String(ev.submittedBy || 'Driver').trim().slice(0, 80) || 'Driver',
+            createdAt: typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : now,
+            updatedAt: typeof ev.updatedAt === 'string' && ev.updatedAt ? ev.updatedAt : now,
+          };
+
+          if (existingIdx >= 0) {
+            store.tireEvents[existingIdx] = record;
+          } else {
+            store.tireEvents.push(record);
+          }
+          syncedEventIds.push(ev.id);
+        }
+
+        await writeStore(store);
+      });
+      res.json({ syncedSetIds, syncedEventIds });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Tire upsert failed.' });
+    }
+  });
+
+  app.delete('/api/tires', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const id = String(req.query.id || req.body?.id || '');
+    const kind = String(req.query.kind || req.body?.kind || '');
+    if (!isValidId(id) || (kind !== 'set' && kind !== 'event')) {
+      res.status(400).json({ error: 'Valid id and kind (set|event) are required.' });
+      return;
+    }
+
+    const householdId = req.household!.householdId;
+    await withStoreLock(async () => {
+      const store = await readStore();
+      if (kind === 'set') {
+        store.tireSets = store.tireSets.filter(
+          (s) => !(s.id === id && s.householdId === householdId)
+        );
+        store.tireEvents = store.tireEvents.filter(
+          (ev) => !(ev.tireSetId === id && ev.householdId === householdId)
+        );
+      } else {
+        store.tireEvents = store.tireEvents.filter(
+          (ev) => !(ev.id === id && ev.householdId === householdId)
+        );
+      }
+      await writeStore(store);
+    });
+    res.json({ deletedId: id, kind });
+  });
+
+  // --- Manufacturer Maintenance Plans ---
+  app.get('/api/maintenance-plans', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const store = await readStore();
+    const householdId = req.household!.householdId;
+    const records = store.maintenancePlans
+      .filter((p) => p.householdId === householdId)
+      .sort((a, b) => {
+        const orderCmp = Number(a.sortOrder || 0) - Number(b.sortOrder || 0);
+        if (orderCmp !== 0) return orderCmp;
+        return String(a.title || '').localeCompare(String(b.title || ''));
+      })
+      .map((p) => ({ ...p, syncStatus: 'synced' }));
+    res.json({ records });
+  });
+
+  app.post('/api/maintenance-plans', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const rawRecords = req.body?.records;
+    if (!Array.isArray(rawRecords)) {
+      res.status(400).json({ error: 'Body must contain a records array.' });
+      return;
+    }
+    if (rawRecords.length === 0) {
+      res.json({ syncedIds: [] });
+      return;
+    }
+    if (rawRecords.length > 50) {
+      res.status(400).json({ error: 'Batch limit exceeded (max 50 maintenance plan items per request).' });
+      return;
+    }
+
+    const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
+    const syncedIds: string[] = [];
+
+    try {
+      await withStoreLock(async () => {
+        const store = await readStore();
+        for (const item of rawRecords as unknown[]) {
+          if (!item || typeof item !== 'object') {
+            throw new Error('Each maintenance plan item must be an object.');
+          }
+          const r = item as Record<string, unknown>;
+          if (!isValidId(r.id) || !isValidId(r.vehicleId)) {
+            throw new Error('Each maintenance plan item requires valid id and vehicleId.');
+          }
+          const title = String(r.title || '').trim().slice(0, 100);
+          if (!title) {
+            throw new Error('Maintenance item title is required.');
+          }
+
+          const existingIdx = store.maintenancePlans.findIndex((row) => row.id === r.id);
+          if (existingIdx >= 0 && store.maintenancePlans[existingIdx].householdId !== householdId) {
+            continue;
+          }
+
+          const kmRaw =
+            r.intervalKm !== undefined && r.intervalKm !== null && r.intervalKm !== ''
+              ? Number(r.intervalKm)
+              : NaN;
+          const intervalKm =
+            Number.isFinite(kmRaw) && kmRaw >= 1 ? Math.min(500_000, Math.round(kmRaw)) : undefined;
+
+          const moRaw =
+            r.intervalMonths !== undefined && r.intervalMonths !== null && r.intervalMonths !== ''
+              ? Number(r.intervalMonths)
+              : NaN;
+          const intervalMonths =
+            Number.isFinite(moRaw) && moRaw >= 1 ? Math.min(240, Math.round(moRaw)) : undefined;
+
+          if (intervalKm === undefined && intervalMonths === undefined) {
+            throw new Error(`Maintenance item "${title}" requires an interval in km or months.`);
+          }
+
+          const lastOdoRaw =
+            r.lastDoneOdometer !== undefined &&
+            r.lastDoneOdometer !== null &&
+            r.lastDoneOdometer !== ''
+              ? Number(r.lastDoneOdometer)
+              : NaN;
+          const lastDoneOdometer =
+            Number.isFinite(lastOdoRaw) && lastOdoRaw >= 0
+              ? Math.min(5_000_000, Math.round(lastOdoRaw))
+              : undefined;
+
+          const record: Record<string, unknown> = {
+            id: r.id,
+            householdId,
+            vehicleId: r.vehicleId,
+            ...(typeof r.presetId === 'string' && r.presetId.trim()
+              ? { presetId: r.presetId.trim().slice(0, 60) }
+              : {}),
+            title,
+            subCategory:
+              String(r.subCategory || 'Scheduled Service').trim().slice(0, 60) ||
+              'Scheduled Service',
+            ...(intervalKm !== undefined ? { intervalKm } : {}),
+            ...(intervalMonths !== undefined ? { intervalMonths } : {}),
+            ...(lastDoneOdometer !== undefined ? { lastDoneOdometer } : {}),
+            ...(typeof r.lastDoneDate === 'string' && ISO_DATE_RE.test(r.lastDoneDate.trim())
+              ? { lastDoneDate: r.lastDoneDate.trim() }
+              : {}),
+            matchKeywords: String(r.matchKeywords || '').trim().slice(0, 240),
+            notes: String(r.notes || '').trim().slice(0, 500),
+            isEnabled: r.isEnabled === false || r.isEnabled === 0 ? false : true,
+            sortOrder: Math.max(0, Math.min(999, Math.round(Number(r.sortOrder) || 0))),
+            createdAt: typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now,
+            updatedAt: typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : now,
+          };
+
+          if (existingIdx >= 0) {
+            store.maintenancePlans[existingIdx] = record;
+          } else {
+            store.maintenancePlans.push(record);
+          }
+          syncedIds.push(r.id);
+        }
+        await writeStore(store);
+      });
+      res.json({ syncedIds });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Maintenance plan upsert failed.',
+      });
+    }
+  });
+
+  app.delete('/api/maintenance-plans', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const id = String(req.query.id || req.body?.id || '');
+    if (!isValidId(id)) {
+      res.status(400).json({ error: 'Valid maintenance plan item id is required.' });
+      return;
+    }
+
+    const householdId = req.household!.householdId;
+    await withStoreLock(async () => {
+      const store = await readStore();
+      store.maintenancePlans = store.maintenancePlans.filter(
+        (p) => !(p.id === id && p.householdId === householdId)
+      );
+      await writeStore(store);
+    });
     res.json({ deletedId: id });
   });
 
@@ -789,6 +1174,9 @@ async function startServer() {
                 vendor: { type: Type.STRING, nullable: true },
                 brand: { type: Type.STRING, nullable: true },
                 notes: { type: Type.STRING, nullable: true },
+                nextDueOdometer: { type: Type.NUMBER, nullable: true },
+                nextDueDate: { type: Type.STRING, nullable: true },
+                warrantyExpires: { type: Type.STRING, nullable: true },
               },
               required: ['type'],
             },
@@ -819,11 +1207,17 @@ async function startServer() {
     next(err);
   });
 
+  const httpServer = http.createServer(app);
+
   // Mount Vite middleware in development or static dist/ in production
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -835,7 +1229,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`RigStats server running on http://0.0.0.0:${PORT}`);
   });
 }

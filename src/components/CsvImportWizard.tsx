@@ -41,6 +41,9 @@ const FIELD_DEFINITIONS: { key: CsvMappableField; label: string; required?: bool
   { key: 'fuelGrade', label: 'Fuel Grade' },
   { key: 'towing', label: 'Towing (Yes/No)' },
   { key: 'coverageMonths', label: 'Coverage Months' },
+  { key: 'nextDueOdometer', label: 'Next Due Odometer (km)' },
+  { key: 'nextDueDate', label: 'Next Due Date' },
+  { key: 'warrantyExpires', label: 'Warranty Expires' },
   { key: 'vendor', label: 'Location / Vendor' },
   { key: 'brand', label: 'Brand' },
   { key: 'latitude', label: 'Latitude' },
@@ -64,6 +67,9 @@ const EMPTY_MAPPING: ColumnMapping = {
   fuelGrade: '',
   towing: '',
   coverageMonths: '',
+  nextDueOdometer: '',
+  nextDueDate: '',
+  warrantyExpires: '',
   vendor: '',
   brand: '',
   latitude: '',
@@ -223,10 +229,10 @@ export const CsvImportWizard: React.FC = () => {
 
   const downloadTemplate = () => {
     const sample = [
-      'Date,Time,Vehicle,Transaction,SubCategory,Odometer,TotalCost,CUR,Volume [L],Price per L,Partial,FuelGrade,Towing,CoverageMonths,Location / Vendor,brand,latitude,longitude,Notes,Driver',
-      '2026-05-02,14:20,2026 Toyota Tundra,Fuel,,588,144.53,CAD,74.924,1.929,No,Regular,No,,Chevron Hope,Chevron,49.3818,-121.4419,First fill-up,Michael',
-      '2026-06-15,09:30,2012 Toyota 4Runner,Maintenance,Oil Change,186200,118.50,CAD,,,,,,,,Toyota Service,Toyota,,,0W-20 synthetic oil,Sarah',
-      '2026-01-01,,2026 Toyota Tundra,Insurance,Insurance,0,2240.00,CAD,,,,,,,12,Intact Insurance,,,,Annual policy renewal,Michael',
+      'Date,Time,Vehicle,Transaction,SubCategory,Odometer,TotalCost,CUR,Volume [L],Price per L,Partial,FuelGrade,Towing,CoverageMonths,NextDueOdometer_km,NextDueDate,WarrantyExpires,Location / Vendor,brand,latitude,longitude,Notes,Driver',
+      '2026-05-02,14:20,2026 Toyota Tundra,Fuel,,588,144.53,CAD,74.924,1.929,No,Regular,No,,,,,Chevron Hope,Chevron,49.3818,-121.4419,First fill-up,Michael',
+      '2026-06-15,09:30,2012 Toyota 4Runner,Maintenance,Oil Change,186200,118.50,CAD,,,,,,,,194200,2026-12-15,2027-06-15,Toyota Service,Toyota,,,0W-20 synthetic oil,Sarah',
+      '2026-01-01,,2026 Toyota Tundra,Insurance,Insurance,0,2240.00,CAD,,,,,,,12,,,,Intact Insurance,,,,Annual policy renewal,Michael',
     ].join('\n');
     triggerFileDownload(sample, 'rigstats-import-template.csv', 'text/csv;charset=utf-8;');
   };

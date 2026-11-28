@@ -93,6 +93,10 @@ export interface Expense {
   // Maintenance / Insurance / Operating
   subCategory?: string;
   coverageMonths?: number;
+  // Maintenance interval & warranty tracking (type === 'maintenance' only)
+  nextDueOdometer?: number; // positive integer km
+  nextDueDate?: string; // YYYY-MM-DD
+  warrantyExpires?: string; // YYYY-MM-DD
   // Optional Trip link (fuel & operating)
   tripId?: string;
   // Receipt archive (R2 key or locally queued blob)
@@ -117,6 +121,9 @@ export interface ScannedReceiptData {
   vendor?: string | null;
   brand?: string | null;
   notes?: string | null;
+  nextDueOdometer?: number | null;
+  nextDueDate?: string | null;
+  warrantyExpires?: string | null;
 }
 
 export interface PendingReceiptBlob {
@@ -130,7 +137,7 @@ export interface PendingReceiptBlob {
 
 export interface PendingDelete {
   key: string; // `${entityType}:${id}`
-  entityType: 'vehicle' | 'expense' | 'trip';
+  entityType: 'vehicle' | 'expense' | 'trip' | 'tireSet' | 'tireEvent' | 'maintenancePlan';
   id: string;
   createdAt: string;
 }
@@ -189,9 +196,195 @@ export interface DashboardFilters {
   amortizeCoverage: boolean;
 }
 
-export type AppView = 'dashboard' | 'entry' | 'trips' | 'ledger' | 'settings';
+export type AppView = 'dashboard' | 'reports' | 'entry' | 'trips' | 'ledger' | 'settings';
+export type VehicleReportTab = 'overview' | 'tires';
 
 export type DataMode = 'demo' | 'synced';
+
+// --- Maintenance Alerts ---
+export type MaintenanceAlertStatus = 'overdue' | 'due_soon' | 'upcoming';
+export type MaintenanceAlertSource = 'service' | 'warranty' | 'tire_rotation' | 'plan';
+
+export interface MaintenanceAlertItem {
+  id: string;
+  vehicleId: string;
+  vehicleName: string;
+  vehicleColor: string;
+  source: MaintenanceAlertSource;
+  title: string;
+  subtitle?: string;
+  status: MaintenanceAlertStatus;
+  expenseId?: string;
+  tireSetId?: string;
+  planItemId?: string;
+  serviceDate?: string;
+  latestOdometer: number;
+  nextDueOdometer?: number;
+  kmRemaining?: number; // negative when overdue
+  nextDueDate?: string;
+  daysUntilDue?: number; // negative when overdue
+  warrantyExpires?: string;
+  daysUntilWarrantyExpires?: number; // negative when expired
+}
+
+// --- Manufacturer Maintenance Plans & Vehicle Health Report ---
+export interface MaintenancePlanItem {
+  id: string;
+  householdId?: string;
+  vehicleId: string;
+  presetId?: string;
+  title: string;
+  subCategory: string;
+  intervalKm?: number;
+  intervalMonths?: number;
+  lastDoneOdometer?: number;
+  lastDoneDate?: string; // YYYY-MM-DD
+  matchKeywords: string; // comma-separated keywords matched against expense notes/vendor/subCategory
+  notes: string;
+  isEnabled: boolean;
+  sortOrder: number;
+  syncStatus: SyncStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MaintenancePlanItemDraft = Omit<
+  MaintenancePlanItem,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
+>;
+
+export interface MaintenancePlanPresetItem {
+  title: string;
+  subCategory: string;
+  intervalKm?: number;
+  intervalMonths?: number;
+  matchKeywords: string;
+  notes: string;
+}
+
+export interface MaintenancePlanPreset {
+  id: string;
+  name: string;
+  manufacturer: string;
+  dutyProfile: string;
+  description: string;
+  recommendedMakes: string[];
+  items: MaintenancePlanPresetItem[];
+}
+
+export interface MaintenancePlanItemStatus {
+  item: MaintenancePlanItem;
+  vehicleId: string;
+  vehicleName: string;
+  vehicleColor: string;
+  latestOdometer: number;
+  lastDoneOdometer: number | null;
+  lastDoneDate: string | null;
+  lastExpenseId: string | null;
+  lastVendor: string | null;
+  lastSource: 'expense' | 'tire_event' | 'manual_baseline' | 'factory_milestone';
+  nextDueOdometer: number | null;
+  kmRemaining: number | null; // negative = overdue
+  nextDueDate: string | null;
+  daysRemaining: number | null; // negative = overdue
+  estimatedDateByUsage: string | null;
+  progressPct: number; // 0..100+
+  status: 'overdue' | 'due_soon' | 'ok';
+}
+
+// --- Seasonal Tire Tracking (All-Season, Winter, etc.) ---
+export type TireSeason = 'all_season' | 'winter' | 'all_terrain' | 'summer';
+export type TireSetStatus = 'mounted' | 'stored' | 'retired';
+export type TireEventType = 'mount' | 'remove' | 'rotate' | 'inspect';
+
+export const TIRE_SEASON_META: Record<
+  TireSeason,
+  { label: string; shortLabel: string; color: string }
+> = {
+  all_season: { label: 'All-Season', shortLabel: 'All-Season', color: '#87968D' },
+  winter: { label: 'Winter', shortLabel: 'Winter', color: '#4B6B7A' },
+  all_terrain: { label: 'All-Terrain', shortLabel: 'All-Terrain', color: '#C96F43' },
+  summer: { label: 'Summer / Performance', shortLabel: 'Summer', color: '#A89F91' },
+};
+
+export const TIRE_ROTATION_PATTERNS = [
+  'Front-to-Rear',
+  'Forward Cross',
+  'Rearward Cross',
+  'X-Pattern',
+  '5-Tire Rotation',
+  'Seasonal Swap',
+] as const;
+
+export interface TireSet {
+  id: string;
+  householdId?: string;
+  vehicleId: string;
+  name: string;
+  season: TireSeason;
+  brand: string;
+  model: string;
+  size: string;
+  dotCode?: string;
+  purchaseDate?: string; // YYYY-MM-DD
+  purchaseCost?: number;
+  warrantyKm?: number;
+  rotationIntervalKm: number; // e.g., 10000 km
+  initialTreadDepthMm?: number;
+  status: TireSetStatus;
+  notes: string;
+  syncStatus: SyncStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TireSetDraft = Omit<
+  TireSet,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
+>;
+
+export interface TireEvent {
+  id: string;
+  householdId?: string;
+  vehicleId: string;
+  tireSetId: string;
+  eventType: TireEventType;
+  date: string; // YYYY-MM-DD
+  time?: string; // HH:MM (24-hour local time)
+  odometer: number; // km
+  treadDepthFL?: number; // mm
+  treadDepthFR?: number; // mm
+  treadDepthRL?: number; // mm
+  treadDepthRR?: number; // mm
+  rotationPattern?: string;
+  notes: string;
+  submittedBy: string;
+  syncStatus: SyncStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TireEventDraft = Omit<
+  TireEvent,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
+>;
+
+export interface TireSetComputedStats {
+  tireSetId: string;
+  totalKm: number;
+  currentStintKm: number;
+  kmSinceLastRotation: number;
+  rotationDueInKm: number | null;
+  rotationStatus: 'overdue' | 'due_soon' | 'ok' | 'stored';
+  lastMountEvent: TireEvent | null;
+  lastRemoveEvent: TireEvent | null;
+  lastRotationEvent: TireEvent | null;
+  latestTreadAvgMm: number | null;
+  latestTreadMinMm: number | null;
+  wearRateMmPer10kKm: number | null;
+  remainingWarrantyKm: number | null;
+  mountCount: number;
+}
 
 export interface FuelEconomyPoint {
   expenseId: string;

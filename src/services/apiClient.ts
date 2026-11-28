@@ -1,4 +1,12 @@
-import type { Expense, ScannedReceiptData, Trip, Vehicle } from '../types';
+import type {
+  Expense,
+  MaintenancePlanItem,
+  ScannedReceiptData,
+  TireEvent,
+  TireSet,
+  Trip,
+  Vehicle,
+} from '../types';
 
 export class ApiError extends Error {
   status: number;
@@ -152,6 +160,90 @@ export async function upsertExpensesRemote(pin: string, records: Expense[]): Pro
 
 export async function deleteExpenseRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/expenses?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: pinHeaders(pin),
+  });
+  await parseJsonOrThrow(res);
+}
+
+// --- Tires (Sets & Mount/Remove/Rotation Events) ---
+export async function fetchTiresRemote(
+  pin: string
+): Promise<{ tireSets: TireSet[]; tireEvents: TireEvent[] }> {
+  const res = await fetch('/api/tires', {
+    method: 'GET',
+    headers: pinHeaders(pin),
+  });
+  const data = await parseJsonOrThrow<{ tireSets?: TireSet[]; tireEvents?: TireEvent[] }>(res);
+  return {
+    tireSets: Array.isArray(data.tireSets) ? data.tireSets : [],
+    tireEvents: Array.isArray(data.tireEvents) ? data.tireEvents : [],
+  };
+}
+
+export async function upsertTiresRemote(
+  pin: string,
+  payload: { tireSets?: TireSet[]; tireEvents?: TireEvent[] }
+): Promise<{ syncedSetIds: string[]; syncedEventIds: string[] }> {
+  const sets = payload.tireSets || [];
+  const events = payload.tireEvents || [];
+  if (sets.length === 0 && events.length === 0) {
+    return { syncedSetIds: [], syncedEventIds: [] };
+  }
+  const res = await fetch('/api/tires', {
+    method: 'POST',
+    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ tireSets: sets, tireEvents: events }),
+  });
+  const data = await parseJsonOrThrow<{ syncedSetIds?: string[]; syncedEventIds?: string[] }>(res);
+  return {
+    syncedSetIds: Array.isArray(data.syncedSetIds) ? data.syncedSetIds : [],
+    syncedEventIds: Array.isArray(data.syncedEventIds) ? data.syncedEventIds : [],
+  };
+}
+
+export async function deleteTireSetRemote(pin: string, id: string): Promise<void> {
+  const res = await fetch(`/api/tires?kind=set&id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: pinHeaders(pin),
+  });
+  await parseJsonOrThrow(res);
+}
+
+export async function deleteTireEventRemote(pin: string, id: string): Promise<void> {
+  const res = await fetch(`/api/tires?kind=event&id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: pinHeaders(pin),
+  });
+  await parseJsonOrThrow(res);
+}
+
+// --- Manufacturer Maintenance Plans ---
+export async function fetchMaintenancePlansRemote(pin: string): Promise<MaintenancePlanItem[]> {
+  const res = await fetch('/api/maintenance-plans', {
+    method: 'GET',
+    headers: pinHeaders(pin),
+  });
+  const data = await parseJsonOrThrow<{ records?: MaintenancePlanItem[] }>(res);
+  return Array.isArray(data.records) ? data.records : [];
+}
+
+export async function upsertMaintenancePlansRemote(
+  pin: string,
+  records: MaintenancePlanItem[]
+): Promise<string[]> {
+  if (records.length === 0) return [];
+  const res = await fetch('/api/maintenance-plans', {
+    method: 'POST',
+    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ records }),
+  });
+  const data = await parseJsonOrThrow<{ syncedIds?: string[] }>(res);
+  return Array.isArray(data.syncedIds) ? data.syncedIds : [];
+}
+
+export async function deleteMaintenancePlanRemote(pin: string, id: string): Promise<void> {
+  const res = await fetch(`/api/maintenance-plans?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: pinHeaders(pin),
   });

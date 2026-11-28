@@ -1,11 +1,25 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarRange, Gauge, Plus, SlidersHorizontal, Truck } from 'lucide-react';
+import {
+  AlertTriangle,
+  CalendarRange,
+  CheckCircle2,
+  CircleDot,
+  ClipboardCheck,
+  Clock,
+  Gauge,
+  Plus,
+  ShieldCheck,
+  SlidersHorizontal,
+  Truck,
+  Wrench,
+} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   calculateCategoryBreakdown,
   calculateFuelEconomySeries,
   calculateKpis,
   calculateMonthlyOperatingCosts,
+  calculateUpcomingMaintenanceAlerts,
   calculateVehicleComparison,
   filterExpenses,
   formatCurrency,
@@ -20,15 +34,24 @@ import {
   CATEGORY_META,
   type DashboardFilters,
   type DateRangePreset,
+  type Expense,
   type ExpenseType,
+  type MaintenanceAlertItem,
+  type VehicleReportTab,
 } from '../types';
 
 interface DashboardViewProps {
   onQuickAdd: () => void;
+  onEditExpense?: (expense: Expense) => void;
+  onOpenReport?: (vehicleId?: string, tab?: VehicleReportTab) => void;
 }
 
-export const DashboardView: React.FC<DashboardViewProps> = ({ onQuickAdd }) => {
-  const { vehicles, expenses, dataLoading } = useApp();
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  onQuickAdd,
+  onEditExpense,
+  onOpenReport,
+}) => {
+  const { vehicles, expenses, tireSets, tireEvents, maintenancePlans, dataLoading } = useApp();
 
   const availableYears = useMemo(() => getAvailableYears(expenses), [expenses]);
 
@@ -95,6 +118,61 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onQuickAdd }) => {
     () => calculateVehicleComparison(expenses, vehicles, filters),
     [expenses, vehicles, filters]
   );
+
+  const maintenanceAlerts = useMemo(
+    () =>
+      calculateUpcomingMaintenanceAlerts(
+        vehicles,
+        expenses,
+        tireSets,
+        tireEvents,
+        filters.vehicleScope,
+        undefined,
+        maintenancePlans
+      ),
+    [vehicles, expenses, tireSets, tireEvents, filters.vehicleScope, maintenancePlans]
+  );
+
+  const alertCounts = useMemo(() => {
+    let overdue = 0;
+    let dueSoon = 0;
+    let upcoming = 0;
+    for (const item of maintenanceAlerts) {
+      if (item.status === 'overdue') overdue += 1;
+      else if (item.status === 'due_soon') dueSoon += 1;
+      else upcoming += 1;
+    }
+    return { overdue, dueSoon, upcoming };
+  }, [maintenanceAlerts]);
+
+  const alertsByVehicle = useMemo(() => {
+    const groups: {
+      vehicleId: string;
+      vehicleName: string;
+      vehicleColor: string;
+      latestOdometer: number;
+      items: MaintenanceAlertItem[];
+    }[] = [];
+    const byVeh = new Map<string, (typeof groups)[number]>();
+    for (const alert of maintenanceAlerts) {
+      let grp = byVeh.get(alert.vehicleId);
+      if (!grp) {
+        grp = {
+          vehicleId: alert.vehicleId,
+          vehicleName: alert.vehicleName,
+          vehicleColor: alert.vehicleColor,
+          latestOdometer: alert.latestOdometer,
+          items: [],
+        };
+        byVeh.set(alert.vehicleId, grp);
+        groups.push(grp);
+      }
+      grp.items.push(alert);
+    }
+    return groups;
+  }, [maintenanceAlerts]);
+
+  const expenseById = useMemo(() => new Map(expenses.map((e) => [e.id, e])), [expenses]);
 
   if (dataLoading) {
     return (
@@ -368,6 +446,232 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onQuickAdd }) => {
           </p>
         </div>
       </section>
+
+      {/* Upcoming Maintenance, Warranties & Tire Rotations Card */}
+      {vehicles.length > 0 && (
+        <section
+          aria-label="Upcoming maintenance and warranties"
+          className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2.5">
+              <Wrench className="w-4 h-4 text-[#C96F43] shrink-0 mt-1" />
+              <div>
+                <h2 className="text-sm sm:text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                  Upcoming Maintenance &amp; Warranties
+                </h2>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                  Compared against each vehicle&apos;s latest odometer &amp; today&apos;s date
+                  (flags due within 1,000 km or 30 days)
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              {maintenanceAlerts.length > 0 && (
+                <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+                  {alertCounts.overdue > 0 && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#B8432E] dark:text-[#F07E68]">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      {alertCounts.overdue} Overdue / Expired
+                    </span>
+                  )}
+                  {alertCounts.dueSoon > 0 && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#C96F43]">
+                      <Clock className="w-3.5 h-3.5" />
+                      {alertCounts.dueSoon} Due Soon
+                    </span>
+                  )}
+                  {alertCounts.upcoming > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[#555B55] dark:text-[#9FA6A0]">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#87968D]" />
+                      {alertCounts.upcoming} Upcoming
+                    </span>
+                  )}
+                </div>
+              )}
+              {onOpenReport && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenReport(
+                      filters.vehicleScope !== 'all' && filters.vehicleScope !== 'compare'
+                        ? filters.vehicleScope
+                        : undefined
+                    )
+                  }
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/60 dark:bg-[#181A18]/60 hover:border-[#87968D] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors whitespace-nowrap"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43]" />
+                  Vehicle Report
+                </button>
+              )}
+            </div>
+          </div>
+
+          {alertsByVehicle.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[#D4CEC2] dark:border-[#343A35] px-4 py-5 text-center text-xs text-[#555B55] dark:text-[#9FA6A0]">
+              No service intervals or warranties scheduled yet. Apply a Manufacturer Maintenance
+              Plan in Vehicle Report or add a due odometer / date on any Maintenance entry.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {alertsByVehicle.map((group) => (
+                <div
+                  key={group.vehicleId}
+                  className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/45 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                    {onOpenReport ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenReport(group.vehicleId)}
+                        className="inline-flex items-center gap-2 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] truncate transition-colors"
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: group.vehicleColor }}
+                        />
+                        <span className="truncate">{group.vehicleName}</span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: group.vehicleColor }}
+                        />
+                        <span className="truncate">{group.vehicleName}</span>
+                      </span>
+                    )}
+                    <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                      Current {formatNumber(group.latestOdometer)} km
+                    </span>
+                  </div>
+
+                  <div className="divide-y divide-[#D4CEC2]/60 dark:divide-[#343A35]/60">
+                    {group.items.map((alert) => {
+                      const isWarranty = alert.source === 'warranty';
+                      const isTireRot = alert.source === 'tire_rotation';
+                      const isPlan = alert.source === 'plan';
+                      const statusLabel =
+                        alert.status === 'overdue'
+                          ? isWarranty
+                            ? 'Expired'
+                            : 'Overdue'
+                          : alert.status === 'due_soon'
+                          ? isWarranty
+                            ? 'Expiring Soon'
+                            : 'Due Soon'
+                          : isWarranty
+                          ? 'Active'
+                          : 'Scheduled';
+
+                      const statusStyle =
+                        alert.status === 'overdue'
+                          ? 'text-[#B8432E] dark:text-[#F07E68] bg-[#B8432E]/10 border-[#B8432E]/30'
+                          : alert.status === 'due_soon'
+                          ? 'text-[#C96F43] bg-[#C96F43]/12 border-[#C96F43]/30'
+                          : 'text-[#4E5E55] dark:text-[#B5C4BB] bg-[#87968D]/15 border-[#87968D]/30';
+
+                      const detailParts: string[] = [];
+                      if (alert.nextDueOdometer !== undefined) {
+                        const rem = alert.kmRemaining ?? 0;
+                        detailParts.push(
+                          rem <= 0
+                            ? `${formatNumber(Math.abs(rem))} km overdue (due ${formatNumber(
+                                alert.nextDueOdometer
+                              )} km)`
+                            : `Due at ${formatNumber(alert.nextDueOdometer)} km (${formatNumber(
+                                rem
+                              )} km left)`
+                        );
+                      }
+                      if (alert.nextDueDate) {
+                        const d = alert.daysUntilDue ?? 0;
+                        detailParts.push(
+                          d < 0
+                            ? `Past due ${Math.abs(d)}d (${alert.nextDueDate})`
+                            : d === 0
+                            ? `Due today (${alert.nextDueDate})`
+                            : `Due ${alert.nextDueDate} (${d}d)`
+                        );
+                      }
+                      if (alert.warrantyExpires) {
+                        const d = alert.daysUntilWarrantyExpires ?? 0;
+                        detailParts.push(
+                          d < 0
+                            ? `Expired ${Math.abs(d)}d ago (${alert.warrantyExpires})`
+                            : `Warranty until ${alert.warrantyExpires} (${d}d left)`
+                        );
+                      }
+
+                      const linkedExpense = alert.expenseId
+                        ? expenseById.get(alert.expenseId)
+                        : undefined;
+                      const clickable = Boolean(
+                        (linkedExpense && onEditExpense) ||
+                          (isTireRot && onOpenReport) ||
+                          (isPlan && onOpenReport)
+                      );
+
+                      return (
+                        <div
+                          key={alert.id}
+                          className="py-2.5 first:pt-0.5 last:pb-0 flex items-start justify-between gap-2.5"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              {isWarranty ? (
+                                <ShieldCheck className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                              ) : isTireRot ? (
+                                <CircleDot className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                              ) : isPlan ? (
+                                <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                              ) : (
+                                <Wrench className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                              )}
+                              {clickable ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isPlan && onOpenReport) {
+                                      onOpenReport(alert.vehicleId, 'overview');
+                                    } else if (isTireRot && onOpenReport) {
+                                      onOpenReport(alert.vehicleId, 'tires');
+                                    } else if (linkedExpense && onEditExpense) {
+                                      onEditExpense(linkedExpense);
+                                    }
+                                  }}
+                                  className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] text-left truncate"
+                                >
+                                  {alert.title}
+                                </button>
+                              ) : (
+                                <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                                  {alert.title}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                              {detailParts.join(' · ')}
+                            </p>
+                          </div>
+
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap shrink-0 ${statusStyle}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Towing vs. Unloaded Economy Range & Trip Pace Summary */}
       {(kpis.fuelEconomyPointsCount > 0 || kpis.fillUpCount > 0) && (

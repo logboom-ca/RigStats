@@ -2,15 +2,18 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  CalendarClock,
   Clock,
   Download,
   Edit3,
   FileJson,
   FileText,
+  Gauge,
   MapPin,
   Paperclip,
   Route,
   Search,
+  ShieldCheck,
   Trash2,
   Truck,
 } from 'lucide-react';
@@ -32,7 +35,8 @@ interface LedgerViewProps {
 type SortKey = 'date' | 'odometer' | 'totalCost' | 'type';
 
 export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
-  const { expenses, vehicles, trips, removeExpense } = useApp();
+  const { expenses, vehicles, trips, tireSets, tireEvents, maintenancePlans, removeExpense } =
+    useApp();
 
   const [search, setSearch] = useState('');
   const [vehicleFilter, setVehicleFilter] = useState<string>('all');
@@ -103,7 +107,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
 
   const handleExportJson = () => {
     const payload = JSON.stringify(
-      { exportedAt: new Date().toISOString(), vehicles, expenses: filtered },
+      {
+        exportedAt: new Date().toISOString(),
+        vehicles,
+        trips,
+        tireSets,
+        tireEvents,
+        maintenancePlans,
+        expenses: filtered,
+      },
       null,
       2
     );
@@ -384,6 +396,29 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                             {exp.notes && <span className="truncate">{exp.notes}</span>}
                           </div>
                         )}
+                        {exp.type === 'maintenance' &&
+                          (exp.nextDueOdometer || exp.nextDueDate || exp.warrantyExpires) && (
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1 font-mono tabular-nums text-[10px]">
+                              {exp.nextDueOdometer && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                                  <Gauge className="w-2.5 h-2.5 shrink-0" />
+                                  Due at {formatNumber(exp.nextDueOdometer)} km
+                                </span>
+                              )}
+                              {exp.nextDueDate && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                                  <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                                  Due {exp.nextDueDate}
+                                </span>
+                              )}
+                              {exp.warrantyExpires && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30">
+                                  <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                                  Warranty until {exp.warrantyExpires}
+                                </span>
+                              )}
+                            </div>
+                          )}
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap text-[#555B55] dark:text-[#9FA6A0]">
                         {exp.odometer > 0 ? `${formatNumber(exp.odometer)} km` : '—'}
@@ -539,6 +574,30 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                 {exp.notes && (
                   <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">{exp.notes}</p>
                 )}
+
+                {exp.type === 'maintenance' &&
+                  (exp.nextDueOdometer || exp.nextDueDate || exp.warrantyExpires) && (
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px]">
+                      {exp.nextDueOdometer && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                          <Gauge className="w-3 h-3 shrink-0" />
+                          Due at {formatNumber(exp.nextDueOdometer)} km
+                        </span>
+                      )}
+                      {exp.nextDueDate && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                          <CalendarClock className="w-3 h-3 shrink-0" />
+                          Due {exp.nextDueDate}
+                        </span>
+                      )}
+                      {exp.warrantyExpires && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30">
+                          <ShieldCheck className="w-3 h-3 shrink-0" />
+                          Warranty until {exp.warrantyExpires}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
                   <div className="flex items-center gap-2">

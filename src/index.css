@@ -98,3 +98,24 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(135, 150, 141, 0.6);
 }
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #1a1d1a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  section,
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+

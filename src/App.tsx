@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   BarChart3,
   BookOpen,
+  ClipboardCheck,
   History,
   Plus,
   PlusCircle,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useApp } from './context/AppContext';
 import { DashboardView } from './components/DashboardView';
+import { VehicleReportView } from './components/VehicleReportView';
 import { BatchEntryView } from './components/BatchEntryView';
 import { TripsView } from './components/TripsView';
 import { LedgerView } from './components/LedgerView';
@@ -22,7 +24,7 @@ import { HouseholdSetupModal } from './components/HouseholdSetupModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { APP_VERSION } from './data/changelog';
-import type { AppView, Expense } from './types';
+import type { AppView, Expense, VehicleReportTab } from './types';
 
 function getInitialAdaptiveView(): AppView {
   if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -65,6 +67,11 @@ export default function App() {
   const { isOnline, driverDisplayName, profile, mode, toasts, dismissToast } = useApp();
 
   const [activeView, setActiveView] = useState<AppView>(getInitialAdaptiveView);
+  const [reportNav, setReportNav] = useState<{
+    vehicleId: string | null;
+    tab: VehicleReportTab;
+    seq: number;
+  }>({ vehicleId: null, tab: 'overview', seq: 0 });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [changelogOpen, setChangelogOpen] = useState(false);
@@ -76,6 +83,15 @@ export default function App() {
       return false;
     }
   });
+
+  const openVehicleReport = (vehicleId?: string, tab: VehicleReportTab = 'overview') => {
+    setReportNav((prev) => ({
+      vehicleId: vehicleId || prev.vehicleId,
+      tab,
+      seq: prev.seq + 1,
+    }));
+    setActiveView('reports');
+  };
 
   const openChangelog = () => {
     setChangelogOpen(true);
@@ -109,6 +125,7 @@ export default function App() {
     Icon: React.FC<{ className?: string }>;
   }[] = [
     { id: 'dashboard', label: 'Dashboard', shortLabel: 'Stats', Icon: BarChart3 },
+    { id: 'reports', label: 'Vehicle Report', shortLabel: 'Report', Icon: ClipboardCheck },
     { id: 'entry', label: 'Entry & Batch', shortLabel: 'Entry', Icon: PlusCircle },
     { id: 'trips', label: 'Trips', shortLabel: 'Trips', Icon: Route },
     { id: 'ledger', label: 'Expense Ledger', shortLabel: 'Ledger', Icon: BookOpen },
@@ -117,12 +134,14 @@ export default function App() {
   const mobileNavItems: { id: AppView; label: string; Icon: React.FC<{ className?: string }> }[] = [
     { id: 'entry', label: 'Add', Icon: PlusCircle },
     { id: 'dashboard', label: 'Stats', Icon: BarChart3 },
+    { id: 'reports', label: 'Report', Icon: ClipboardCheck },
     { id: 'trips', label: 'Trips', Icon: Route },
     { id: 'ledger', label: 'Log', Icon: BookOpen },
   ];
 
   const pageTitle: Record<AppView, string> = {
     dashboard: 'Analytics & Reports',
+    reports: 'Vehicle Report & Maintenance',
     entry: 'Entry & Batch Logging',
     trips: 'Trips & Road Logs',
     ledger: 'Expense Ledger',
@@ -132,7 +151,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#EBE7DF] dark:bg-[#181A18] text-[#1A1D1A] dark:text-[#F2EFE9] flex">
       {/* Adaptive Tablet Rail (768–1023px) & Desktop Persistent Sidebar (>= 1024px) */}
-      <aside className="hidden md:flex md:w-20 lg:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] z-30 transition-[width] duration-150">
+      <aside className="print:hidden hidden md:flex md:w-20 lg:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] z-30 transition-[width] duration-150">
         {/* Brand Wordmark */}
         <div className="h-16 px-3 lg:px-5 flex items-center justify-center lg:justify-start gap-3 border-b border-[#D4CEC2] dark:border-[#343A35]">
           <RigStatsMark />
@@ -211,9 +230,9 @@ export default function App() {
       </aside>
 
       {/* Main Content Shell */}
-      <div className="flex-1 flex flex-col min-w-0 md:pl-20 lg:pl-64">
+      <div className="flex-1 flex flex-col min-w-0 md:pl-20 lg:pl-64 print:pl-0">
         {/* Top Header Bar (Desktop, Tablet & Compact Mobile) */}
-        <header className="sticky top-0 z-20 h-14 md:h-16 px-4 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-3">
+        <header className="print:hidden sticky top-0 z-20 h-14 md:h-16 px-4 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-3">
           {/* Mobile Brand / Tablet & Desktop Page Title */}
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="md:hidden flex items-center gap-2">
@@ -260,15 +279,29 @@ export default function App() {
 
         {/* Non-Intrusive Offline Banner */}
         {!isOnline && (
-          <div className="px-4 md:px-5 lg:px-8 py-2 bg-[#C96F43]/15 border-b border-[#C96F43]/30 flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+          <div className="print:hidden px-4 md:px-5 lg:px-8 py-2 bg-[#C96F43]/15 border-b border-[#C96F43]/30 flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
             <WifiOff className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
             <span>Offline Mode — Entries save locally and sync automatically once back online.</span>
           </div>
         )}
 
         {/* Active View Viewport */}
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10">
-          {activeView === 'dashboard' && <DashboardView onQuickAdd={openQuickAdd} />}
+        <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10 print:max-w-none print:p-0">
+          {activeView === 'dashboard' && (
+            <DashboardView
+              onQuickAdd={openQuickAdd}
+              onEditExpense={openEditExpense}
+              onOpenReport={openVehicleReport}
+            />
+          )}
+          {activeView === 'reports' && (
+            <VehicleReportView
+              initialVehicleId={reportNav.vehicleId}
+              initialTab={reportNav.tab}
+              navigationSeq={reportNav.seq}
+              onEditExpense={openEditExpense}
+            />
+          )}
           {activeView === 'entry' && <BatchEntryView />}
           {activeView === 'trips' && <TripsView onEditExpense={openEditExpense} />}
           {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
@@ -276,12 +309,12 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation Bar (< 768px) — 4 Core Modules */}
+      {/* Mobile Fixed Bottom Navigation Bar (< 768px) — 5 Core Modules */}
       <nav
         aria-label="Mobile bottom navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md pb-safe"
+        className="print:hidden md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md pb-safe"
       >
-        <div className="grid grid-cols-4 h-16">
+        <div className="grid grid-cols-5 h-16">
           {mobileNavItems.map(({ id, label, Icon }) => {
             const active = activeView === id;
             return (

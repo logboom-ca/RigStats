@@ -25,6 +25,9 @@ interface ExpenseRow {
   towing: number | null;
   subCategory: string | null;
   coverageMonths: number | null;
+  nextDueOdometer: number | null;
+  nextDueDate: string | null;
+  warrantyExpires: string | null;
   receiptKey: string | null;
   receiptMimeType: string | null;
   createdAt: string;
@@ -34,6 +37,7 @@ interface ExpenseRow {
 const VALID_TYPES = new Set(['fuel', 'maintenance', 'insurance', 'operating']);
 const VALID_FUEL_GRADES = new Set(['Regular', 'Mid', 'Premium', 'Diesel']);
 const VALID_CURRENCIES = new Set(['CAD', 'USD']);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function onRequestGet(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
@@ -74,6 +78,18 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     ...(row.subCategory ? { subCategory: row.subCategory } : {}),
     ...(row.coverageMonths !== null && row.coverageMonths !== undefined
       ? { coverageMonths: Number(row.coverageMonths) }
+      : {}),
+    ...(row.type === 'maintenance' &&
+    row.nextDueOdometer !== null &&
+    row.nextDueOdometer !== undefined &&
+    Number(row.nextDueOdometer) >= 1
+      ? { nextDueOdometer: Math.round(Number(row.nextDueOdometer)) }
+      : {}),
+    ...(row.type === 'maintenance' && row.nextDueDate && ISO_DATE_RE.test(row.nextDueDate)
+      ? { nextDueDate: row.nextDueDate }
+      : {}),
+    ...(row.type === 'maintenance' && row.warrantyExpires && ISO_DATE_RE.test(row.warrantyExpires)
+      ? { warrantyExpires: row.warrantyExpires }
       : {}),
     ...(row.receiptKey ? { receiptKey: row.receiptKey } : {}),
     ...(row.receiptMimeType ? { receiptMimeType: row.receiptMimeType } : {}),
@@ -122,7 +138,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     }
 
     const date = String(e.date || '').trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    if (!ISO_DATE_RE.test(date)) {
       return jsonResponse({ error: `Invalid YYYY-MM-DD date on expense ${e.id}.` }, 400);
     }
 
@@ -182,6 +198,31 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         ? Math.min(60, Math.round(Number(e.coverageMonths)))
         : null;
 
+    // Optional maintenance interval & warranty tracking (forced null on non-maintenance records)
+    const rawNextDueOdo =
+      type === 'maintenance' &&
+      e.nextDueOdometer !== undefined &&
+      e.nextDueOdometer !== null &&
+      e.nextDueOdometer !== ''
+        ? Number(e.nextDueOdometer)
+        : NaN;
+    const nextDueOdometer =
+      Number.isFinite(rawNextDueOdo) && rawNextDueOdo >= 1
+        ? Math.min(10_000_000, Math.round(rawNextDueOdo))
+        : null;
+    const nextDueDate =
+      type === 'maintenance' &&
+      typeof e.nextDueDate === 'string' &&
+      ISO_DATE_RE.test(e.nextDueDate.trim())
+        ? e.nextDueDate.trim()
+        : null;
+    const warrantyExpires =
+      type === 'maintenance' &&
+      typeof e.warrantyExpires === 'string' &&
+      ISO_DATE_RE.test(e.warrantyExpires.trim())
+        ? e.warrantyExpires.trim()
+        : null;
+
     const tripId =
       (type === 'fuel' || type === 'operating') && isValidId(e.tripId) ? e.tripId : null;
 
@@ -202,8 +243,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           id, householdId, vehicleId, tripId, date, time, type, odometer, totalCost,
           currency, vendor, brand, latitude, longitude, notes, submittedBy,
           litres, pricePerLitre, isFullTank, fuelGrade, towing, subCategory,
-          coverageMonths, receiptKey, receiptMimeType, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          coverageMonths, nextDueOdometer, nextDueDate, warrantyExpires,
+          receiptKey, receiptMimeType, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleId = excluded.vehicleId,
           tripId = excluded.tripId,
@@ -226,6 +268,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           towing = excluded.towing,
           subCategory = excluded.subCategory,
           coverageMonths = excluded.coverageMonths,
+          nextDueOdometer = excluded.nextDueOdometer,
+          nextDueDate = excluded.nextDueDate,
+          warrantyExpires = excluded.warrantyExpires,
           receiptKey = COALESCE(excluded.receiptKey, expenses.receiptKey),
           receiptMimeType = COALESCE(excluded.receiptMimeType, expenses.receiptMimeType),
           updatedAt = excluded.updatedAt
@@ -254,6 +299,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         towing,
         subCategory,
         coverageMonths,
+        nextDueOdometer,
+        nextDueDate,
+        warrantyExpires,
         receiptKey,
         receiptMimeType,
         createdAt,

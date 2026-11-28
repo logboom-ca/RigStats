@@ -16,6 +16,9 @@ export type CsvMappableField =
   | 'fuelGrade'
   | 'towing'
   | 'coverageMonths'
+  | 'nextDueOdometer'
+  | 'nextDueDate'
+  | 'warrantyExpires'
   | 'vendor'
   | 'brand'
   | 'latitude'
@@ -73,6 +76,9 @@ const FIELD_HEADER_PATTERNS: Record<CsvMappableField, RegExp[]> = {
   fuelGrade: [/grade/i, /octane/i, /fuel.*type/i],
   towing: [/tow/i, /trailer/i, /haul/i],
   coverageMonths: [/month/i, /coverage/i, /term/i, /amort/i],
+  nextDueOdometer: [/next.*due.*odo/i, /next.*service.*odo/i, /due.*km/i, /next.*km/i],
+  nextDueDate: [/next.*due.*date/i, /next.*service.*date/i, /service.*due/i],
+  warrantyExpires: [/warranty.*exp/i, /warranty.*until/i, /warranty.*date/i, /^warranty$/i],
   vendor: [/vendor/i, /station/i, /shop/i, /merchant/i, /location/i, /store/i, /payee/i],
   brand: [/^brand$/i, /chain/i, /fuel.*brand/i],
   latitude: [/^lat$/i, /latitude/i],
@@ -110,6 +116,9 @@ export function autoDetectColumnMapping(headers: string[]): ColumnMapping {
     fuelGrade: '',
     towing: '',
     coverageMonths: '',
+    nextDueOdometer: '',
+    nextDueDate: '',
+    warrantyExpires: '',
     vendor: '',
     brand: '',
     latitude: '',
@@ -563,6 +572,23 @@ export function validateCsvRows(
         ? Math.round(coverageMonthsRaw)
         : undefined;
 
+    const nextDueOdoRaw =
+      resolvedType === 'maintenance' && mapping.nextDueOdometer
+        ? parseNumeric(raw[mapping.nextDueOdometer])
+        : null;
+    const nextDueOdometer =
+      nextDueOdoRaw !== null && nextDueOdoRaw >= 1 ? Math.round(nextDueOdoRaw) : undefined;
+    const nextDueDate =
+      resolvedType === 'maintenance' && mapping.nextDueDate && raw[mapping.nextDueDate]?.trim()
+        ? parseFlexibleDate(raw[mapping.nextDueDate]) || undefined
+        : undefined;
+    const warrantyExpires =
+      resolvedType === 'maintenance' &&
+      mapping.warrantyExpires &&
+      raw[mapping.warrantyExpires]?.trim()
+        ? parseFlexibleDate(raw[mapping.warrantyExpires]) || undefined
+        : undefined;
+
     const vendor = (mapping.vendor ? raw[mapping.vendor]?.trim() : '')?.slice(0, 120) || '';
     const notes = (mapping.notes ? raw[mapping.notes]?.trim() : '')?.slice(0, 500) || '';
     const submittedBy =
@@ -613,7 +639,16 @@ export function validateCsvRows(
                 }
               : {
                   subCategory: subCategory?.slice(0, 60),
-                  ...(coverageMonths ? { coverageMonths } : {}),
+                  ...((resolvedType === 'insurance' || resolvedType === 'operating') && coverageMonths
+                    ? { coverageMonths }
+                    : {}),
+                  ...(resolvedType === 'maintenance' && nextDueOdometer
+                    ? { nextDueOdometer }
+                    : {}),
+                  ...(resolvedType === 'maintenance' && nextDueDate ? { nextDueDate } : {}),
+                  ...(resolvedType === 'maintenance' && warrantyExpires
+                    ? { warrantyExpires }
+                    : {}),
                 }),
           }
         : null;

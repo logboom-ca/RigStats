@@ -33,6 +33,9 @@ Rules:
 - vendor: Store, gas station, dealership, or insurer name (concise, max 100 chars), else "".
 - brand: Fuel chain or brand name if applicable (e.g. Chevron, Shell, Costco, Toyota), else null.
 - notes: Concise plain-text summary (max 450 chars). For multi-line mechanic or dealership PDFs, summarize the major services/parts performed (e.g. "0W-20 synthetic oil change, tire rotation, cabin air filter, multi-point inspection").
+- nextDueOdometer: For maintenance receipts only, integer next service due odometer in km if printed on the invoice/sticker, else null.
+- nextDueDate: For maintenance receipts only, next service due date in YYYY-MM-DD format if printed, else null.
+- warrantyExpires: For maintenance receipts only, parts/labor warranty expiration date in YYYY-MM-DD format if explicitly stated (or calculable from warranty period + invoice date), else null.
 
 Return valid JSON only matching the requested schema. Do not invent values not present on the document.`;
 
@@ -116,6 +119,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           vendor: { type: 'STRING', nullable: true },
           brand: { type: 'STRING', nullable: true },
           notes: { type: 'STRING', nullable: true },
+          nextDueOdometer: { type: 'NUMBER', nullable: true },
+          nextDueDate: { type: 'STRING', nullable: true },
+          warrantyExpires: { type: 'STRING', nullable: true },
         },
         required: ['type'],
       },

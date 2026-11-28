@@ -67,6 +67,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     vehicles,
     expenses,
     trips,
+    tireEvents,
     mode,
     profile,
     isOnline,
@@ -127,6 +128,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   );
   const [coverageMonths, setCoverageMonths] = useState<string>(
     initialExpense?.coverageMonths ? String(initialExpense.coverageMonths) : ''
+  );
+  const [nextDueOdometer, setNextDueOdometer] = useState<string>(
+    initialExpense?.type === 'maintenance' && initialExpense?.nextDueOdometer
+      ? String(initialExpense.nextDueOdometer)
+      : ''
+  );
+  const [nextDueDate, setNextDueDate] = useState<string>(
+    initialExpense?.type === 'maintenance' ? initialExpense?.nextDueDate || '' : ''
+  );
+  const [warrantyExpires, setWarrantyExpires] = useState<string>(
+    initialExpense?.type === 'maintenance' ? initialExpense?.warrantyExpires || '' : ''
+  );
+  const [showIntervalSection, setShowIntervalSection] = useState<boolean>(
+    Boolean(
+      initialExpense?.type === 'maintenance' &&
+        (initialExpense.nextDueOdometer ||
+          initialExpense.nextDueDate ||
+          initialExpense.warrantyExpires)
+    )
   );
   const [vendor, setVendor] = useState<string>(initialExpense?.vendor || '');
   const [brand, setBrand] = useState<string>(initialExpense?.brand || '');
@@ -414,8 +434,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
   const latestOdoHint = useMemo(() => {
     const veh = vehicles.find((v) => v.id === vehicleId);
-    return getLatestOdometer(expenses, vehicleId, veh?.initialOdometer || 0);
-  }, [expenses, vehicles, vehicleId]);
+    return getLatestOdometer(expenses, vehicleId, veh?.initialOdometer || 0, tireEvents);
+  }, [expenses, vehicles, vehicleId, tireEvents]);
 
   const handleFuelNumberChange = (field: FuelCalcField, raw: string) => {
     const nextPair = [field, ...editedPairRef.current.filter((f) => f !== field)].slice(
@@ -516,6 +536,19 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     const parsedMonths = parseInt(coverageMonths, 10);
     const trimmedTime = time.trim();
 
+    let parsedNextDueOdo: number | undefined;
+    if (type === 'maintenance' && nextDueOdometer.trim() !== '') {
+      const rawNextOdo = Number(nextDueOdometer.trim());
+      if (!Number.isInteger(rawNextOdo) || rawNextOdo < 1) {
+        setErrorMsg('Next Service Due Odometer must be a positive whole number (km).');
+        return;
+      }
+      parsedNextDueOdo = rawNextOdo;
+    }
+
+    const trimmedNextDueDate = type === 'maintenance' ? nextDueDate.trim() : '';
+    const trimmedWarrantyExpires = type === 'maintenance' ? warrantyExpires.trim() : '';
+
     const draft: ExpenseDraft = {
       vehicleId,
       date,
@@ -550,6 +583,15 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
             parsedMonths >= 1
               ? { coverageMonths: Math.min(60, parsedMonths) }
               : {}),
+            ...(type === 'maintenance' && parsedNextDueOdo !== undefined
+              ? { nextDueOdometer: parsedNextDueOdo }
+              : {}),
+            ...(type === 'maintenance' && trimmedNextDueDate
+              ? { nextDueDate: trimmedNextDueDate }
+              : {}),
+            ...(type === 'maintenance' && trimmedWarrantyExpires
+              ? { warrantyExpires: trimmedWarrantyExpires }
+              : {}),
           }),
     };
 
@@ -572,6 +614,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         setNotes('');
         setTowing(false);
         setIsFullTank(true);
+        setNextDueOdometer('');
+        setNextDueDate('');
+        setWarrantyExpires('');
+        setShowIntervalSection(false);
         setTripTouchedByUser(false);
         setTripId(activeTripForVehicle?.id || '');
         setManualAttachment((prev) => {
@@ -1028,6 +1074,102 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
               />
             </div>
           </div>
+
+          {type === 'maintenance' && (
+            <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-3">
+              <button
+                type="button"
+                onClick={() => setShowIntervalSection((prev) => !prev)}
+                className="w-full flex items-center justify-between gap-2 text-left"
+              >
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                    Interval &amp; Warranty Tracking (Optional)
+                  </span>
+                  <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    {nextDueOdometer || nextDueDate || warrantyExpires
+                      ? [
+                          nextDueOdometer
+                            ? `Due at ${Number(nextDueOdometer).toLocaleString()} km`
+                            : null,
+                          nextDueDate ? `Due ${nextDueDate}` : null,
+                          warrantyExpires ? `Warranty until ${warrantyExpires}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : 'Set next service odometer, due date, or part/labour warranty'}
+                  </span>
+                </div>
+                {showIntervalSection ? (
+                  <ChevronUp className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] shrink-0" />
+                )}
+              </button>
+
+              {showIntervalSection && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                  <div>
+                    <label
+                      htmlFor="exp-next-due-odo"
+                      className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                    >
+                      Next Service Due Odometer (km)
+                    </label>
+                    <input
+                      id="exp-next-due-odo"
+                      type="number"
+                      inputMode="numeric"
+                      min="1"
+                      step="1"
+                      placeholder={
+                        odometer.trim() && Number.isFinite(parseInt(odometer, 10))
+                          ? `e.g. ${(parseInt(odometer, 10) + 8000).toLocaleString()}`
+                          : latestOdoHint > 0
+                          ? `e.g. ${(latestOdoHint + 8000).toLocaleString()}`
+                          : 'Odometer + 8,000 km'
+                      }
+                      value={nextDueOdometer}
+                      onChange={(e) => setNextDueOdometer(e.target.value)}
+                      className={`${inputClass} h-10 text-sm font-mono tabular-nums`}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="exp-next-due-date"
+                      className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                    >
+                      Next Service Due Date
+                    </label>
+                    <IsoDateInput
+                      id="exp-next-due-date"
+                      ariaLabel="Next Service Due Date (yyyy-mm-dd)"
+                      value={nextDueDate}
+                      onChange={setNextDueDate}
+                      className={`${inputClass} h-10 text-sm`}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="exp-warranty-exp"
+                      className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                    >
+                      Warranty Expiration Date
+                    </label>
+                    <IsoDateInput
+                      id="exp-warranty-exp"
+                      ariaLabel="Warranty Expiration Date (yyyy-mm-dd)"
+                      value={warrantyExpires}
+                      onChange={setWarrantyExpires}
+                      className={`${inputClass} h-10 text-sm`}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {(type === 'insurance' || type === 'operating') && (
             <div>

@@ -7,11 +7,19 @@ import {
   type ExpenseType,
   type FuelEconomyPoint,
   type KpiSummary,
+  type MaintenanceAlertItem,
+  type MaintenanceAlertStatus,
+  type MaintenancePlanItem,
+  type MaintenancePlanItemStatus,
   type MonthlyCostPoint,
+  type TireEvent,
+  type TireSet,
+  type TireSetComputedStats,
   type Trip,
   type TripSummaryStats,
   type Vehicle,
   type VehicleComparisonRow,
+  type VehicleScope,
 } from '../types';
 
 export function formatCurrency(amount: number, currency: 'CAD' | 'USD' = 'CAD'): string {
@@ -565,14 +573,665 @@ export function calculateVehicleComparison(
   });
 }
 
-export function getLatestOdometer(expenses: Expense[], vehicleId: string, fallback = 0): number {
+export function getLatestOdometer(
+  expenses: Expense[],
+  vehicleId: string,
+  fallback = 0,
+  tireEvents: TireEvent[] = []
+): number {
   let maxOdo = fallback;
   for (const exp of expenses) {
     if (exp.vehicleId === vehicleId && exp.odometer > maxOdo) {
       maxOdo = exp.odometer;
     }
   }
+  for (const ev of tireEvents) {
+    if (ev.vehicleId === vehicleId && ev.odometer > maxOdo) {
+      maxOdo = ev.odometer;
+    }
+  }
   return maxOdo;
+}
+
+function compareTireEventsAsc(a: TireEvent, b: TireEvent): number {
+  const dCmp = a.date.localeCompare(b.date);
+  if (dCmp !== 0) return dCmp;
+  const tCmp = (a.time || '').localeCompare(b.time || '');
+  if (tCmp !== 0) return tCmp;
+  if (a.odometer !== b.odometer) return a.odometer - b.odometer;
+  return a.createdAt.localeCompare(b.createdAt);
+}
+
+/**
+ * Computes lifetime km driven, current mounted stint km, rotation interval tracking,
+ * and corner tread wear summary for a seasonal tire set across mount/remove cycles.
+ */
+export function calculateTireSetStats(
+  tireSet: TireSet,
+  allTireEvents: TireEvent[],
+  latestVehicleOdometer: number
+): TireSetComputedStats {
+  const events = allTireEvents
+    .filter((ev) => ev.tireSetId === tireSet.id)
+    .sort(compareTireEventsAsc);
+
+  let totalKm = 0;
+  let activeMountOdo: number | null = null;
+  let lastMountEvent: TireEvent | null = null;
+  let lastRemoveEvent: TireEvent | null = null;
+  let lastRotationEvent: TireEvent | null = null;
+  let lastRotationOrMountOdo: number | null = null;
+  let mountCount = 0;
+
+  let latestTreadAvgMm: number | null = null;
+  let latestTreadMinMm: number | null = null;
+  let earliestTreadAvgMm: number | null = tireSet.initialTreadDepthMm ?? null;
+
+  for (const ev of events) {
+    const corners = [ev.treadDepthFL, ev.treadDepthFR, ev.treadDepthRL, ev.treadDepthRR].filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+    );
+    if (corners.length > 0) {
+      const avg = corners.reduce((sum, v) => sum + v, 0) / corners.length;
+      const min = Math.min(...corners);
+      latestTreadAvgMm = Number(avg.toFixed(1));
+      latestTreadMinMm = Number(min.toFixed(1));
+      if (earliestTreadAvgMm === null) {
+        earliestTreadAvgMm = latestTreadAvgMm;
+      }
+    }
+
+    if (ev.eventType === 'mount') {
+      activeMountOdo = ev.odometer;
+      lastMountEvent = ev;
+      mountCount += 1;
+      // Mounting with a rotation pattern or fresh seasonal swap resets rotation tracker
+      lastRotationOrMountOdo = ev.odometer;
+      if (ev.rotationPattern) {
+        lastRotationEvent = ev;
+      }
+    } else if (ev.eventType === 'rotate') {
+      lastRotationEvent = ev;
+      lastRotationOrMountOdo = ev.odometer;
+    } else if (ev.eventType === 'remove') {
+      lastRemoveEvent = ev;
+      if (activeMountOdo !== null && ev.odometer >= activeMountOdo) {
+        totalKm += ev.odometer - activeMountOdo;
+      }
+      activeMountOdo = null;
+    }
+  }
+
+  let currentStintKm = 0;
+  if (tireSet.status === 'mounted' && activeMountOdo !== null) {
+    const effectiveOdo = Math.max(latestVehicleOdometer, activeMountOdo);
+    currentStintKm = Math.max(0, effectiveOdo - activeMountOdo);
+    totalKm += currentStintKm;
+  }
+
+  const rotationInterval = Math.max(1000, tireSet.rotationIntervalKm || 10000);
+  let kmSinceLastRotation = 0;
+  let rotationDueInKm: number | null = null;
+  let rotationStatus: TireSetComputedStats['rotationStatus'] = 'stored';
+
+  if (tireSet.status === 'mounted') {
+    const anchorOdo = lastRotationOrMountOdo ?? activeMountOdo;
+    if (anchorOdo !== null) {
+      kmSinceLastRotation = Math.max(0, latestVehicleOdometer - anchorOdo);
+      rotationDueInKm = rotationInterval - kmSinceLastRotation;
+      if (rotationDueInKm <= 0) {
+        rotationStatus = 'overdue';
+      } else if (rotationDueInKm <= 1000) {
+        rotationStatus = 'due_soon';
+      } else {
+        rotationStatus = 'ok';
+      }
+    } else {
+      rotationStatus = 'ok';
+    }
+  }
+
+  let wearRateMmPer10kKm: number | null = null;
+  if (
+    earliestTreadAvgMm !== null &&
+    latestTreadAvgMm !== null &&
+    earliestTreadAvgMm > latestTreadAvgMm &&
+    totalKm >= 500
+  ) {
+    const mmLost = earliestTreadAvgMm - latestTreadAvgMm;
+    wearRateMmPer10kKm = Number(((mmLost / totalKm) * 10000).toFixed(2));
+  }
+
+  const remainingWarrantyKm =
+    typeof tireSet.warrantyKm === 'number' && tireSet.warrantyKm > 0
+      ? tireSet.warrantyKm - totalKm
+      : null;
+
+  return {
+    tireSetId: tireSet.id,
+    totalKm: Math.round(totalKm),
+    currentStintKm: Math.round(currentStintKm),
+    kmSinceLastRotation: Math.round(kmSinceLastRotation),
+    rotationDueInKm: rotationDueInKm !== null ? Math.round(rotationDueInKm) : null,
+    rotationStatus,
+    lastMountEvent,
+    lastRemoveEvent,
+    lastRotationEvent,
+    latestTreadAvgMm,
+    latestTreadMinMm,
+    wearRateMmPer10kKm,
+    remainingWarrantyKm: remainingWarrantyKm !== null ? Math.round(remainingWarrantyKm) : null,
+    mountCount,
+  };
+}
+
+function daysBetweenIsoDates(fromIso: string, toIso: string): number | null {
+  const fromMs = parseUtcDateMs(fromIso);
+  const toMs = parseUtcDateMs(toIso);
+  if (fromMs === null || toMs === null) return null;
+  return Math.round((toMs - fromMs) / 86_400_000);
+}
+
+export function addMonthsToIsoDate(isoDate: string, months: number): string | null {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1 + Math.round(months);
+  const day = Number(m[3]);
+  const d = new Date(Date.UTC(year, monthIdx, day));
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+}
+
+export function addDaysToIsoDate(isoDate: string, days: number): string | null {
+  const ms = parseUtcDateMs(isoDate);
+  if (ms === null || !Number.isFinite(days)) return null;
+  const d = new Date(ms + Math.round(days) * 86_400_000);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Estimates a vehicle's real daily driving pace (km/day) from its odometer readings
+ * across expenses and tire events (requiring at least 14 days of history).
+ */
+export function estimateVehicleKmPerDay(
+  vehicle: Vehicle,
+  expenses: Expense[],
+  tireEvents: TireEvent[] = []
+): number | null {
+  const readings: { dateMs: number; odo: number }[] = [];
+
+  if (vehicle.initialOdometerDate && vehicle.initialOdometer >= 0) {
+    const ms = parseUtcDateMs(vehicle.initialOdometerDate);
+    if (ms !== null) readings.push({ dateMs: ms, odo: vehicle.initialOdometer });
+  }
+  for (const exp of expenses) {
+    if (exp.vehicleId !== vehicle.id || exp.odometer <= 0) continue;
+    const ms = parseUtcDateMs(exp.date);
+    if (ms !== null) readings.push({ dateMs: ms, odo: exp.odometer });
+  }
+  for (const ev of tireEvents) {
+    if (ev.vehicleId !== vehicle.id || ev.odometer <= 0) continue;
+    const ms = parseUtcDateMs(ev.date);
+    if (ms !== null) readings.push({ dateMs: ms, odo: ev.odometer });
+  }
+
+  if (readings.length < 2) return null;
+  readings.sort((a, b) => a.dateMs - b.dateMs);
+
+  const latest = readings[readings.length - 1];
+  // Prefer a recent ~12 month window when available so pace reflects current driving
+  const yearAgoMs = latest.dateMs - 365 * 86_400_000;
+  const recentAnchor = readings.find((r) => r.dateMs >= yearAgoMs) || readings[0];
+  const anchor = latest.dateMs - recentAnchor.dateMs >= 14 * 86_400_000 ? recentAnchor : readings[0];
+
+  const days = (latest.dateMs - anchor.dateMs) / 86_400_000;
+  const km = latest.odo - anchor.odo;
+  if (days < 14 || km <= 0) return null;
+  return Number((km / days).toFixed(2));
+}
+
+function matchesMaintenancePlanItem(item: MaintenancePlanItem, exp: Expense): boolean {
+  const keywords = item.matchKeywords
+    .split(',')
+    .map((k) => k.trim().toLowerCase())
+    .filter((k) => k.length >= 2);
+  const haystack = `${exp.subCategory || ''} ${exp.notes || ''} ${exp.vendor || ''}`.toLowerCase();
+
+  // Direct keyword match is highest signal (differentiates Cabin Filter vs Coolant inside "Scheduled Service")
+  if (keywords.length > 0) {
+    if (keywords.some((kw) => haystack.includes(kw))) {
+      return true;
+    }
+    // For specific subcategories like Oil Change, Brakes, Tires, allow exact subcategory fallback
+    const subLower = (exp.subCategory || '').toLowerCase();
+    const itemSubLower = (item.subCategory || '').toLowerCase();
+    if (
+      itemSubLower !== 'scheduled service' &&
+      itemSubLower !== 'other' &&
+      itemSubLower !== 'parts/diy' &&
+      subLower === itemSubLower
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  return (exp.subCategory || '').toLowerCase() === (item.subCategory || '').toLowerCase();
+}
+
+function isTireRotationPlanItem(item: MaintenancePlanItem): boolean {
+  const text = `${item.title} ${item.subCategory} ${item.matchKeywords}`.toLowerCase();
+  return text.includes('rotat') || item.subCategory.toLowerCase() === 'tires';
+}
+
+/**
+ * Evaluates every manufacturer-recommended maintenance schedule item for a single vehicle,
+ * calculating exact distance & time remaining to the next service (e.g., distance to next oil change).
+ */
+export function calculateVehicleMaintenancePlanStatuses(
+  vehicle: Vehicle,
+  planItems: MaintenancePlanItem[],
+  expenses: Expense[],
+  tireEvents: TireEvent[] = [],
+  todayIso: string = new Date().toISOString().slice(0, 10)
+): MaintenancePlanItemStatus[] {
+  const latestOdo = getLatestOdometer(expenses, vehicle.id, vehicle.initialOdometer, tireEvents);
+  const kmPerDay = estimateVehicleKmPerDay(vehicle, expenses, tireEvents);
+
+  const vehicleMaintExpenses = expenses
+    .filter((e) => e.vehicleId === vehicle.id && e.type === 'maintenance')
+    .sort(compareExpensesAsc);
+
+  const vehicleRotationEvents = tireEvents
+    .filter(
+      (ev) =>
+        ev.vehicleId === vehicle.id &&
+        (ev.eventType === 'rotate' || (ev.eventType === 'mount' && Boolean(ev.rotationPattern)))
+    )
+    .sort(compareTireEventsAsc);
+
+  const itemsForVehicle = planItems
+    .filter((p) => p.vehicleId === vehicle.id)
+    .sort((a, b) => (a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.title.localeCompare(b.title)));
+
+  return itemsForVehicle.map((item) => {
+    // 1. Find most recent matching maintenance expense
+    let latestExp: Expense | null = null;
+    for (const exp of vehicleMaintExpenses) {
+      if (matchesMaintenancePlanItem(item, exp)) {
+        latestExp = exp;
+      }
+    }
+
+    // 2. For tire rotation plan items, also check most recent tire rotation/swap event
+    const latestTireRot: TireEvent | null =
+      isTireRotationPlanItem(item) && vehicleRotationEvents.length > 0
+        ? vehicleRotationEvents[vehicleRotationEvents.length - 1]
+        : null;
+
+    // 3. Pick whichever completed record is most recent (expense vs tire event vs manual baseline)
+    type Candidate = {
+      source: MaintenancePlanItemStatus['lastSource'];
+      odo: number | null;
+      date: string | null;
+      expenseId: string | null;
+      vendor: string | null;
+      explicitNextOdo?: number;
+      explicitNextDate?: string;
+    };
+
+    const candidates: Candidate[] = [];
+    if (latestExp) {
+      candidates.push({
+        source: 'expense',
+        odo: latestExp.odometer > 0 ? latestExp.odometer : null,
+        date: latestExp.date || null,
+        expenseId: latestExp.id,
+        vendor: latestExp.vendor || null,
+        explicitNextOdo: latestExp.nextDueOdometer,
+        explicitNextDate: latestExp.nextDueDate,
+      });
+    }
+    if (latestTireRot) {
+      candidates.push({
+        source: 'tire_event',
+        odo: latestTireRot.odometer > 0 ? latestTireRot.odometer : null,
+        date: latestTireRot.date || null,
+        expenseId: null,
+        vendor: latestTireRot.rotationPattern || 'Tire Rotation',
+      });
+    }
+    if (
+      (typeof item.lastDoneOdometer === 'number' && item.lastDoneOdometer >= 0) ||
+      Boolean(item.lastDoneDate)
+    ) {
+      candidates.push({
+        source: 'manual_baseline',
+        odo: typeof item.lastDoneOdometer === 'number' ? item.lastDoneOdometer : null,
+        date: item.lastDoneDate || null,
+        expenseId: null,
+        vendor: null,
+      });
+    }
+
+    candidates.sort((a, b) => {
+      if (a.odo !== null && b.odo !== null && a.odo !== b.odo) return b.odo - a.odo;
+      if (a.date && b.date && a.date !== b.date) return b.date.localeCompare(a.date);
+      return 0;
+    });
+
+    const winner = candidates[0] || null;
+    const lastSource: MaintenancePlanItemStatus['lastSource'] = winner
+      ? winner.source
+      : 'factory_milestone';
+    const lastDoneOdometer = winner ? winner.odo : null;
+    const lastDoneDate = winner ? winner.date : null;
+
+    // 4. Compute Next Due Odometer & km remaining
+    let nextDueOdometer: number | null = null;
+    if (winner?.explicitNextOdo && winner.explicitNextOdo >= 1) {
+      nextDueOdometer = Math.round(winner.explicitNextOdo);
+    } else if (item.intervalKm && item.intervalKm >= 1) {
+      if (lastDoneOdometer !== null) {
+        nextDueOdometer = Math.round(lastDoneOdometer + item.intervalKm);
+      } else {
+        // Estimate next factory milestone multiple from current odometer / vehicle baseline
+        const anchor = Math.max(0, latestOdo);
+        if (anchor === 0) {
+          nextDueOdometer = item.intervalKm;
+        } else {
+          const nextMilestone = Math.ceil(anchor / item.intervalKm) * item.intervalKm;
+          nextDueOdometer = nextMilestone === anchor ? anchor + item.intervalKm : nextMilestone;
+        }
+      }
+    }
+
+    const kmRemaining =
+      nextDueOdometer !== null ? Math.round(nextDueOdometer - latestOdo) : null;
+
+    // 5. Compute Next Due Date & days remaining
+    let nextDueDate: string | null = null;
+    if (winner?.explicitNextDate) {
+      nextDueDate = winner.explicitNextDate;
+    } else if (item.intervalMonths && item.intervalMonths >= 1 && lastDoneDate) {
+      nextDueDate = addMonthsToIsoDate(lastDoneDate, item.intervalMonths);
+    }
+
+    const daysRemaining = nextDueDate ? daysBetweenIsoDates(todayIso, nextDueDate) : null;
+
+    // 6. Project calendar date when nextDueOdometer will be hit based on driving pace
+    let estimatedDateByUsage: string | null = null;
+    if (kmRemaining !== null && kmRemaining > 0 && kmPerDay && kmPerDay > 1) {
+      const estDays = Math.min(3650, Math.round(kmRemaining / kmPerDay));
+      estimatedDateByUsage = addDaysToIsoDate(todayIso, estDays);
+    }
+
+    // 7. Compute interval progress % (taking the tighter of distance vs time progress)
+    let kmPct = 0;
+    if (item.intervalKm && item.intervalKm > 0 && kmRemaining !== null) {
+      const usedKm = item.intervalKm - kmRemaining;
+      kmPct = Math.max(0, Math.min(120, Math.round((usedKm / item.intervalKm) * 100)));
+    }
+    let timePct = 0;
+    if (item.intervalMonths && item.intervalMonths > 0 && daysRemaining !== null) {
+      const totalDays = item.intervalMonths * 30.4375;
+      const usedDays = totalDays - daysRemaining;
+      timePct = Math.max(0, Math.min(120, Math.round((usedDays / totalDays) * 100)));
+    }
+    const progressPct = Math.max(kmPct, timePct);
+
+    // 8. Determine status
+    let status: MaintenancePlanItemStatus['status'] = 'ok';
+    if (
+      (kmRemaining !== null && kmRemaining <= 0) ||
+      (daysRemaining !== null && daysRemaining < 0)
+    ) {
+      status = 'overdue';
+    } else if (
+      (kmRemaining !== null && kmRemaining <= 1000) ||
+      (daysRemaining !== null && daysRemaining <= 30)
+    ) {
+      status = 'due_soon';
+    }
+
+    return {
+      item,
+      vehicleId: vehicle.id,
+      vehicleName: vehicle.name,
+      vehicleColor: vehicle.color,
+      latestOdometer: latestOdo,
+      lastDoneOdometer,
+      lastDoneDate,
+      lastExpenseId: winner?.expenseId ?? null,
+      lastVendor: winner?.vendor ?? null,
+      lastSource,
+      nextDueOdometer,
+      kmRemaining,
+      nextDueDate,
+      daysRemaining,
+      estimatedDateByUsage,
+      progressPct,
+      status,
+    };
+  });
+}
+
+/**
+ * Evaluates upcoming maintenance intervals (nextDueOdometer / nextDueDate),
+ * maintenance warranties (warrantyExpires), mounted tire rotation intervals,
+ * and manufacturer maintenance plan milestones per active vehicle.
+ *
+ * Flags:
+ * - Overdue / Expired: latestOdometer >= nextDueOdometer, or today > nextDueDate / warrantyExpires
+ * - Due Soon: within 1,000 km or within 30 days
+ */
+export function calculateUpcomingMaintenanceAlerts(
+  vehicles: Vehicle[],
+  expenses: Expense[],
+  tireSets: TireSet[] = [],
+  tireEvents: TireEvent[] = [],
+  vehicleScope: VehicleScope = 'all',
+  todayIso: string = new Date().toISOString().slice(0, 10),
+  maintenancePlans: MaintenancePlanItem[] = []
+): MaintenanceAlertItem[] {
+  const scopedVehicles = vehicles.filter((v) => {
+    if (v.isActive === false) return false;
+    if (vehicleScope !== 'all' && vehicleScope !== 'compare') {
+      return v.id === vehicleScope;
+    }
+    return true;
+  });
+
+  const alerts: MaintenanceAlertItem[] = [];
+
+  for (const vehicle of scopedVehicles) {
+    const latestOdo = getLatestOdometer(expenses, vehicle.id, vehicle.initialOdometer, tireEvents);
+    const vehicleMaint = expenses
+      .filter((e) => e.vehicleId === vehicle.id && e.type === 'maintenance')
+      .sort(compareExpensesAsc);
+
+    // Track newest service date/odometer per subCategory so superseded past intervals don't stay stuck overdue
+    const latestServiceBySubCat = new Map<string, Expense>();
+    for (const exp of vehicleMaint) {
+      const key = (exp.subCategory || 'Other').toLowerCase();
+      latestServiceBySubCat.set(key, exp);
+    }
+
+    for (const exp of vehicleMaint) {
+      const subCatKey = (exp.subCategory || 'Other').toLowerCase();
+      const newestForSubCat = latestServiceBySubCat.get(subCatKey);
+      const isSupersededRecurring =
+        Boolean(newestForSubCat) &&
+        newestForSubCat!.id !== exp.id &&
+        (newestForSubCat!.date > exp.date ||
+          (newestForSubCat!.date === exp.date && newestForSubCat!.odometer > exp.odometer));
+
+      const hasServiceInterval =
+        !isSupersededRecurring &&
+        ((typeof exp.nextDueOdometer === 'number' && exp.nextDueOdometer >= 1) ||
+          Boolean(exp.nextDueDate));
+
+      if (hasServiceInterval) {
+        const kmRemaining =
+          typeof exp.nextDueOdometer === 'number' && exp.nextDueOdometer >= 1
+            ? exp.nextDueOdometer - latestOdo
+            : undefined;
+        const daysUntilDue = exp.nextDueDate
+          ? daysBetweenIsoDates(todayIso, exp.nextDueDate) ?? undefined
+          : undefined;
+
+        let status: MaintenanceAlertStatus = 'upcoming';
+        if (
+          (kmRemaining !== undefined && kmRemaining <= 0) ||
+          (daysUntilDue !== undefined && daysUntilDue < 0)
+        ) {
+          status = 'overdue';
+        } else if (
+          (kmRemaining !== undefined && kmRemaining <= 1000) ||
+          (daysUntilDue !== undefined && daysUntilDue <= 30)
+        ) {
+          status = 'due_soon';
+        }
+
+        alerts.push({
+          id: `service:${exp.id}`,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleColor: vehicle.color,
+          source: 'service',
+          title: exp.subCategory || 'Maintenance Service',
+          subtitle: exp.vendor || exp.notes || undefined,
+          status,
+          expenseId: exp.id,
+          serviceDate: exp.date,
+          latestOdometer: latestOdo,
+          nextDueOdometer: exp.nextDueOdometer,
+          kmRemaining,
+          nextDueDate: exp.nextDueDate,
+          daysUntilDue,
+        });
+      }
+
+      if (exp.warrantyExpires) {
+        const daysLeft = daysBetweenIsoDates(todayIso, exp.warrantyExpires);
+        if (daysLeft !== null) {
+          let status: MaintenanceAlertStatus = 'upcoming';
+          if (daysLeft < 0) {
+            status = 'overdue';
+          } else if (daysLeft <= 30) {
+            status = 'due_soon';
+          }
+
+          alerts.push({
+            id: `warranty:${exp.id}`,
+            vehicleId: vehicle.id,
+            vehicleName: vehicle.name,
+            vehicleColor: vehicle.color,
+            source: 'warranty',
+            title: `${exp.subCategory || 'Service'} Warranty`,
+            subtitle: exp.vendor || exp.notes || undefined,
+            status,
+            expenseId: exp.id,
+            serviceDate: exp.date,
+            latestOdometer: latestOdo,
+            warrantyExpires: exp.warrantyExpires,
+            daysUntilWarrantyExpires: daysLeft,
+          });
+        }
+      }
+    }
+
+    // Mounted tire set rotation reminders
+    const mountedSets = tireSets.filter(
+      (s) => s.vehicleId === vehicle.id && s.status === 'mounted'
+    );
+    for (const set of mountedSets) {
+      const stats = calculateTireSetStats(set, tireEvents, latestOdo);
+      if (stats.rotationDueInKm !== null && (stats.rotationStatus === 'overdue' || stats.rotationStatus === 'due_soon')) {
+        alerts.push({
+          id: `tire-rot:${set.id}`,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleColor: vehicle.color,
+          source: 'tire_rotation',
+          title: `Tire Rotation · ${set.name}`,
+          subtitle: `Every ${formatNumber(set.rotationIntervalKm)} km`,
+          status: stats.rotationStatus === 'overdue' ? 'overdue' : 'due_soon',
+          tireSetId: set.id,
+          latestOdometer: latestOdo,
+          nextDueOdometer: latestOdo + stats.rotationDueInKm,
+          kmRemaining: stats.rotationDueInKm,
+        });
+      }
+    }
+
+    // Manufacturer maintenance plan reminders (overdue or due soon, deduplicated against linked expense alerts)
+    const vehiclePlanItems = maintenancePlans.filter(
+      (p) => p.vehicleId === vehicle.id && p.isEnabled !== false
+    );
+    if (vehiclePlanItems.length > 0) {
+      const existingExpenseIds = new Set(
+        alerts
+          .filter((a) => a.vehicleId === vehicle.id && a.source === 'service' && a.expenseId)
+          .map((a) => a.expenseId!)
+      );
+      const hasTireAlert = alerts.some(
+        (a) => a.vehicleId === vehicle.id && a.source === 'tire_rotation'
+      );
+
+      const planStatuses = calculateVehicleMaintenancePlanStatuses(
+        vehicle,
+        vehiclePlanItems,
+        expenses,
+        tireEvents,
+        todayIso
+      );
+
+      for (const ps of planStatuses) {
+        if (ps.status === 'ok') continue;
+        if (ps.lastExpenseId && existingExpenseIds.has(ps.lastExpenseId)) continue;
+        if (isTireRotationPlanItem(ps.item) && hasTireAlert) continue;
+
+        alerts.push({
+          id: `plan:${ps.item.id}`,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleColor: vehicle.color,
+          source: 'plan',
+          title: ps.item.title,
+          subtitle:
+            ps.lastSource === 'factory_milestone'
+              ? 'Manufacturer Plan (milestone estimate)'
+              : 'Manufacturer Maintenance Plan',
+          status: ps.status === 'overdue' ? 'overdue' : 'due_soon',
+          planItemId: ps.item.id,
+          serviceDate: ps.lastDoneDate ?? undefined,
+          latestOdometer: latestOdo,
+          nextDueOdometer: ps.nextDueOdometer ?? undefined,
+          kmRemaining: ps.kmRemaining ?? undefined,
+          nextDueDate: ps.nextDueDate ?? undefined,
+          daysUntilDue: ps.daysRemaining ?? undefined,
+        });
+      }
+    }
+  }
+
+  const priorityRank: Record<MaintenanceAlertStatus, number> = {
+    overdue: 0,
+    due_soon: 1,
+    upcoming: 2,
+  };
+
+  return alerts.sort((a, b) => {
+    if (priorityRank[a.status] !== priorityRank[b.status]) {
+      return priorityRank[a.status] - priorityRank[b.status];
+    }
+    const aDays = a.daysUntilDue ?? a.daysUntilWarrantyExpires ?? 99999;
+    const bDays = b.daysUntilDue ?? b.daysUntilWarrantyExpires ?? 99999;
+    if (aDays !== bDays) return aDays - bDays;
+    return (a.kmRemaining ?? 999999) - (b.kmRemaining ?? 999999);
+  });
 }
 
 export function findDateRangeCandidateExpenses(
@@ -899,6 +1558,9 @@ export function exportExpensesToCsv(
     'FuelGrade',
     'Towing',
     'CoverageMonths',
+    'NextDueOdometer_km',
+    'NextDueDate',
+    'WarrantyExpires',
     'Vendor',
     'Brand',
     'Latitude',
@@ -926,6 +1588,9 @@ export function exportExpensesToCsv(
         e.fuelGrade || '',
         e.type === 'fuel' ? (e.towing ? 'Yes' : 'No') : '',
         e.coverageMonths ?? '',
+        e.type === 'maintenance' ? e.nextDueOdometer ?? '' : '',
+        e.type === 'maintenance' ? e.nextDueDate || '' : '',
+        e.type === 'maintenance' ? e.warrantyExpires || '' : '',
         e.vendor,
         e.brand || '',
         e.latitude ?? '',
@@ -1019,6 +1684,113 @@ export function exportTripReportToCsv(
   ];
 
   return lines.join('\n');
+}
+
+export function exportVehicleReportToCsv(
+  vehicle: Vehicle,
+  latestOdometer: number,
+  kpis: KpiSummary,
+  planStatuses: MaintenancePlanItemStatus[],
+  maintenanceExpenses: Expense[],
+  tireSets: TireSet[],
+  tireEvents: TireEvent[]
+): string {
+  const reportDate = new Date().toISOString().slice(0, 10);
+  const summaryRows: (string | number)[][] = [
+    ['RigStats Vehicle Health & Maintenance Report'],
+    ['Generated On', reportDate],
+    ['Vehicle', vehicle.name],
+    ['Year / Make / Model', `${vehicle.year} ${vehicle.make} ${vehicle.model}`],
+    ['Current Odometer (km)', latestOdometer],
+    ['Fuel Type', vehicle.fuelType],
+    ['Tracked Distance (km)', Math.round(kpis.totalDistanceKm)],
+    ['Lifetime Spend', kpis.totalSpend.toFixed(2)],
+    ['Maintenance Spend', kpis.maintenanceSpend.toFixed(2)],
+    ['Fuel Spend', kpis.fuelSpend.toFixed(2)],
+    ['Avg Fuel Economy (L/100km)', kpis.avgLPer100Km !== null ? kpis.avgLPer100Km.toFixed(2) : ''],
+    ['Total Cost per km', kpis.totalCostPerKm !== null ? kpis.totalCostPerKm.toFixed(3) : ''],
+    [],
+    ['MANUFACTURER MAINTENANCE PLAN'],
+    [
+      'Service Item',
+      'Category',
+      'Status',
+      'Interval_km',
+      'Interval_Months',
+      'Last_Done_Date',
+      'Last_Done_Odometer_km',
+      'Next_Due_Odometer_km',
+      'Km_Remaining',
+      'Next_Due_Date',
+      'Days_Remaining',
+      'Est_Due_Date_By_Pace',
+      'Notes',
+    ],
+    ...planStatuses
+      .filter((s) => s.item.isEnabled)
+      .map((s) => [
+        s.item.title,
+        s.item.subCategory,
+        s.status === 'overdue' ? 'Overdue' : s.status === 'due_soon' ? 'Due Soon' : 'On Track',
+        s.item.intervalKm ?? '',
+        s.item.intervalMonths ?? '',
+        s.lastDoneDate ?? '',
+        s.lastDoneOdometer ?? '',
+        s.nextDueOdometer ?? '',
+        s.kmRemaining ?? '',
+        s.nextDueDate ?? '',
+        s.daysRemaining ?? '',
+        s.estimatedDateByUsage ?? '',
+        s.item.notes,
+      ]),
+    [],
+    ['TIRE SETS'],
+    ['Name', 'Season', 'Status', 'Size', 'Lifetime_km', 'Current_Stint_km', 'Latest_Avg_Tread_mm'],
+    ...tireSets
+      .filter((t) => t.vehicleId === vehicle.id)
+      .map((t) => {
+        const stats = calculateTireSetStats(t, tireEvents, latestOdometer);
+        return [
+          t.name,
+          t.season,
+          t.status,
+          t.size,
+          stats.totalKm,
+          stats.currentStintKm,
+          stats.latestTreadAvgMm ?? '',
+        ];
+      }),
+    [],
+    ['MAINTENANCE SERVICE HISTORY'],
+    [
+      'Date',
+      'Odometer_km',
+      'Category',
+      'Vendor',
+      'Cost',
+      'Currency',
+      'NextDueOdometer_km',
+      'NextDueDate',
+      'WarrantyExpires',
+      'Notes',
+    ],
+    ...[...maintenanceExpenses]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .map((e) => [
+        e.date,
+        e.odometer,
+        e.subCategory || 'Maintenance',
+        e.vendor,
+        e.totalCost.toFixed(2),
+        e.currency || 'CAD',
+        e.nextDueOdometer ?? '',
+        e.nextDueDate ?? '',
+        e.warrantyExpires ?? '',
+        e.notes,
+      ]),
+  ];
+
+  return summaryRows.map((row) => row.map(escapeCsvCell).join(',')).join('\n');
 }
 
 export function triggerFileDownload(content: string, filename: string, mimeType: string): void {

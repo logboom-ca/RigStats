@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   FileText,
   Fuel,
   Loader2,
@@ -75,6 +77,10 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   const [vendor, setVendor] = useState<string>('');
   const [brand, setBrand] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
+  const [nextDueOdometer, setNextDueOdometer] = useState<string>('');
+  const [nextDueDate, setNextDueDate] = useState<string>('');
+  const [warrantyExpires, setWarrantyExpires] = useState<string>('');
+  const [showIntervalSection, setShowIntervalSection] = useState<boolean>(false);
   const [tripId, setTripId] = useState<string>('');
   const [keepAttachment, setKeepAttachment] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
@@ -130,6 +136,18 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
     setVendor(extracted?.vendor || '');
     setBrand(extracted?.brand || '');
     setNotes(extracted?.notes || '');
+    const extNextOdo =
+      nextType === 'maintenance' &&
+      extracted?.nextDueOdometer !== undefined &&
+      extracted.nextDueOdometer !== null
+        ? String(Math.round(extracted.nextDueOdometer))
+        : '';
+    const extNextDate = nextType === 'maintenance' ? extracted?.nextDueDate || '' : '';
+    const extWarranty = nextType === 'maintenance' ? extracted?.warrantyExpires || '' : '';
+    setNextDueOdometer(extNextOdo);
+    setNextDueDate(extNextDate);
+    setWarrantyExpires(extWarranty);
+    setShowIntervalSection(Boolean(extNextOdo || extNextDate || extWarranty));
     setKeepAttachment(Boolean(preparedFile));
     setErrorMsg(null);
 
@@ -253,6 +271,19 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
       }
     }
 
+    let parsedNextDueOdo: number | undefined;
+    if (type === 'maintenance' && nextDueOdometer.trim() !== '') {
+      const rawNextOdo = Number(nextDueOdometer.trim());
+      if (!Number.isInteger(rawNextOdo) || rawNextOdo < 1) {
+        setErrorMsg('Next Service Due Odometer must be a positive whole number (km).');
+        return;
+      }
+      parsedNextDueOdo = rawNextOdo;
+    }
+
+    const trimmedNextDueDate = type === 'maintenance' ? nextDueDate.trim() : '';
+    const trimmedWarrantyExpires = type === 'maintenance' ? warrantyExpires.trim() : '';
+
     const draft: ExpenseDraft = {
       vehicleId,
       date,
@@ -278,7 +309,18 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
             fuelGrade,
             towing,
           }
-        : { subCategory }),
+        : {
+            subCategory,
+            ...(type === 'maintenance' && parsedNextDueOdo !== undefined
+              ? { nextDueOdometer: parsedNextDueOdo }
+              : {}),
+            ...(type === 'maintenance' && trimmedNextDueDate
+              ? { nextDueDate: trimmedNextDueDate }
+              : {}),
+            ...(type === 'maintenance' && trimmedWarrantyExpires
+              ? { warrantyExpires: trimmedWarrantyExpires }
+              : {}),
+          }),
     };
 
     try {
@@ -615,57 +657,139 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                  Sub-Category
-                </label>
-                <select
-                  value={subCategory}
-                  onChange={(e) => setSubCategory(e.target.value)}
-                  className={inputClass}
-                >
-                  {subCategories.map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-                    Total Cost
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Sub-Category
                   </label>
-                  <div className="inline-flex rounded bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
-                    {CURRENCY_CODES.map((code) => (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => setCurrency(code)}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
-                          currency === code
-                            ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
-                            : 'text-[#555B55] dark:text-[#9FA6A0]'
-                        }`}
-                      >
-                        {code}
-                      </button>
+                  <select
+                    value={subCategory}
+                    onChange={(e) => setSubCategory(e.target.value)}
+                    className={inputClass}
+                  >
+                    {subCategories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
                     ))}
-                  </div>
+                  </select>
                 </div>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="0.01"
-                  min="0"
-                  required
-                  placeholder="249.50"
-                  value={totalCost}
-                  onChange={(e) => setTotalCost(e.target.value)}
-                  className={`${inputClass} font-mono font-semibold tabular-nums`}
-                />
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                      Total Cost
+                    </label>
+                    <div className="inline-flex rounded bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+                      {CURRENCY_CODES.map((code) => (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => setCurrency(code)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                            currency === code
+                              ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                              : 'text-[#555B55] dark:text-[#9FA6A0]'
+                          }`}
+                        >
+                          {code}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    min="0"
+                    required
+                    placeholder="249.50"
+                    value={totalCost}
+                    onChange={(e) => setTotalCost(e.target.value)}
+                    className={`${inputClass} font-mono font-semibold tabular-nums`}
+                  />
+                </div>
               </div>
+
+              {type === 'maintenance' && (
+                <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowIntervalSection((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 text-left"
+                  >
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        Interval &amp; Warranty Tracking (Optional)
+                      </span>
+                      <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                        {nextDueOdometer || nextDueDate || warrantyExpires
+                          ? [
+                              nextDueOdometer
+                                ? `Due at ${Number(nextDueOdometer).toLocaleString()} km`
+                                : null,
+                              nextDueDate ? `Due ${nextDueDate}` : null,
+                              warrantyExpires ? `Warranty until ${warrantyExpires}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : 'Optional next due km, due date, or warranty expiration'}
+                      </span>
+                    </div>
+                    {showIntervalSection ? (
+                      <ChevronUp className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] shrink-0" />
+                    )}
+                  </button>
+
+                  {showIntervalSection && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                      <div>
+                        <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                          Next Due Odo (km)
+                        </label>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min="1"
+                          step="1"
+                          placeholder={
+                            odometer.trim() && Number.isFinite(parseInt(odometer, 10))
+                              ? String(parseInt(odometer, 10) + 8000)
+                              : 'Odo + 8,000'
+                          }
+                          value={nextDueOdometer}
+                          onChange={(e) => setNextDueOdometer(e.target.value)}
+                          className={`${inputClass} font-mono tabular-nums`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                          Next Due Date
+                        </label>
+                        <IsoDateInput
+                          ariaLabel="Next Service Due Date (yyyy-mm-dd)"
+                          value={nextDueDate}
+                          onChange={setNextDueDate}
+                          className={inputClass}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                          Warranty Expires
+                        </label>
+                        <IsoDateInput
+                          ariaLabel="Warranty Expiration Date (yyyy-mm-dd)"
+                          value={warrantyExpires}
+                          onChange={setWarrantyExpires}
+                          className={inputClass}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

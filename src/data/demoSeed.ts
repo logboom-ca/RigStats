@@ -1,4 +1,12 @@
-import type { Expense, Trip, Vehicle } from '../types';
+import type {
+  Expense,
+  MaintenancePlanItem,
+  TireEvent,
+  TireSet,
+  Trip,
+  Vehicle,
+} from '../types';
+import { MANUFACTURER_MAINTENANCE_PRESETS } from './maintenancePresets';
 
 export const DEMO_HOUSEHOLD_ID = 'demo-household';
 const DEMO_STORAGE_KEY = 'rigstats_demo_state_v2';
@@ -42,6 +50,12 @@ export function createDefaultDemoVehicles(): Vehicle[] {
 function isoDaysAgo(daysAgo: number): string {
   const d = new Date();
   d.setDate(d.getDate() - daysAgo);
+  return d.toISOString().slice(0, 10);
+}
+
+function isoDaysFromNow(daysAhead: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysAhead);
   return d.toISOString().slice(0, 10);
 }
 
@@ -177,6 +191,7 @@ export function createDemoExpenses(): Expense[] {
       vendor: 'Kal Tire',
       notes: 'Nokian Hakkapeliitta winter tire set + mount',
       submittedBy: 'Michael',
+      warrantyExpires: isoDaysFromNow(480),
     },
     // Partial top-up on Tundra before long trip (tests accumulation math!)
     {
@@ -239,6 +254,8 @@ export function createDemoExpenses(): Expense[] {
       vendor: 'Toyota Service',
       notes: 'First 0W-20 synthetic oil change + multi-point check',
       submittedBy: 'Michael',
+      nextDueOdometer: 13250,
+      nextDueDate: isoDaysFromNow(22),
     },
     {
       id: 'exp-tundra-f7',
@@ -357,6 +374,9 @@ export function createDemoExpenses(): Expense[] {
       vendor: 'Toyota Service',
       notes: '8,000 km service + tire rotation + cabin filter',
       submittedBy: 'Michael',
+      nextDueOdometer: 16120,
+      nextDueDate: isoDaysFromNow(155),
+      warrantyExpires: isoDaysFromNow(339),
     },
     {
       id: 'exp-tundra-f12',
@@ -419,6 +439,7 @@ export function createDemoExpenses(): Expense[] {
       vendor: 'Alpine Auto Tech',
       notes: 'Rear rotors, ceramic pads, and brake fluid flush',
       submittedBy: 'Michael',
+      warrantyExpires: isoDaysFromNow(18),
     },
     {
       id: 'exp-4r-f3',
@@ -463,6 +484,8 @@ export function createDemoExpenses(): Expense[] {
       vendor: 'Alpine Auto Tech',
       notes: 'Synthetic oil + transfer case check',
       submittedBy: 'Sarah',
+      nextDueOdometer: 189800,
+      nextDueDate: isoDaysAgo(4),
     },
     // Partial fill on 4Runner
     {
@@ -627,11 +650,386 @@ export function createDemoTrips(): Trip[] {
   ];
 }
 
+export function createDemoTireSets(): TireSet[] {
+  const now = new Date().toISOString();
+  const base = {
+    householdId: DEMO_HOUSEHOLD_ID,
+    syncStatus: 'synced' as const,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return [
+    {
+      ...base,
+      id: 'tire-tundra-winter',
+      vehicleId: 'veh-tundra-2026',
+      name: 'Nokian Hakkapeliitta LT3 (Winter)',
+      season: 'winter',
+      brand: 'Nokian',
+      model: 'Hakkapeliitta LT3',
+      size: '265/70R18',
+      dotCode: '3425',
+      purchaseDate: isoDaysAgo(250),
+      purchaseCost: 1485,
+      warrantyKm: 65000,
+      rotationIntervalKm: 8000,
+      initialTreadDepthMm: 10.5,
+      status: 'mounted',
+      notes: 'Studless winter set on dedicated 18" steel wheels.',
+    },
+    {
+      ...base,
+      id: 'tire-tundra-allseason',
+      vehicleId: 'veh-tundra-2026',
+      name: 'Bridgestone Dueler H/T (All-Season)',
+      season: 'all_season',
+      brand: 'Bridgestone',
+      model: 'Dueler H/T 685',
+      size: '265/70R18',
+      dotCode: '1825',
+      purchaseDate: isoDaysAgo(340),
+      warrantyKm: 80000,
+      rotationIntervalKm: 10000,
+      initialTreadDepthMm: 9.5,
+      status: 'stored',
+      notes: 'Factory OEM all-season set stored on garage rack.',
+    },
+    {
+      ...base,
+      id: 'tire-4r-winter',
+      vehicleId: 'veh-4runner-2012',
+      name: 'Michelin X-Ice Snow SUV (Winter)',
+      season: 'winter',
+      brand: 'Michelin',
+      model: 'X-Ice Snow SUV',
+      size: '265/70R17',
+      dotCode: '4124',
+      purchaseDate: isoDaysAgo(380),
+      purchaseCost: 1290,
+      warrantyKm: 60000,
+      rotationIntervalKm: 8000,
+      initialTreadDepthMm: 9.0,
+      status: 'mounted',
+      notes: 'Dedicated winter set with TPMS cloned.',
+    },
+    {
+      ...base,
+      id: 'tire-4r-allseason',
+      vehicleId: 'veh-4runner-2012',
+      name: 'Falken Wildpeak A/T3W (All-Season)',
+      season: 'all_season',
+      brand: 'Falken',
+      model: 'Wildpeak A/T3W',
+      size: '265/70R17',
+      dotCode: '2223',
+      purchaseDate: isoDaysAgo(520),
+      purchaseCost: 1180,
+      warrantyKm: 88000,
+      rotationIntervalKm: 10000,
+      initialTreadDepthMm: 11.0,
+      status: 'stored',
+      notes: '3PMSF all-season/all-terrain set stored in shed.',
+    },
+  ];
+}
+
+export function createDemoTireEvents(): TireEvent[] {
+  const now = new Date().toISOString();
+  const base = {
+    householdId: DEMO_HOUSEHOLD_ID,
+    syncStatus: 'synced' as const,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return [
+    // Tundra seasonal swaps: All-Season -> Winter -> All-Season -> Winter
+    {
+      ...base,
+      id: 'tev-tundra-1',
+      vehicleId: 'veh-tundra-2026',
+      tireSetId: 'tire-tundra-allseason',
+      eventType: 'mount',
+      date: isoDaysAgo(330),
+      time: '10:15',
+      odometer: 1200,
+      treadDepthFL: 9.5,
+      treadDepthFR: 9.5,
+      treadDepthRL: 9.5,
+      treadDepthRR: 9.5,
+      notes: 'Factory delivery baseline on OEM All-Seasons.',
+      submittedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'tev-tundra-2',
+      vehicleId: 'veh-tundra-2026',
+      tireSetId: 'tire-tundra-allseason',
+      eventType: 'remove',
+      date: isoDaysAgo(250),
+      time: '14:30',
+      odometer: 3420,
+      treadDepthFL: 9.1,
+      treadDepthFR: 9.1,
+      treadDepthRL: 9.2,
+      treadDepthRR: 9.2,
+      notes: 'Removed for winter season, washed and stacked.',
+      submittedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'tev-tundra-3',
+      vehicleId: 'veh-tundra-2026',
+      tireSetId: 'tire-tundra-winter',
+      eventType: 'mount',
+      date: isoDaysAgo(250),
+      time: '14:45',
+      odometer: 3420,
+      treadDepthFL: 10.5,
+      treadDepthFR: 10.5,
+      treadDepthRL: 10.5,
+      treadDepthRR: 10.5,
+      rotationPattern: 'Seasonal Swap',
+      notes: 'Installed new Nokian winter set at Kal Tire, torqued to 131 Nm.',
+      submittedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'tev-tundra-4',
+      vehicleId: 'veh-tundra-2026',
+      tireSetId: 'tire-tundra-winter',
+      eventType: 'remove',
+      date: isoDaysAgo(180),
+      time: '09:20',
+      odometer: 5100,
+      treadDepthFL: 10.1,
+      treadDepthFR: 10.1,
+      treadDepthRL: 10.2,
+      treadDepthRR: 10.2,
+      notes: 'Spring changeover — minimal wear after first winter.',
+      submittedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'tev-tundra-5',
+      vehicleId: 'veh-tundra-2026',
+      tireSetId: 'tire-tundra-allseason',
+      eventType: 'mount',
+      date: isoDaysAgo(180),
+      time: '09:40',
+      odometer: 5100,
+      treadDepthFL: 9.1,
+      treadDepthFR: 9.1,
+      treadDepthRL: 9.2,
+      treadDepthRR: 9.2,
+      rotationPattern: 'Front-to-Rear',
+      notes: 'Reinstalled OEM All-Seasons rotated front-to-rear.',
+      submittedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'tev-tundra-6',
+      vehicleId: 'veh-tundra-2026',
+      tireSetId: 'tire-tundra-allseason',
+      eventType: 'remove',
+      date: isoDaysAgo(32),
+      time: '16:10',
+      odometer: 7980,
+      treadDepthFL: 8.6,
+      treadDepthFR: 8.5,
+      treadDepthRL: 8.7,
+      treadDepthRR: 8.7,
+      notes: 'Removed All-Seasons ahead of mountain pass snow.',
+      submittedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'tev-tundra-7',
+      vehicleId: 'veh-tundra-2026',
+      tireSetId: 'tire-tundra-winter',
+      eventType: 'mount',
+      date: isoDaysAgo(32),
+      time: '16:35',
+      odometer: 7980,
+      treadDepthFL: 10.1,
+      treadDepthFR: 10.1,
+      treadDepthRL: 10.2,
+      treadDepthRR: 10.2,
+      rotationPattern: 'Front-to-Rear',
+      notes: 'Reinstalled Nokian winters rotated front-to-rear, 35 PSI cold.',
+      submittedBy: 'Michael',
+    },
+
+    // 4Runner seasonal swaps
+    {
+      ...base,
+      id: 'tev-4r-1',
+      vehicleId: 'veh-4runner-2012',
+      tireSetId: 'tire-4r-winter',
+      eventType: 'mount',
+      date: isoDaysAgo(310),
+      time: '11:00',
+      odometer: 184200,
+      treadDepthFL: 8.8,
+      treadDepthFR: 8.8,
+      treadDepthRL: 8.9,
+      treadDepthRR: 8.9,
+      notes: 'Winter set mounted for ski season.',
+      submittedBy: 'Sarah',
+    },
+    {
+      ...base,
+      id: 'tev-4r-2',
+      vehicleId: 'veh-4runner-2012',
+      tireSetId: 'tire-4r-winter',
+      eventType: 'remove',
+      date: isoDaysAgo(195),
+      time: '15:15',
+      odometer: 186600,
+      treadDepthFL: 8.2,
+      treadDepthFR: 8.2,
+      treadDepthRL: 8.4,
+      treadDepthRR: 8.4,
+      notes: 'Removed winter set for spring.',
+      submittedBy: 'Sarah',
+    },
+    {
+      ...base,
+      id: 'tev-4r-3',
+      vehicleId: 'veh-4runner-2012',
+      tireSetId: 'tire-4r-allseason',
+      eventType: 'mount',
+      date: isoDaysAgo(195),
+      time: '15:40',
+      odometer: 186600,
+      treadDepthFL: 9.4,
+      treadDepthFR: 9.3,
+      treadDepthRL: 9.5,
+      treadDepthRR: 9.5,
+      rotationPattern: 'X-Pattern',
+      notes: 'Reinstalled Wildpeaks with X-pattern rotation.',
+      submittedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'tev-4r-4',
+      vehicleId: 'veh-4runner-2012',
+      tireSetId: 'tire-4r-allseason',
+      eventType: 'remove',
+      date: isoDaysAgo(24),
+      time: '13:05',
+      odometer: 189220,
+      treadDepthFL: 8.9,
+      treadDepthFR: 8.8,
+      treadDepthRL: 9.0,
+      treadDepthRR: 9.0,
+      notes: 'Stored All-Seasons clean and marked FL/FR/RL/RR.',
+      submittedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'tev-4r-5',
+      vehicleId: 'veh-4runner-2012',
+      tireSetId: 'tire-4r-winter',
+      eventType: 'mount',
+      date: isoDaysAgo(24),
+      time: '13:30',
+      odometer: 189220,
+      treadDepthFL: 8.2,
+      treadDepthFR: 8.2,
+      treadDepthRL: 8.4,
+      treadDepthRR: 8.4,
+      rotationPattern: 'Front-to-Rear',
+      notes: 'Mounted Michelin X-Ice winters, re-torqued after 100 km.',
+      submittedBy: 'Michael',
+    },
+  ];
+}
+
+export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
+  const now = new Date().toISOString();
+  const toyotaPreset = MANUFACTURER_MAINTENANCE_PRESETS[0];
+  const items: MaintenancePlanItem[] = [];
+
+  // 2026 Tundra — Toyota Standard Schedule
+  toyotaPreset.items.forEach((tpl, idx) => {
+    items.push({
+      id: `mplan-tundra-${idx + 1}`,
+      householdId: DEMO_HOUSEHOLD_ID,
+      vehicleId: 'veh-tundra-2026',
+      presetId: toyotaPreset.id,
+      title: tpl.title,
+      subCategory: tpl.subCategory,
+      intervalKm: tpl.intervalKm,
+      intervalMonths: tpl.intervalMonths,
+      matchKeywords: tpl.matchKeywords,
+      notes: tpl.notes,
+      isEnabled: true,
+      sortOrder: idx,
+      syncStatus: 'synced',
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  // 2012 4Runner — Toyota Standard Schedule with realistic prior baselines for high-mileage vehicle
+  toyotaPreset.items.forEach((tpl, idx) => {
+    let lastDoneOdometer: number | undefined;
+    let lastDoneDate: string | undefined;
+
+    if (tpl.title.includes('Differential')) {
+      lastDoneOdometer = 144000;
+      lastDoneDate = isoDaysAgo(820);
+    } else if (tpl.title.includes('Transfer Case')) {
+      lastDoneOdometer = 144000;
+      lastDoneDate = isoDaysAgo(820);
+    } else if (tpl.title.includes('Transmission')) {
+      lastDoneOdometer = 152000;
+      lastDoneDate = isoDaysAgo(680);
+    } else if (tpl.title.includes('Spark Plugs')) {
+      lastDoneOdometer = 160000;
+      lastDoneDate = isoDaysAgo(540);
+    } else if (tpl.title.includes('Coolant')) {
+      lastDoneOdometer = 160000;
+      lastDoneDate = isoDaysAgo(540);
+    } else if (tpl.title.includes('Cabin Air Filter')) {
+      lastDoneOdometer = 172000;
+      lastDoneDate = isoDaysAgo(410);
+    }
+
+    items.push({
+      id: `mplan-4r-${idx + 1}`,
+      householdId: DEMO_HOUSEHOLD_ID,
+      vehicleId: 'veh-4runner-2012',
+      presetId: toyotaPreset.id,
+      title: tpl.title,
+      subCategory: tpl.subCategory,
+      intervalKm: tpl.intervalKm,
+      intervalMonths: tpl.intervalMonths,
+      ...(lastDoneOdometer !== undefined ? { lastDoneOdometer } : {}),
+      ...(lastDoneDate ? { lastDoneDate } : {}),
+      matchKeywords: tpl.matchKeywords,
+      notes: tpl.notes,
+      isEnabled: true,
+      sortOrder: idx,
+      syncStatus: 'synced',
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  return items;
+}
+
 // --- Local Demo Mode Persistence Helpers ---
 export interface DemoStateBundle {
   vehicles: Vehicle[];
   expenses: Expense[];
   trips: Trip[];
+  tireSets: TireSet[];
+  tireEvents: TireEvent[];
+  maintenancePlans: MaintenancePlanItem[];
 }
 
 export function loadDemoState(): DemoStateBundle {
@@ -644,6 +1042,11 @@ export function loadDemoState(): DemoStateBundle {
           vehicles: parsed.vehicles,
           expenses: parsed.expenses,
           trips: Array.isArray(parsed.trips) ? parsed.trips : createDemoTrips(),
+          tireSets: Array.isArray(parsed.tireSets) ? parsed.tireSets : createDemoTireSets(),
+          tireEvents: Array.isArray(parsed.tireEvents) ? parsed.tireEvents : createDemoTireEvents(),
+          maintenancePlans: Array.isArray(parsed.maintenancePlans)
+            ? parsed.maintenancePlans
+            : createDemoMaintenancePlans(),
         };
       }
     }
@@ -654,26 +1057,71 @@ export function loadDemoState(): DemoStateBundle {
     vehicles: createDefaultDemoVehicles(),
     expenses: createDemoExpenses(),
     trips: createDemoTrips(),
+    tireSets: createDemoTireSets(),
+    tireEvents: createDemoTireEvents(),
+    maintenancePlans: createDemoMaintenancePlans(),
   };
-  saveDemoState(seeded.vehicles, seeded.expenses, seeded.trips);
+  saveDemoState(
+    seeded.vehicles,
+    seeded.expenses,
+    seeded.trips,
+    seeded.tireSets,
+    seeded.tireEvents,
+    seeded.maintenancePlans
+  );
   return seeded;
 }
 
-export function saveDemoState(vehicles: Vehicle[], expenses: Expense[], trips: Trip[]): void {
+export function saveDemoState(
+  vehicles: Vehicle[],
+  expenses: Expense[],
+  trips: Trip[],
+  tireSets: TireSet[] = [],
+  tireEvents: TireEvent[] = [],
+  maintenancePlans?: MaintenancePlanItem[]
+): void {
   try {
-    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify({ vehicles, expenses, trips }));
+    let plansToSave = maintenancePlans;
+    if (plansToSave === undefined) {
+      const existingRaw = localStorage.getItem(DEMO_STORAGE_KEY);
+      if (existingRaw) {
+        const parsed = JSON.parse(existingRaw) as Partial<DemoStateBundle>;
+        plansToSave = Array.isArray(parsed.maintenancePlans) ? parsed.maintenancePlans : [];
+      } else {
+        plansToSave = [];
+      }
+    }
+    localStorage.setItem(
+      DEMO_STORAGE_KEY,
+      JSON.stringify({ vehicles, expenses, trips, tireSets, tireEvents, maintenancePlans: plansToSave })
+    );
   } catch {
     // ignore storage quota errors in demo mode
   }
 }
 
-export function clearDemoExpensesOnly(currentVehicles: Vehicle[]): DemoStateBundle {
+export function clearDemoExpensesOnly(
+  currentVehicles: Vehicle[],
+  currentTireSets: TireSet[] = [],
+  currentTireEvents: TireEvent[] = [],
+  currentMaintenancePlans: MaintenancePlanItem[] = []
+): DemoStateBundle {
   const next: DemoStateBundle = {
     vehicles: currentVehicles,
     expenses: [],
     trips: [],
+    tireSets: currentTireSets,
+    tireEvents: currentTireEvents,
+    maintenancePlans: currentMaintenancePlans,
   };
-  saveDemoState(next.vehicles, next.expenses, next.trips);
+  saveDemoState(
+    next.vehicles,
+    next.expenses,
+    next.trips,
+    next.tireSets,
+    next.tireEvents,
+    next.maintenancePlans
+  );
   return next;
 }
 
@@ -682,8 +1130,18 @@ export function resetDemoToSampleData(): DemoStateBundle {
     vehicles: createDefaultDemoVehicles(),
     expenses: createDemoExpenses(),
     trips: createDemoTrips(),
+    tireSets: createDemoTireSets(),
+    tireEvents: createDemoTireEvents(),
+    maintenancePlans: createDemoMaintenancePlans(),
   };
-  saveDemoState(fresh.vehicles, fresh.expenses, fresh.trips);
+  saveDemoState(
+    fresh.vehicles,
+    fresh.expenses,
+    fresh.trips,
+    fresh.tireSets,
+    fresh.tireEvents,
+    fresh.maintenancePlans
+  );
   return fresh;
 }
 

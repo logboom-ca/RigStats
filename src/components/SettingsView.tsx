@@ -55,6 +55,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     vehicles,
     expenses,
     trips,
+    tireSets,
+    tireEvents,
+    maintenancePlans,
     updateDriverName,
     configureHousehold,
     createLocalHousehold,
@@ -151,6 +154,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
         householdName: mode === 'synced' ? profile.householdName : 'Demo Household Garage',
         vehicles,
         trips,
+        tireSets,
+        tireEvents,
+        maintenancePlans,
         expenses,
       },
       null,
@@ -761,7 +767,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
               Data Backup &amp; Export
             </h2>
             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-              Download a full snapshot of your active household&apos;s vehicles, trips, and{' '}
+              Download a full snapshot of your active household&apos;s vehicles, trips,{' '}
+              {maintenancePlans.length} maintenance intervals, {tireSets.length} tire sets, and{' '}
               {expenses.length} expenses anytime.
             </p>
           </div>

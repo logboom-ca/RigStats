@@ -15,6 +15,60 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '0.4.0',
+    date: '2026-11-28',
+    title: 'Vehicle Report & Manufacturer Maintenance Plans',
+    summary:
+      'Dedicated printable Vehicle Report combining manufacturer-recommended maintenance schedules, distance & pace projections to next oil change and services, active warranties, seasonal tire wear, and complete maintenance history.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Manufacturer Maintenance Plan presets (Toyota/Lexus Standard, Severe Towing & Winter, Ford/GM/Ram, Honda/Subaru/Mazda AWD, and EV/PHEV) plus custom per-vehicle service intervals (km and/or months).',
+      },
+      {
+        category: 'Added',
+        text: 'Automatic distance-to-next-service engine calculating remaining km, progress %, and projected due date from real driving pace (km/day) by matching logged maintenance entries, tire rotations, and manual baselines.',
+      },
+      {
+        category: 'Added',
+        text: 'Printable / PDF-ready Vehicle Report & CSV dossier export with 1-click "Log Done" service completion that records the maintenance expense and resets the interval.',
+      },
+      {
+        category: 'Improved',
+        text: 'Integrated Tires & Seasonal Swaps directly as a vehicle-specific sub-module inside Vehicle Report so maintenance plans, warranties, service history, and seasonal tire tracking stay unified per vehicle.',
+      },
+      {
+        category: 'Added',
+        text: 'Offline-first IndexedDB v3 + Cloudflare D1 (/api/maintenance-plans) sync with Dashboard alert integration for overdue and due-soon manufacturer intervals.',
+      },
+    ],
+  },
+  {
+    version: '0.3.0',
+    date: '2026-11-28',
+    title: 'Maintenance Intervals, Warranties & Seasonal Tire Tracking',
+    summary:
+      'Track upcoming maintenance due odometers, service due dates, and warranty expirations alongside dedicated seasonal tire sets (All-Season & Winter) with timed changeover, rotation, and tread wear logs.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Optional Interval & Warranty Tracking fields (Next Service Due Odometer, Next Service Due Date, Warranty Expiration Date) on Maintenance entries, AI Receipt Review, CSV Import, and CSV/JSON backups.',
+      },
+      {
+        category: 'Added',
+        text: 'Upcoming Maintenance & Warranties dashboard summary card per active vehicle flagging Overdue / Expired and Due Soon items (within 1,000 km or 30 days) plus compact due/warranty badges in the Expense Ledger.',
+      },
+      {
+        category: 'Added',
+        text: 'Dedicated Seasonal Tire Tracking workspace supporting multiple sets per vehicle (All-Season, Winter, All-Terrain, Summer) with 1-click Seasonal Swap logging exact removal & reinstall date/time, odometer, corner tread depth (FL/FR/RL/RR), and rotation pattern.',
+      },
+      {
+        category: 'Added',
+        text: 'Offline-first IndexedDB v2 + Cloudflare D1 (/api/tires) sync computing lifetime km driven per tire set, current mounted stint km, rotation interval progress, and tread wear rate (mm / 10,000 km).',
+      },
+    ],
+  },
+  {
     version: '0.2.0',
     date: '2026-11-28',
     title: 'Multi-Household IndexedDB + Cloudflare D1/R2 & AI Receipt Scanner',

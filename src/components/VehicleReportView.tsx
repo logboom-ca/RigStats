@@ -1,0 +1,2084 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CalendarClock,
+  CheckCircle2,
+  CircleDot,
+  ClipboardCheck,
+  Clock,
+  Download,
+  Edit3,
+  Gauge,
+  Plus,
+  Printer,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import {
+  MANUFACTURER_MAINTENANCE_PRESETS,
+  suggestPresetForVehicle,
+} from '../data/maintenancePresets';
+import {
+  addMonthsToIsoDate,
+  calculateKpis,
+  calculateTireSetStats,
+  calculateVehicleMaintenancePlanStatuses,
+  estimateVehicleKmPerDay,
+  exportVehicleReportToCsv,
+  formatCurrency,
+  formatNumber,
+  getLatestOdometer,
+  triggerFileDownload,
+} from '../utils/calculations';
+import { IsoDateInput } from './IsoDateInput';
+import { TiresView } from './TiresView';
+import {
+  MAINTENANCE_SUBCATEGORIES,
+  TIRE_SEASON_META,
+  type CurrencyCode,
+  type DashboardFilters,
+  type Expense,
+  type MaintenancePlanItem,
+  type MaintenancePlanItemStatus,
+  type MaintenancePlanPreset,
+  type VehicleReportTab,
+} from '../types';
+
+interface VehicleReportViewProps {
+  initialVehicleId?: string | null;
+  initialTab?: VehicleReportTab;
+  navigationSeq?: number;
+  onEditExpense?: (expense: Expense) => void;
+}
+
+type PlanStatusFilter = 'all' | 'attention' | 'ok';
+
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
+  initialVehicleId,
+  initialTab = 'overview',
+  navigationSeq = 0,
+  onEditExpense,
+}) => {
+  const {
+    vehicles,
+    expenses,
+    tireSets,
+    tireEvents,
+    maintenancePlans,
+    driverDisplayName,
+    addExpense,
+    addMaintenancePlanItem,
+    editMaintenancePlanItem,
+    removeMaintenancePlanItem,
+    applyMaintenancePreset,
+    dataLoading,
+  } = useApp();
+
+  const activeVehicles = useMemo(
+    () => vehicles.filter((v) => v.isActive !== false),
+    [vehicles]
+  );
+
+  const [selectedVehicleId, setSelectedVehicleId] = useState<string>(() => {
+    if (initialVehicleId && vehicles.some((v) => v.id === initialVehicleId)) {
+      return initialVehicleId;
+    }
+    return activeVehicles[0]?.id || vehicles[0]?.id || '';
+  });
+
+  const [activeSubTab, setActiveSubTab] = useState<VehicleReportTab>(initialTab);
+
+  useEffect(() => {
+    if (initialVehicleId && vehicles.some((v) => v.id === initialVehicleId)) {
+      setSelectedVehicleId(initialVehicleId);
+    } else if (!vehicles.some((v) => v.id === selectedVehicleId) && vehicles.length > 0) {
+      setSelectedVehicleId((activeVehicles[0] || vehicles[0]).id);
+    }
+  }, [initialVehicleId, navigationSeq, vehicles, activeVehicles, selectedVehicleId]);
+
+  useEffect(() => {
+    setActiveSubTab(initialTab);
+  }, [initialTab, navigationSeq]);
+
+  const selectedVehicle = useMemo(
+    () => vehicles.find((v) => v.id === selectedVehicleId) || activeVehicles[0] || vehicles[0] || null,
+    [vehicles, activeVehicles, selectedVehicleId]
+  );
+
+  const [statusFilter, setStatusFilter] = useState<PlanStatusFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showDisabled, setShowDisabled] = useState(false);
+
+  // Modals
+  const [presetModalOpen, setPresetModalOpen] = useState(false);
+  const [replaceOnPreset, setReplaceOnPreset] = useState(true);
+  const [itemModalOpen, setItemModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<MaintenancePlanItem | null>(null);
+  const [logServiceTarget, setLogServiceTarget] = useState<MaintenancePlanItemStatus | null>(null);
+
+  // Plan Item Form State
+  const [itemTitle, setItemTitle] = useState('');
+  const [itemSubCategory, setItemSubCategory] = useState<string>('Scheduled Service');
+  const [itemIntervalKm, setItemIntervalKm] = useState('');
+  const [itemIntervalMonths, setItemIntervalMonths] = useState('');
+  const [itemLastDoneOdo, setItemLastDoneOdo] = useState('');
+  const [itemLastDoneDate, setItemLastDoneDate] = useState('');
+  const [itemKeywords, setItemKeywords] = useState('');
+  const [itemNotes, setItemNotes] = useState('');
+  const [itemEnabled, setItemEnabled] = useState(true);
+  const [itemError, setItemError] = useState('');
+  const [savingItem, setSavingItem] = useState(false);
+
+  // Quick Log Completed Service Form State
+  const [svcDate, setSvcDate] = useState(todayIso());
+  const [svcOdometer, setSvcOdometer] = useState('');
+  const [svcCost, setSvcCost] = useState('');
+  const [svcCurrency, setSvcCurrency] = useState<CurrencyCode>('CAD');
+  const [svcVendor, setSvcVendor] = useState('');
+  const [svcNotes, setSvcNotes] = useState('');
+  const [svcNextDueOdo, setSvcNextDueOdo] = useState('');
+  const [svcNextDueDate, setSvcNextDueDate] = useState('');
+  const [svcWarrantyExpires, setSvcWarrantyExpires] = useState('');
+  const [svcError, setSvcError] = useState('');
+  const [savingSvc, setSavingSvc] = useState(false);
+
+  const latestOdometer = useMemo(() => {
+    if (!selectedVehicle) return 0;
+    return getLatestOdometer(expenses, selectedVehicle.id, selectedVehicle.initialOdometer, tireEvents);
+  }, [selectedVehicle, expenses, tireEvents]);
+
+  const kmPerDay = useMemo(() => {
+    if (!selectedVehicle) return null;
+    return estimateVehicleKmPerDay(selectedVehicle, expenses, tireEvents);
+  }, [selectedVehicle, expenses, tireEvents]);
+
+  const vehiclePlanItems = useMemo(() => {
+    if (!selectedVehicle) return [];
+    return maintenancePlans.filter((p) => p.vehicleId === selectedVehicle.id);
+  }, [maintenancePlans, selectedVehicle]);
+
+  const planStatuses = useMemo(() => {
+    if (!selectedVehicle) return [];
+    return calculateVehicleMaintenancePlanStatuses(
+      selectedVehicle,
+      vehiclePlanItems,
+      expenses,
+      tireEvents
+    );
+  }, [selectedVehicle, vehiclePlanItems, expenses, tireEvents]);
+
+  const enabledPlanStatuses = useMemo(
+    () => planStatuses.filter((s) => s.item.isEnabled !== false),
+    [planStatuses]
+  );
+
+  const filteredPlanStatuses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return planStatuses.filter((s) => {
+      if (!showDisabled && !s.item.isEnabled) return false;
+      if (statusFilter === 'attention' && s.status === 'ok') return false;
+      if (statusFilter === 'ok' && s.status !== 'ok') return false;
+      if (q) {
+        const hay = `${s.item.title} ${s.item.subCategory} ${s.item.notes} ${s.lastVendor || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [planStatuses, showDisabled, statusFilter, searchQuery]);
+
+  const summaryCounts = useMemo(() => {
+    let overdue = 0;
+    let dueSoon = 0;
+    let ok = 0;
+    for (const s of enabledPlanStatuses) {
+      if (s.status === 'overdue') overdue += 1;
+      else if (s.status === 'due_soon') dueSoon += 1;
+      else ok += 1;
+    }
+    return { overdue, dueSoon, ok, total: enabledPlanStatuses.length };
+  }, [enabledPlanStatuses]);
+
+  const nextOilChange = useMemo(() => {
+    return (
+      enabledPlanStatuses.find(
+        (s) =>
+          s.item.subCategory.toLowerCase() === 'oil change' ||
+          s.item.title.toLowerCase().includes('oil')
+      ) || null
+    );
+  }, [enabledPlanStatuses]);
+
+  const vehicleTireSets = useMemo(() => {
+    if (!selectedVehicle) return [];
+    return tireSets.filter((t) => t.vehicleId === selectedVehicle.id);
+  }, [tireSets, selectedVehicle]);
+
+  const mountedTireSummary = useMemo(() => {
+    const mounted = vehicleTireSets.find((t) => t.status === 'mounted') || null;
+    if (!mounted) return null;
+    return {
+      set: mounted,
+      stats: calculateTireSetStats(mounted, tireEvents, latestOdometer),
+    };
+  }, [vehicleTireSets, tireEvents, latestOdometer]);
+
+  const nextTireRotationPlan = useMemo(() => {
+    return (
+      enabledPlanStatuses.find(
+        (s) =>
+          s.item.subCategory.toLowerCase() === 'tires' ||
+          s.item.title.toLowerCase().includes('rotat')
+      ) || null
+    );
+  }, [enabledPlanStatuses]);
+
+  const vehicleAllExpenses = useMemo(() => {
+    if (!selectedVehicle) return [];
+    return expenses.filter((e) => e.vehicleId === selectedVehicle.id);
+  }, [expenses, selectedVehicle]);
+
+  const vehicleMaintenanceHistory = useMemo(
+    () =>
+      vehicleAllExpenses
+        .filter((e) => e.type === 'maintenance')
+        .sort((a, b) => b.date.localeCompare(a.date) || b.odometer - a.odometer),
+    [vehicleAllExpenses]
+  );
+
+  const activeWarranties = useMemo(() => {
+    const today = todayIso();
+    return vehicleMaintenanceHistory
+      .filter((e) => Boolean(e.warrantyExpires))
+      .map((e) => {
+        const expMs = Date.parse(`${e.warrantyExpires}T00:00:00Z`);
+        const todayMs = Date.parse(`${today}T00:00:00Z`);
+        const daysLeft =
+          !Number.isNaN(expMs) && !Number.isNaN(todayMs)
+            ? Math.round((expMs - todayMs) / 86_400_000)
+            : null;
+        return { expense: e, daysLeft };
+      })
+      .sort((a, b) => (a.daysLeft ?? 99999) - (b.daysLeft ?? 99999));
+  }, [vehicleMaintenanceHistory]);
+
+  const lifetimeKpis = useMemo(() => {
+    if (!selectedVehicle) return null;
+    const allTimeFilters: DashboardFilters = {
+      vehicleScope: selectedVehicle.id,
+      dateRange: 'all',
+      specificYear: new Date().getFullYear(),
+      categories: { fuel: true, maintenance: true, insurance: true, operating: true },
+      amortizeCoverage: false,
+    };
+    return calculateKpis(vehicleAllExpenses, expenses, vehicles, allTimeFilters);
+  }, [selectedVehicle, vehicleAllExpenses, expenses, vehicles]);
+
+  const suggestedPreset = useMemo(
+    () => suggestPresetForVehicle(selectedVehicle),
+    [selectedVehicle]
+  );
+
+  const activePresetLabel = useMemo(() => {
+    const presetIds = new Set(vehiclePlanItems.map((p) => p.presetId).filter(Boolean));
+    if (presetIds.size === 1) {
+      const id = Array.from(presetIds)[0];
+      return MANUFACTURER_MAINTENANCE_PRESETS.find((p) => p.id === id)?.name || null;
+    }
+    return null;
+  }, [vehiclePlanItems]);
+
+  // --- Handlers ---
+  const openAddItemModal = () => {
+    setEditingItem(null);
+    setItemTitle('');
+    setItemSubCategory('Scheduled Service');
+    setItemIntervalKm('8000');
+    setItemIntervalMonths('6');
+    setItemLastDoneOdo('');
+    setItemLastDoneDate('');
+    setItemKeywords('');
+    setItemNotes('');
+    setItemEnabled(true);
+    setItemError('');
+    setItemModalOpen(true);
+  };
+
+  const openEditItemModal = (item: MaintenancePlanItem) => {
+    setEditingItem(item);
+    setItemTitle(item.title);
+    setItemSubCategory(item.subCategory || 'Scheduled Service');
+    setItemIntervalKm(item.intervalKm ? String(item.intervalKm) : '');
+    setItemIntervalMonths(item.intervalMonths ? String(item.intervalMonths) : '');
+    setItemLastDoneOdo(
+      typeof item.lastDoneOdometer === 'number' ? String(item.lastDoneOdometer) : ''
+    );
+    setItemLastDoneDate(item.lastDoneDate || '');
+    setItemKeywords(item.matchKeywords || '');
+    setItemNotes(item.notes || '');
+    setItemEnabled(item.isEnabled !== false);
+    setItemError('');
+    setItemModalOpen(true);
+  };
+
+  const handleSavePlanItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVehicle) return;
+    setItemError('');
+
+    const title = itemTitle.trim();
+    if (!title) {
+      setItemError('Enter a service name (e.g. Engine Oil & Filter).');
+      return;
+    }
+
+    const kmNum = itemIntervalKm.trim() ? Math.round(Number(itemIntervalKm)) : undefined;
+    const moNum = itemIntervalMonths.trim() ? Math.round(Number(itemIntervalMonths)) : undefined;
+
+    if (
+      (kmNum === undefined || !Number.isFinite(kmNum) || kmNum < 1) &&
+      (moNum === undefined || !Number.isFinite(moNum) || moNum < 1)
+    ) {
+      setItemError('Provide at least an odometer interval (km) or a time interval (months).');
+      return;
+    }
+
+    const lastOdoNum = itemLastDoneOdo.trim() ? Math.round(Number(itemLastDoneOdo)) : undefined;
+    if (lastOdoNum !== undefined && (!Number.isFinite(lastOdoNum) || lastOdoNum < 0)) {
+      setItemError('Last performed odometer must be 0 or greater.');
+      return;
+    }
+    const lastDateStr = itemLastDoneDate.trim() || undefined;
+    if (lastDateStr && !/^\d{4}-\d{2}-\d{2}$/.test(lastDateStr)) {
+      setItemError('Last performed date must be in YYYY-MM-DD format.');
+      return;
+    }
+
+    setSavingItem(true);
+    try {
+      const payload = {
+        vehicleId: selectedVehicle.id,
+        presetId: editingItem?.presetId,
+        title,
+        subCategory: itemSubCategory,
+        intervalKm: kmNum && kmNum >= 1 ? kmNum : undefined,
+        intervalMonths: moNum && moNum >= 1 ? moNum : undefined,
+        lastDoneOdometer: lastOdoNum,
+        lastDoneDate: lastDateStr,
+        matchKeywords: itemKeywords.trim(),
+        notes: itemNotes.trim(),
+        isEnabled: itemEnabled,
+        sortOrder: editingItem ? editingItem.sortOrder : vehiclePlanItems.length,
+      };
+      if (editingItem) {
+        await editMaintenancePlanItem(editingItem.id, payload);
+      } else {
+        await addMaintenancePlanItem(payload);
+      }
+      setItemModalOpen(false);
+    } finally {
+      setSavingItem(false);
+    }
+  };
+
+  const openLogServiceModal = (ps: MaintenancePlanItemStatus) => {
+    const today = todayIso();
+    const odo = latestOdometer > 0 ? latestOdometer : selectedVehicle?.initialOdometer || 0;
+    const computedNextOdo =
+      ps.item.intervalKm && ps.item.intervalKm >= 1 && odo > 0
+        ? String(odo + ps.item.intervalKm)
+        : '';
+    const computedNextDate =
+      ps.item.intervalMonths && ps.item.intervalMonths >= 1
+        ? addMonthsToIsoDate(today, ps.item.intervalMonths) || ''
+        : '';
+
+    setLogServiceTarget(ps);
+    setSvcDate(today);
+    setSvcOdometer(odo > 0 ? String(odo) : '');
+    setSvcCost('');
+    setSvcCurrency('CAD');
+    setSvcVendor(ps.lastVendor || '');
+    setSvcNotes(`${ps.item.title} completed per maintenance plan.`);
+    setSvcNextDueOdo(computedNextOdo);
+    setSvcNextDueDate(computedNextDate);
+    setSvcWarrantyExpires('');
+    setSvcError('');
+  };
+
+  const handleLogServiceOdoOrDateChange = (nextOdoStr: string, nextDateStr: string) => {
+    if (!logServiceTarget) return;
+    const odoVal = Number(nextOdoStr);
+    if (
+      logServiceTarget.item.intervalKm &&
+      Number.isFinite(odoVal) &&
+      odoVal > 0
+    ) {
+      setSvcNextDueOdo(String(Math.round(odoVal + logServiceTarget.item.intervalKm)));
+    }
+    if (
+      logServiceTarget.item.intervalMonths &&
+      /^\d{4}-\d{2}-\d{2}$/.test(nextDateStr)
+    ) {
+      const nextDt = addMonthsToIsoDate(nextDateStr, logServiceTarget.item.intervalMonths);
+      if (nextDt) setSvcNextDueDate(nextDt);
+    }
+  };
+
+  const handleSaveCompletedService = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVehicle || !logServiceTarget) return;
+    setSvcError('');
+
+    const odo = Math.round(Number(svcOdometer));
+    const cost = Number(svcCost);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(svcDate)) {
+      setSvcError('Enter a valid service date (YYYY-MM-DD).');
+      return;
+    }
+    if (!Number.isFinite(odo) || odo < 0) {
+      setSvcError('Enter a valid odometer reading.');
+      return;
+    }
+    if (!Number.isFinite(cost) || cost < 0) {
+      setSvcError('Enter a valid total cost (0 for DIY/warranty).');
+      return;
+    }
+
+    const nextDueOdoNum = svcNextDueOdo.trim() ? Math.round(Number(svcNextDueOdo)) : undefined;
+    const nextDueDateVal = svcNextDueDate.trim() || undefined;
+    const warrantyVal = svcWarrantyExpires.trim() || undefined;
+
+    setSavingSvc(true);
+    try {
+      await addExpense({
+        vehicleId: selectedVehicle.id,
+        date: svcDate,
+        type: 'maintenance',
+        subCategory: logServiceTarget.item.subCategory || 'Scheduled Service',
+        odometer: odo,
+        totalCost: Number(cost.toFixed(2)),
+        currency: svcCurrency,
+        vendor: svcVendor.trim() || 'Service Shop',
+        notes: svcNotes.trim() || logServiceTarget.item.title,
+        submittedBy: driverDisplayName,
+        nextDueOdometer:
+          nextDueOdoNum && Number.isFinite(nextDueOdoNum) && nextDueOdoNum >= 1
+            ? nextDueOdoNum
+            : undefined,
+        nextDueDate: nextDueDateVal,
+        warrantyExpires: warrantyVal,
+      });
+
+      // Also update manual baseline on the plan item so even custom-keyword items always advance immediately
+      await editMaintenancePlanItem(logServiceTarget.item.id, {
+        lastDoneOdometer: odo,
+        lastDoneDate: svcDate,
+      });
+
+      setLogServiceTarget(null);
+    } finally {
+      setSavingSvc(false);
+    }
+  };
+
+  const handleApplyPreset = async (preset: MaintenancePlanPreset) => {
+    if (!selectedVehicle) return;
+    await applyMaintenancePreset(selectedVehicle.id, preset, {
+      replaceExisting: replaceOnPreset,
+    });
+    setPresetModalOpen(false);
+  };
+
+  const handleExportReportCsv = () => {
+    if (!selectedVehicle || !lifetimeKpis) return;
+    const csv = exportVehicleReportToCsv(
+      selectedVehicle,
+      latestOdometer,
+      lifetimeKpis,
+      planStatuses,
+      vehicleMaintenanceHistory,
+      tireSets,
+      tireEvents
+    );
+    const slug = selectedVehicle.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    triggerFileDownload(
+      csv,
+      `rigstats-vehicle-report-${slug}-${todayIso()}.csv`,
+      'text/csv;charset=utf-8'
+    );
+  };
+
+  const handlePrintReport = () => {
+    window.print();
+  };
+
+  if (dataLoading) {
+    return (
+      <div className="space-y-5 animate-pulse">
+        <div className="h-14 rounded-xl bg-[#E3DED4] dark:bg-[#242825]" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="h-28 rounded-xl bg-[#E3DED4] dark:bg-[#242825]" />
+          ))}
+        </div>
+        <div className="h-96 rounded-xl bg-[#E3DED4] dark:bg-[#242825]" />
+      </div>
+    );
+  }
+
+  if (!selectedVehicle) {
+    return (
+      <section className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-8 text-center space-y-2">
+        <ClipboardCheck className="w-8 h-8 text-[#87968D] mx-auto" />
+        <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+          No Vehicles Configured
+        </h2>
+        <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+          Add a vehicle in Settings & Garage to generate a vehicle report and manufacturer maintenance schedule.
+        </p>
+      </section>
+    );
+  }
+
+  // Resolve next rotation readout (prefer live mounted tire set stats if available, else plan item)
+  const rotationDisplay = (() => {
+    if (mountedTireSummary && mountedTireSummary.stats.rotationDueInKm !== null) {
+      const rem = mountedTireSummary.stats.rotationDueInKm;
+      return {
+        kmRemaining: rem,
+        dueOdo: latestOdometer + rem,
+        status:
+          rem <= 0 ? ('overdue' as const) : rem <= 1000 ? ('due_soon' as const) : ('ok' as const),
+        subtitle: mountedTireSummary.set.name,
+      };
+    }
+    if (nextTireRotationPlan && nextTireRotationPlan.kmRemaining !== null) {
+      return {
+        kmRemaining: nextTireRotationPlan.kmRemaining,
+        dueOdo: nextTireRotationPlan.nextDueOdometer,
+        status: nextTireRotationPlan.status,
+        subtitle: nextTireRotationPlan.item.title,
+      };
+    }
+    return null;
+  })();
+
+  return (
+    <div className="space-y-6 vehicle-report-root">
+      {/* Top Vehicle Selector, Sub-Module Switcher & Report Actions Bar (Hidden on print) */}
+      <section
+        aria-label="Vehicle report selector and sub-modules"
+        className="print:hidden rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 space-y-3"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] overflow-x-auto max-w-full">
+            {vehicles.map((v) => {
+              const active = v.id === selectedVehicle.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => setSelectedVehicleId(v.id)}
+                  className={`min-h-[36px] sm:min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs font-semibold'
+                      : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: v.color }}
+                  />
+                  <span>{v.name}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {activeSubTab === 'overview' && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPresetModalOpen(true)}
+                className="min-h-[38px] px-3.5 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                Manufacturer Plan
+              </button>
+              <button
+                type="button"
+                onClick={openAddItemModal}
+                className="min-h-[38px] px-3.5 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/60 dark:bg-[#181A18] hover:border-[#87968D] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5 text-[#87968D]" />
+                Add Interval
+              </button>
+              <button
+                type="button"
+                onClick={handleExportReportCsv}
+                className="min-h-[38px] px-3 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#87968D] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-[#87968D]" />
+                Export CSV
+              </button>
+              <button
+                type="button"
+                onClick={handlePrintReport}
+                className="min-h-[38px] px-3 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#87968D] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#87968D]" />
+                Print / PDF
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Vehicle-Tied Sub-Module Tabs */}
+        <div
+          role="tablist"
+          aria-label={`${selectedVehicle.name} report sections`}
+          className="flex items-center gap-4 pt-2.5 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 overflow-x-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'overview'}
+            onClick={() => setActiveSubTab('overview')}
+            className={`relative pb-2 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              activeSubTab === 'overview'
+                ? 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+            }`}
+          >
+            <ClipboardCheck
+              className={`w-4 h-4 shrink-0 ${
+                activeSubTab === 'overview' ? 'text-[#C96F43]' : 'text-[#87968D]'
+              }`}
+            />
+            <span>Report &amp; Maintenance Plan</span>
+            {summaryCounts.overdue + summaryCounts.dueSoon > 0 && (
+              <span className="text-[11px] font-mono tabular-nums text-[#C96F43]">
+                ({summaryCounts.overdue + summaryCounts.dueSoon} due)
+              </span>
+            )}
+            {activeSubTab === 'overview' && (
+              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#C96F43]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'tires'}
+            onClick={() => setActiveSubTab('tires')}
+            className={`relative pb-2 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              activeSubTab === 'tires'
+                ? 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+            }`}
+          >
+            <CircleDot
+              className={`w-4 h-4 shrink-0 ${
+                activeSubTab === 'tires' ? 'text-[#C96F43]' : 'text-[#87968D]'
+              }`}
+            />
+            <span>Tires &amp; Seasonal Swaps</span>
+            <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+              ({vehicleTireSets.length} {vehicleTireSets.length === 1 ? 'set' : 'sets'})
+            </span>
+            {activeSubTab === 'tires' && (
+              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#C96F43]" />
+            )}
+          </button>
+        </div>
+      </section>
+
+      {activeSubTab === 'tires' ? (
+        <TiresView vehicleId={selectedVehicle.id} embedded />
+      ) : (
+        <>
+          {/* Vehicle Health Report Header & Focal Next-Service KPIs */}
+          <section
+            aria-label="Vehicle report overview"
+            className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-6 space-y-5"
+          >
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-[#D4CEC2]/80 dark:border-[#343A35]/80">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs text-[#555B55] dark:text-[#9FA6A0]">
+              <span>Vehicle Health & Maintenance Report</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">Generated {todayIso()}</span>
+              {activePresetLabel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{activePresetLabel}</span>
+                </>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <span
+                className="w-3 h-3 rounded-full shrink-0"
+                style={{ backgroundColor: selectedVehicle.color }}
+              />
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {selectedVehicle.name}
+              </h1>
+            </div>
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+              {selectedVehicle.year} {selectedVehicle.make} {selectedVehicle.model}
+              <span aria-hidden="true"> · </span>
+              {selectedVehicle.fuelType} Fuel
+              {kmPerDay !== null && (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span className="font-mono tabular-nums">
+                    Avg pace {formatNumber(kmPerDay, 1)} km/day (~{formatNumber(Math.round(kmPerDay * 365))} km/yr)
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="text-left sm:text-right">
+            <span className="block text-xs text-[#555B55] dark:text-[#9FA6A0]">
+              Current Odometer
+            </span>
+            <span className="font-mono tabular-nums text-2xl sm:text-3xl font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              {formatNumber(latestOdometer)} <span className="text-sm font-normal text-[#555B55] dark:text-[#9FA6A0]">km</span>
+            </span>
+          </div>
+        </div>
+
+        {/* 4-Column Quantitative Next-Service & Operating Strip */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
+          {/* 1. Distance to Next Oil Change */}
+          <div className="space-y-1.5 sm:pr-4 xl:border-r border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                Distance to Next Oil Change
+              </span>
+              {nextOilChange && (
+                <span
+                  className={`text-xs font-semibold ${
+                    nextOilChange.status === 'overdue'
+                      ? 'text-[#B8432E] dark:text-[#F07E68]'
+                      : nextOilChange.status === 'due_soon'
+                      ? 'text-[#C96F43]'
+                      : 'text-[#4E5E55] dark:text-[#B5C4BB]'
+                  }`}
+                >
+                  {nextOilChange.status === 'overdue'
+                    ? 'Overdue'
+                    : nextOilChange.status === 'due_soon'
+                    ? 'Due Soon'
+                    : 'On Track'}
+                </span>
+              )}
+            </div>
+            {nextOilChange && nextOilChange.kmRemaining !== null ? (
+              <>
+                <p
+                  className={`font-mono tabular-nums text-2xl font-bold ${
+                    nextOilChange.status === 'overdue'
+                      ? 'text-[#B8432E] dark:text-[#F07E68]'
+                      : nextOilChange.status === 'due_soon'
+                      ? 'text-[#C96F43]'
+                      : 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                  }`}
+                >
+                  {nextOilChange.kmRemaining <= 0
+                    ? `${formatNumber(Math.abs(nextOilChange.kmRemaining))} km past`
+                    : `${formatNumber(nextOilChange.kmRemaining)} km`}
+                </p>
+                <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                  Due at {formatNumber(nextOilChange.nextDueOdometer || 0)} km
+                  {nextOilChange.nextDueDate
+                    ? ` · ${nextOilChange.nextDueDate}`
+                    : nextOilChange.estimatedDateByUsage
+                    ? ` · Est. ${nextOilChange.estimatedDateByUsage}`
+                    : ''}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="font-mono tabular-nums text-2xl font-bold text-[#555B55] dark:text-[#9FA6A0]">
+                  —
+                </p>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                  Apply a manufacturer plan to track oil intervals
+                </p>
+              </>
+            )}
+          </div>
+
+          {/* 2. Next Tire Rotation */}
+          <div className="space-y-1.5 sm:pr-4 xl:border-r border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                Next Tire Rotation
+              </span>
+              {rotationDisplay && (
+                <span
+                  className={`text-xs font-semibold ${
+                    rotationDisplay.status === 'overdue'
+                      ? 'text-[#B8432E] dark:text-[#F07E68]'
+                      : rotationDisplay.status === 'due_soon'
+                      ? 'text-[#C96F43]'
+                      : 'text-[#4E5E55] dark:text-[#B5C4BB]'
+                  }`}
+                >
+                  {rotationDisplay.status === 'overdue'
+                    ? 'Overdue'
+                    : rotationDisplay.status === 'due_soon'
+                    ? 'Due Soon'
+                    : 'On Track'}
+                </span>
+              )}
+            </div>
+            {rotationDisplay ? (
+              <>
+                <p
+                  className={`font-mono tabular-nums text-2xl font-bold ${
+                    rotationDisplay.status === 'overdue'
+                      ? 'text-[#B8432E] dark:text-[#F07E68]'
+                      : rotationDisplay.status === 'due_soon'
+                      ? 'text-[#C96F43]'
+                      : 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                  }`}
+                >
+                  {rotationDisplay.kmRemaining <= 0
+                    ? `${formatNumber(Math.abs(rotationDisplay.kmRemaining))} km past`
+                    : `${formatNumber(rotationDisplay.kmRemaining)} km`}
+                </p>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] truncate">
+                  {rotationDisplay.dueOdo
+                    ? `Due at ${formatNumber(rotationDisplay.dueOdo)} km · `
+                    : ''}
+                  {rotationDisplay.subtitle}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="font-mono tabular-nums text-2xl font-bold text-[#555B55] dark:text-[#9FA6A0]">
+                  —
+                </p>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                  Log a tire set or maintenance plan
+                </p>
+              </>
+            )}
+          </div>
+
+          {/* 3. Schedule Compliance */}
+          <div className="space-y-1.5 sm:pr-4 xl:border-r border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+            <span className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Manufacturer Schedule Status
+            </span>
+            <p className="font-mono tabular-nums text-2xl font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              {summaryCounts.total > 0 ? `${summaryCounts.ok} / ${summaryCounts.total}` : '0'}
+              <span className="text-xs font-sans font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1.5">
+                on track
+              </span>
+            </p>
+            <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+              <span className={summaryCounts.overdue > 0 ? 'text-[#B8432E] dark:text-[#F07E68] font-semibold' : ''}>
+                {summaryCounts.overdue} overdue
+              </span>
+              <span aria-hidden="true"> · </span>
+              <span className={summaryCounts.dueSoon > 0 ? 'text-[#C96F43] font-semibold' : ''}>
+                {summaryCounts.dueSoon} due soon
+              </span>
+            </p>
+          </div>
+
+          {/* 4. Lifetime Operating & Maintenance Spend */}
+          <div className="space-y-1.5">
+            <span className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Lifetime Maintenance & Cost / km
+            </span>
+            <p className="font-mono tabular-nums text-2xl font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              {lifetimeKpis ? formatCurrency(lifetimeKpis.maintenanceSpend) : '$0.00'}
+            </p>
+            <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+              {lifetimeKpis?.totalCostPerKm !== null && lifetimeKpis?.totalCostPerKm !== undefined
+                ? `$${lifetimeKpis.totalCostPerKm.toFixed(2)}/km total`
+                : 'No distance span yet'}
+              {lifetimeKpis?.avgLPer100Km !== null && lifetimeKpis?.avgLPer100Km !== undefined
+                ? ` · ${lifetimeKpis.avgLPer100Km.toFixed(1)} L/100km`
+                : ''}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Manufacturer Maintenance Plan Schedule Table */}
+      <section
+        aria-label="Manufacturer maintenance plan schedule"
+        className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              Manufacturer Recommended Maintenance Schedule
+            </h2>
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+              Automatically matched against your logged maintenance expenses & tire rotations
+            </p>
+          </div>
+
+          {vehiclePlanItems.length > 0 && (
+            <div className="print:hidden flex flex-wrap items-center gap-2">
+              {/* Status Filter Segmented Buttons */}
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]">
+                {(
+                  [
+                    { id: 'all', label: `All (${summaryCounts.total})` },
+                    {
+                      id: 'attention',
+                      label: `Action Needed (${summaryCounts.overdue + summaryCounts.dueSoon})`,
+                    },
+                    { id: 'ok', label: `On Track (${summaryCounts.ok})` },
+                  ] as { id: PlanStatusFilter; label: string }[]
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      statusFilter === tab.id
+                        ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs font-semibold'
+                        : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Quick Search */}
+              <div className="relative flex-1 sm:flex-initial min-w-[170px]">
+                <Search className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter services..."
+                  aria-label="Filter maintenance services"
+                  className="w-full h-9 pl-8 pr-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/70 dark:placeholder:text-[#9FA6A0]/70 focus:outline-none focus:border-[#C96F43]"
+                />
+              </div>
+
+              {planStatuses.some((s) => !s.item.isEnabled) && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-[#555B55] dark:text-[#9FA6A0] cursor-pointer whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={showDisabled}
+                    onChange={(e) => setShowDisabled(e.target.checked)}
+                    className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                  />
+                  Show paused
+                </label>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Empty State: No Plan Applied Yet */}
+        {vehiclePlanItems.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-[#D4CEC2] dark:border-[#343A35] px-5 py-8 text-center space-y-3">
+            <Wrench className="w-7 h-7 text-[#87968D] mx-auto" />
+            <div className="space-y-1 max-w-md mx-auto">
+              <h3 className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                No Manufacturer Maintenance Plan Yet
+              </h3>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                Apply a factory schedule for your {selectedVehicle.year} {selectedVehicle.make}{' '}
+                {selectedVehicle.model} to track distance and time to your next oil change, tire
+                rotation, fluid flushes, and brake service.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleApplyPreset(suggestedPreset)}
+                className="min-h-[40px] px-4 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                Apply {suggestedPreset.name}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPresetModalOpen(true)}
+                className="min-h-[40px] px-4 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#87968D] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors whitespace-nowrap"
+              >
+                Browse All Plans
+              </button>
+            </div>
+          </div>
+        ) : filteredPlanStatuses.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-[#D4CEC2] dark:border-[#343A35] px-4 py-6 text-center text-xs text-[#555B55] dark:text-[#9FA6A0]">
+            No maintenance intervals match your current filter.
+          </div>
+        ) : (
+          <>
+            {/* Mobile Stacked Maintenance Plan List (< 768px) */}
+            <div className="md:hidden divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
+              {filteredPlanStatuses.map((ps) => {
+                const barWidth = Math.max(4, Math.min(100, ps.progressPct));
+                const barColor =
+                  ps.status === 'overdue'
+                    ? 'bg-[#B8432E]'
+                    : ps.status === 'due_soon'
+                    ? 'bg-[#C96F43]'
+                    : 'bg-[#87968D]';
+                const statusText = !ps.item.isEnabled
+                  ? 'Paused'
+                  : ps.status === 'overdue'
+                  ? 'Overdue'
+                  : ps.status === 'due_soon'
+                  ? 'Due Soon'
+                  : 'On Track';
+                const statusColor = !ps.item.isEnabled
+                  ? 'text-[#555B55] dark:text-[#9FA6A0]'
+                  : ps.status === 'overdue'
+                  ? 'text-[#B8432E] dark:text-[#F07E68]'
+                  : ps.status === 'due_soon'
+                  ? 'text-[#C96F43]'
+                  : 'text-[#4E5E55] dark:text-[#B5C4BB]';
+
+                return (
+                  <div
+                    key={ps.item.id}
+                    className={`py-4 first:pt-1 last:pb-1 space-y-2.5 ${
+                      !ps.item.isEnabled ? 'opacity-60' : ''
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                          {ps.item.title}
+                        </p>
+                        <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                          {ps.item.subCategory}
+                          {ps.item.intervalKm && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-mono tabular-nums">
+                                Every {formatNumber(ps.item.intervalKm)} km
+                              </span>
+                            </>
+                          )}
+                          {ps.item.intervalMonths && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="font-mono tabular-nums">
+                                {ps.item.intervalMonths} mo
+                              </span>
+                            </>
+                          )}
+                        </p>
+                      </div>
+                      <span className={`text-xs font-semibold whitespace-nowrap shrink-0 ${statusColor}`}>
+                        {statusText}
+                      </span>
+                    </div>
+
+                    {/* Progress bar */}
+                    <div className="h-1.5 w-full rounded-full bg-[#E3DED4] dark:bg-[#1E211F] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${barColor}`}
+                        style={{ width: `${barWidth}%` }}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs font-mono tabular-nums">
+                      <div>
+                        <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                          Next Due Distance
+                        </span>
+                        {ps.kmRemaining !== null ? (
+                          <span className={`font-semibold ${statusColor}`}>
+                            {ps.kmRemaining <= 0
+                              ? `${formatNumber(Math.abs(ps.kmRemaining))} km overdue`
+                              : `${formatNumber(ps.kmRemaining)} km left`}
+                          </span>
+                        ) : (
+                          <span className="text-[#555B55] dark:text-[#9FA6A0]">Time-based</span>
+                        )}
+                        {ps.nextDueOdometer !== null && (
+                          <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                            at {formatNumber(ps.nextDueOdometer)} km
+                          </span>
+                        )}
+                      </div>
+
+                      <div>
+                        <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                          Due Date / Pace
+                        </span>
+                        {ps.nextDueDate ? (
+                          <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                            {ps.nextDueDate}
+                          </span>
+                        ) : ps.estimatedDateByUsage ? (
+                          <span className="text-[#555B55] dark:text-[#9FA6A0]">
+                            Est. {ps.estimatedDateByUsage}
+                          </span>
+                        ) : (
+                          <span className="text-[#555B55] dark:text-[#9FA6A0]">—</span>
+                        )}
+                        {ps.daysRemaining !== null && (
+                          <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                            {ps.daysRemaining < 0
+                              ? `${Math.abs(ps.daysRemaining)}d past due`
+                              : ps.daysRemaining === 0
+                              ? 'Due today'
+                              : `in ${ps.daysRemaining}d`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                      <span className="text-[#555B55] dark:text-[#9FA6A0] truncate font-mono tabular-nums">
+                        {ps.lastDoneOdometer !== null || ps.lastDoneDate
+                          ? `Last: ${ps.lastDoneDate || '—'}${
+                              ps.lastDoneOdometer !== null
+                                ? ` · ${formatNumber(ps.lastDoneOdometer)} km`
+                                : ''
+                            }`
+                          : 'Est. factory milestone (not logged)'}
+                      </span>
+                      <div className="print:hidden flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openLogServiceModal(ps)}
+                          className="min-h-[34px] px-2.5 py-1 rounded-md bg-[#C96F43]/15 text-[#C96F43] font-semibold text-xs whitespace-nowrap"
+                        >
+                          Log Done
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditItemModal(ps.item)}
+                          aria-label={`Edit ${ps.item.title}`}
+                          className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-md border border-[#D4CEC2] dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0]"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Tablet & Desktop Schedule Table (>= 768px) */}
+            <div className="hidden md:block overflow-x-auto -mx-2 px-2">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                    <th className="py-2.5 pr-3">Service Item</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Interval</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Last Completed</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Distance Remaining</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Time / Pace</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
+                    <th className="print:hidden py-2.5 pl-3 text-right whitespace-nowrap">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
+                  {filteredPlanStatuses.map((ps) => {
+                    const barWidth = Math.max(4, Math.min(100, ps.progressPct));
+                    const barColor =
+                      ps.status === 'overdue'
+                        ? 'bg-[#B8432E]'
+                        : ps.status === 'due_soon'
+                        ? 'bg-[#C96F43]'
+                        : 'bg-[#87968D]';
+                    const statusLabel = !ps.item.isEnabled
+                      ? 'Paused'
+                      : ps.status === 'overdue'
+                      ? 'Overdue'
+                      : ps.status === 'due_soon'
+                      ? 'Due Soon'
+                      : 'On Track';
+                    const statusTextClass = !ps.item.isEnabled
+                      ? 'text-[#555B55] dark:text-[#9FA6A0]'
+                      : ps.status === 'overdue'
+                      ? 'text-[#B8432E] dark:text-[#F07E68]'
+                      : ps.status === 'due_soon'
+                      ? 'text-[#C96F43]'
+                      : 'text-[#4E5E55] dark:text-[#B5C4BB]';
+
+                    return (
+                      <tr
+                        key={ps.item.id}
+                        className={`hover:bg-[#EBE7DF]/50 dark:hover:bg-[#1E211F]/60 transition-colors ${
+                          !ps.item.isEnabled ? 'opacity-60' : ''
+                        }`}
+                      >
+                        <td className="py-3.5 pr-3 align-top max-w-[260px]">
+                          <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                            {ps.item.title}
+                          </p>
+                          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5 line-clamp-1">
+                            {ps.item.subCategory}
+                            {ps.item.notes ? ` · ${ps.item.notes}` : ''}
+                          </p>
+                          <div className="mt-2 h-1.5 w-36 rounded-full bg-[#E3DED4] dark:bg-[#1E211F] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${barColor}`}
+                              style={{ width: `${barWidth}%` }}
+                            />
+                          </div>
+                        </td>
+
+                        <td className="py-3.5 px-3 align-top font-mono tabular-nums text-xs text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap">
+                          {ps.item.intervalKm ? `${formatNumber(ps.item.intervalKm)} km` : '—'}
+                          {ps.item.intervalMonths && (
+                            <span className="block text-[11px]">
+                              {ps.item.intervalMonths} months
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-3 align-top font-mono tabular-nums text-xs whitespace-nowrap">
+                          {ps.lastDoneOdometer !== null || ps.lastDoneDate ? (
+                            <>
+                              <span className="text-[#1A1D1A] dark:text-[#F2EFE9]">
+                                {ps.lastDoneOdometer !== null
+                                  ? `${formatNumber(ps.lastDoneOdometer)} km`
+                                  : '—'}
+                              </span>
+                              <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                                {ps.lastDoneDate || 'Date unset'}
+                                {ps.lastSource === 'manual_baseline'
+                                  ? ' · Baseline'
+                                  : ps.lastSource === 'tire_event'
+                                  ? ' · Tire Log'
+                                  : ps.lastVendor
+                                  ? ` · ${ps.lastVendor}`
+                                  : ''}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                              Not logged yet
+                              <span className="block">Using factory multiple</span>
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-3 align-top font-mono tabular-nums text-xs whitespace-nowrap">
+                          {ps.kmRemaining !== null ? (
+                            <>
+                              <span className={`font-semibold ${statusTextClass}`}>
+                                {ps.kmRemaining <= 0
+                                  ? `${formatNumber(Math.abs(ps.kmRemaining))} km overdue`
+                                  : `${formatNumber(ps.kmRemaining)} km`}
+                              </span>
+                              {ps.nextDueOdometer !== null && (
+                                <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                                  Due at {formatNumber(ps.nextDueOdometer)} km
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="font-sans text-[#555B55] dark:text-[#9FA6A0]">
+                              Time-based
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-3 align-top font-mono tabular-nums text-xs whitespace-nowrap">
+                          {ps.nextDueDate ? (
+                            <>
+                              <span className="text-[#1A1D1A] dark:text-[#F2EFE9]">
+                                {ps.nextDueDate}
+                              </span>
+                              {ps.daysRemaining !== null && (
+                                <span
+                                  className={`block text-[11px] ${
+                                    ps.daysRemaining < 0
+                                      ? 'text-[#B8432E] dark:text-[#F07E68] font-semibold'
+                                      : ps.daysRemaining <= 30
+                                      ? 'text-[#C96F43] font-semibold'
+                                      : 'text-[#555B55] dark:text-[#9FA6A0]'
+                                  }`}
+                                >
+                                  {ps.daysRemaining < 0
+                                    ? `${Math.abs(ps.daysRemaining)}d overdue`
+                                    : ps.daysRemaining === 0
+                                    ? 'Due today'
+                                    : `${ps.daysRemaining}d left`}
+                                </span>
+                              )}
+                            </>
+                          ) : ps.estimatedDateByUsage ? (
+                            <>
+                              <span className="text-[#555B55] dark:text-[#9FA6A0]">
+                                Est. {ps.estimatedDateByUsage}
+                              </span>
+                              <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                                By driving pace
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-[#555B55] dark:text-[#9FA6A0]">—</span>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-3 align-top whitespace-nowrap">
+                          <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusTextClass}`}>
+                            {ps.status === 'overdue' && ps.item.isEnabled ? (
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            ) : ps.status === 'due_soon' && ps.item.isEnabled ? (
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            {statusLabel}
+                          </span>
+                        </td>
+
+                        <td className="print:hidden py-3.5 pl-3 align-top text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openLogServiceModal(ps)}
+                              className="h-8 px-2.5 rounded-md bg-[#C96F43]/15 hover:bg-[#C96F43]/25 text-[#C96F43] text-xs font-semibold transition-colors whitespace-nowrap"
+                            >
+                              Log Done
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditItemModal(ps.item)}
+                              aria-label={`Edit ${ps.item.title}`}
+                              title="Edit interval or baseline"
+                              className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#D4CEC2] dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:border-[#87968D] transition-colors"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Secondary Report Split: Active Warranties & Seasonal Tire Status */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Active Warranties */}
+        <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                Parts & Service Warranties
+              </h2>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                Tracked warranty expiration dates from logged maintenance records
+              </p>
+            </div>
+            <ShieldCheck className="w-4 h-4 text-[#87968D] shrink-0" />
+          </div>
+
+          {activeWarranties.length === 0 ? (
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] py-4 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+              No warranty expiration dates recorded for this vehicle yet.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+              {activeWarranties.map(({ expense, daysLeft }) => {
+                const expired = daysLeft !== null && daysLeft < 0;
+                const soon = daysLeft !== null && daysLeft >= 0 && daysLeft <= 30;
+                return (
+                  <div
+                    key={expense.id}
+                    className="py-3 flex items-start justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                        {expense.subCategory || 'Maintenance'} · {expense.vendor || 'Service Shop'}
+                      </p>
+                      <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5 line-clamp-1">
+                        Performed {expense.date} at {formatNumber(expense.odometer)} km
+                        {expense.notes ? ` · ${expense.notes}` : ''}
+                      </p>
+                    </div>
+                    <div className="text-right font-mono tabular-nums shrink-0">
+                      <span
+                        className={`block font-semibold ${
+                          expired
+                            ? 'text-[#B8432E] dark:text-[#F07E68]'
+                            : soon
+                            ? 'text-[#C96F43]'
+                            : 'text-[#4E5E55] dark:text-[#B5C4BB]'
+                        }`}
+                      >
+                        {expired
+                          ? 'Expired'
+                          : soon
+                          ? `${daysLeft}d left`
+                          : 'Active'}
+                      </span>
+                      <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                        Until {expense.warrantyExpires}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Seasonal Tire Sets Summary */}
+        <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                Tire Sets & Wear Summary
+              </h2>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                Mounted & stored seasonal sets with lifetime km and tread depth
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('tires')}
+              className="print:hidden text-xs font-semibold text-[#C96F43] hover:underline whitespace-nowrap shrink-0"
+            >
+              Open Tires &amp; Swaps
+            </button>
+          </div>
+
+          {vehicleTireSets.length === 0 ? (
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] py-4 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+              No tire sets registered for this vehicle yet.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+              {vehicleTireSets.map((set) => {
+                const stats = calculateTireSetStats(set, tireEvents, latestOdometer);
+                return (
+                  <div
+                    key={set.id}
+                    className="py-3 flex items-start justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                        {set.name}
+                      </p>
+                      <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5 font-mono tabular-nums">
+                        {TIRE_SEASON_META[set.season].label}
+                        {set.size ? ` · ${set.size}` : ''}
+                        {stats.latestTreadAvgMm !== null
+                          ? ` · Avg tread ${stats.latestTreadAvgMm.toFixed(1)} mm`
+                          : ''}
+                      </p>
+                    </div>
+                    <div className="text-right font-mono tabular-nums shrink-0">
+                      <span
+                        className={`block font-semibold ${
+                          set.status === 'mounted'
+                            ? 'text-[#C96F43]'
+                            : 'text-[#555B55] dark:text-[#9FA6A0]'
+                        }`}
+                      >
+                        {set.status === 'mounted'
+                          ? 'Mounted'
+                          : set.status === 'stored'
+                          ? 'Stored'
+                          : 'Retired'}
+                      </span>
+                      <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                        {formatNumber(stats.totalKm)} km total
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Complete Chronological Maintenance History Dossier */}
+      <section
+        aria-label="Vehicle maintenance service history"
+        className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              Service & Maintenance History
+            </h2>
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+              {vehicleMaintenanceHistory.length}{' '}
+              {vehicleMaintenanceHistory.length === 1 ? 'record' : 'records'} ·{' '}
+              {formatCurrency(
+                vehicleMaintenanceHistory.reduce((sum, e) => sum + e.totalCost, 0)
+              )}{' '}
+              total maintenance spend
+            </p>
+          </div>
+          <Gauge className="w-4 h-4 text-[#87968D] shrink-0" />
+        </div>
+
+        {vehicleMaintenanceHistory.length === 0 ? (
+          <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] py-4 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+            No maintenance records logged for this vehicle yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto -mx-2 px-2">
+            <table className="w-full text-left border-collapse text-xs sm:text-sm">
+              <thead>
+                <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                  <th className="py-2.5 pr-3 whitespace-nowrap">Date</th>
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Odometer</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Category</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Vendor</th>
+                  <th className="py-2.5 px-3">Notes & Intervals</th>
+                  <th className="py-2.5 pl-3 text-right whitespace-nowrap">Cost</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
+                {vehicleMaintenanceHistory.map((exp) => (
+                  <tr
+                    key={exp.id}
+                    onClick={() => onEditExpense?.(exp)}
+                    className={`${
+                      onEditExpense ? 'cursor-pointer hover:bg-[#EBE7DF]/50 dark:hover:bg-[#1E211F]/60' : ''
+                    } transition-colors`}
+                  >
+                    <td className="py-3 pr-3 font-mono tabular-nums text-xs text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap align-top">
+                      {exp.date}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums text-xs text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap align-top">
+                      {formatNumber(exp.odometer)} km
+                    </td>
+                    <td className="py-3 px-3 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap align-top">
+                      {exp.subCategory || 'Maintenance'}
+                    </td>
+                    <td className="py-3 px-3 text-xs text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap align-top">
+                      {exp.vendor || '—'}
+                    </td>
+                    <td className="py-3 px-3 text-xs text-[#555B55] dark:text-[#9FA6A0] align-top">
+                      <span className="text-[#1A1D1A] dark:text-[#F2EFE9]">{exp.notes || '—'}</span>
+                      {(exp.nextDueOdometer || exp.nextDueDate || exp.warrantyExpires) && (
+                        <span className="block font-mono tabular-nums text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                          {[
+                            exp.nextDueOdometer
+                              ? `Next at ${formatNumber(exp.nextDueOdometer)} km`
+                              : null,
+                            exp.nextDueDate ? `Next ${exp.nextDueDate}` : null,
+                            exp.warrantyExpires ? `Warranty until ${exp.warrantyExpires}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 pl-3 text-right font-mono font-semibold tabular-nums text-xs text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap align-top">
+                      {formatCurrency(exp.totalCost, exp.currency || 'CAD')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+        </>
+      )}
+
+      {/* MODAL 1: Manufacturer Maintenance Plan Preset Picker */}
+      {presetModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="preset-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#D4CEC2] dark:border-[#343A35] flex items-center justify-between gap-3">
+              <div>
+                <h2
+                  id="preset-modal-title"
+                  className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
+                >
+                  Apply Manufacturer Maintenance Plan
+                </h2>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                  Choose a recommended schedule for {selectedVehicle.name} — every interval can be edited afterward
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPresetModalOpen(false)}
+                aria-label="Close modal"
+                className="p-2 rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3">
+              {vehiclePlanItems.length > 0 && (
+                <label className="flex items-center gap-2 text-xs text-[#1A1D1A] dark:text-[#F2EFE9] pb-2 border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={replaceOnPreset}
+                    onChange={(e) => setReplaceOnPreset(e.target.checked)}
+                    className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                  />
+                  Replace existing {vehiclePlanItems.length} plan items for {selectedVehicle.name}
+                </label>
+              )}
+
+              {MANUFACTURER_MAINTENANCE_PRESETS.map((preset) => {
+                const isRecommended = preset.id === suggestedPreset.id;
+                return (
+                  <div
+                    key={preset.id}
+                    className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                          {preset.name}
+                        </h3>
+                        {isRecommended && (
+                          <span className="text-xs font-semibold text-[#C96F43]">
+                            Recommended for {selectedVehicle.make}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                        {preset.dutyProfile} · {preset.items.length} scheduled services
+                      </p>
+                      <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                        {preset.description}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPreset(preset)}
+                      className="min-h-[38px] px-4 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Apply Plan
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: Add / Edit Maintenance Plan Item */}
+      {itemModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="plan-item-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#D4CEC2] dark:border-[#343A35] flex items-center justify-between gap-3">
+              <h2
+                id="plan-item-modal-title"
+                className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
+              >
+                {editingItem ? 'Edit Maintenance Interval' : 'Add Maintenance Interval'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setItemModalOpen(false)}
+                aria-label="Close modal"
+                className="p-2 rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePlanItem} className="p-5 overflow-y-auto space-y-4">
+              {itemError && (
+                <div className="rounded-lg bg-[#C96F43]/15 border border-[#C96F43]/40 px-3 py-2 text-xs font-medium text-[#B8432E] dark:text-[#F07E68]">
+                  {itemError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Service Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={100}
+                    value={itemTitle}
+                    onChange={(e) => setItemTitle(e.target.value)}
+                    placeholder="e.g. Engine Oil & Filter"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Expense Category
+                  </label>
+                  <select
+                    value={itemSubCategory}
+                    onChange={(e) => setItemSubCategory(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  >
+                    {MAINTENANCE_SUBCATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-end pb-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={itemEnabled}
+                      onChange={(e) => setItemEnabled(e.target.checked)}
+                      className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                    />
+                    Active in schedule & alerts
+                  </label>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Interval Distance (km)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={itemIntervalKm}
+                    onChange={(e) => setItemIntervalKm(e.target.value)}
+                    placeholder="e.g. 8000"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Interval Time (months)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="240"
+                    step="1"
+                    value={itemIntervalMonths}
+                    onChange={(e) => setItemIntervalMonths(e.target.value)}
+                    placeholder="e.g. 6"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Last Done Odometer (optional baseline)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={itemLastDoneOdo}
+                    onChange={(e) => setItemLastDoneOdo(e.target.value)}
+                    placeholder={`e.g. ${Math.max(0, latestOdometer - 2000)}`}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Last Done Date (optional baseline)
+                  </label>
+                  <IsoDateInput
+                    value={itemLastDoneDate}
+                    onChange={setItemLastDoneDate}
+                    ariaLabel="Last performed date"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Auto-Match Keywords (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={itemKeywords}
+                    onChange={(e) => setItemKeywords(e.target.value)}
+                    placeholder="e.g. oil, 0w-20, oil filter"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                  <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-1">
+                    Matches maintenance log notes, vendor, or subcategory to automatically reset the countdown.
+                  </p>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Notes / Spec
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    value={itemNotes}
+                    onChange={(e) => setItemNotes(e.target.value)}
+                    placeholder="Fluid spec, torque value, or dealer notes..."
+                    className="w-full px-3 py-2 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                {editingItem ? (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await removeMaintenancePlanItem(editingItem.id);
+                      setItemModalOpen(false);
+                    }}
+                    className="min-h-[38px] px-3 py-2 rounded-lg text-xs font-semibold text-[#B8432E] dark:text-[#F07E68] hover:bg-[#B8432E]/10 inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setItemModalOpen(false)}
+                    className="min-h-[38px] px-4 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingItem}
+                    className="min-h-[38px] px-4 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    {savingItem ? 'Saving…' : editingItem ? 'Save Changes' : 'Add Interval'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: Quick Log Completed Service from Plan */}
+      {logServiceTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="log-service-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#D4CEC2] dark:border-[#343A35] flex items-center justify-between gap-3">
+              <div>
+                <h2
+                  id="log-service-modal-title"
+                  className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
+                >
+                  Log Completed Service
+                </h2>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                  {selectedVehicle.name} · {logServiceTarget.item.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLogServiceTarget(null)}
+                aria-label="Close modal"
+                className="p-2 rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCompletedService} className="p-5 overflow-y-auto space-y-4">
+              {svcError && (
+                <div className="rounded-lg bg-[#C96F43]/15 border border-[#C96F43]/40 px-3 py-2 text-xs font-medium text-[#B8432E] dark:text-[#F07E68]">
+                  {svcError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Service Date
+                  </label>
+                  <IsoDateInput
+                    required
+                    value={svcDate}
+                    onChange={(val) => {
+                      setSvcDate(val);
+                      handleLogServiceOdoOrDateChange(svcOdometer, val);
+                    }}
+                    ariaLabel="Service date"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Odometer (km)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min="0"
+                    step="1"
+                    value={svcOdometer}
+                    onChange={(e) => {
+                      setSvcOdometer(e.target.value);
+                      handleLogServiceOdoOrDateChange(e.target.value, svcDate);
+                    }}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Total Cost ({svcCurrency})
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="number"
+                      required
+                      min="0"
+                      step="0.01"
+                      value={svcCost}
+                      onChange={(e) => setSvcCost(e.target.value)}
+                      placeholder="0.00"
+                      className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                    />
+                    <select
+                      value={svcCurrency}
+                      onChange={(e) => setSvcCurrency(e.target.value as CurrencyCode)}
+                      className="h-10 px-2 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono text-[#1A1D1A] dark:text-[#F2EFE9]"
+                    >
+                      <option value="CAD">CAD</option>
+                      <option value="USD">USD</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Vendor / Shop
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={svcVendor}
+                    onChange={(e) => setSvcVendor(e.target.value)}
+                    placeholder="e.g. Toyota Service or DIY"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Next Service Due Odometer (km)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={svcNextDueOdo}
+                    onChange={(e) => setSvcNextDueOdo(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Next Service Due Date
+                  </label>
+                  <IsoDateInput
+                    value={svcNextDueDate}
+                    onChange={setSvcNextDueDate}
+                    ariaLabel="Next service due date"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Warranty Expiration Date (optional)
+                  </label>
+                  <IsoDateInput
+                    value={svcWarrantyExpires}
+                    onChange={setSvcWarrantyExpires}
+                    ariaLabel="Warranty expiration date"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Service Notes
+                  </label>
+                  <textarea
+                    rows={2}
+                    maxLength={500}
+                    value={svcNotes}
+                    onChange={(e) => setSvcNotes(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                <button
+                  type="button"
+                  onClick={() => setLogServiceTarget(null)}
+                  className="min-h-[38px] px-4 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSvc}
+                  className="min-h-[38px] px-4 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <CalendarClock className="w-3.5 h-3.5" />
+                  {savingSvc ? 'Recording…' : 'Save Service & Reset Interval'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
