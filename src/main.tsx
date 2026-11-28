@@ -1,14 +1,12 @@
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
+import { initPWAInstallListeners } from './hooks/usePWAInstall';
 import App from './App.tsx';
 import { AppProvider } from './context/AppContext.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
-// Register auto-updating PWA Service Worker for full offline app shell loading
-registerSW({
-  immediate: true,
-});
+// Capture `beforeinstallprompt` as early as possible before React mounts
+initPWAInstallListeners();
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>

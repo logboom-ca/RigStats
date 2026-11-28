@@ -23,6 +23,8 @@ import { ChangelogModal } from './components/ChangelogModal';
 import { HouseholdSetupModal } from './components/HouseholdSetupModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallPrompt } from './components/PWAInstallPrompt';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { APP_VERSION } from './data/changelog';
 import type { AppView, Expense, VehicleReportTab } from './types';
 
@@ -246,9 +248,13 @@ export default function App() {
             </span>
           </div>
 
-          {/* Right Utilities: Subtle Sync Status + Settings + Primary Quick Add */}
+          {/* Right Utilities: Subtle Sync Status + Mobile/Tablet Install + Settings + Primary Quick Add */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <SyncStatusBadge onClick={() => setActiveView('settings')} />
+
+            <div className="lg:hidden">
+              <PWAInstallButton compact />
+            </div>
 
             {/* Upper-Bar Settings Button (All Viewports) */}
             <button
@@ -348,6 +354,10 @@ export default function App() {
 
       {/* First-Launch Household PIN / Local Demo Setup Modal */}
       <HouseholdSetupModal />
+
+      {/* Automatic PWA Install Pop-up & Auto-Update Reload Manager */}
+      <PWAInstallPrompt />
+      <PWAUpdateBanner />
 
       {/* Toast Stack */}
       {toasts.length > 0 && (

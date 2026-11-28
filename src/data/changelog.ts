@@ -15,6 +15,23 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '0.4.1',
+    date: '2026-11-28',
+    title: 'PWA Install Pop-up & Automatic Update Reload',
+    summary:
+      'Added an automatic in-app install pop-up for mobile and desktop devices along with background update checks that automatically reload RigStats whenever a new version is deployed.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Automatic Install RigStats pop-up supporting one-tap Chromium/Android/Desktop installation and guided iOS Safari Add to Home Screen steps (with 7-day dismiss memory and persistent header/sidebar install button).',
+      },
+      {
+        category: 'Added',
+        text: 'Automatic PWA service worker update checks (on launch, foreground resume, reconnect, and every 5 minutes) with seamless auto-reload and outdated cache cleanup.',
+      },
+    ],
+  },
+  {
     version: '0.4.0',
     date: '2026-11-28',
     title: 'Vehicle Report & Manufacturer Maintenance Plans',
