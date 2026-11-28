@@ -15,6 +15,7 @@ export const MAINTENANCE_SUBCATEGORIES = [
   'Tires',
   'Brakes',
   'Scheduled Service',
+  'Consumables',
   'Repairs',
   'Parts/DIY',
   'Inspection',
@@ -28,6 +29,27 @@ export const INSURANCE_OPERATING_SUBCATEGORIES = [
   'Car Wash',
   'Accessories/Upgrades',
   'Other',
+] as const;
+
+export const ACCESSORY_ITEM_PRESETS = [
+  'All-Weather Floor Mats',
+  'Truck Canopy / Camper Shell',
+  'Running Boards / Side Steps',
+  'Tonneau Cover',
+  'Roof Rack / Crossbars',
+  'Mud Flaps / Splash Guards',
+  'Trailer Hitch / Brake Controller',
+  'Dash Cam / Electronics',
+] as const;
+
+export const CONSUMABLE_ITEM_PRESETS = [
+  'Wiper Blades',
+  'Washer Fluid',
+  'Headlight / Taillight Bulbs',
+  'Cabin Air Filter',
+  'Engine Air Filter',
+  '12V / Key Fob Battery',
+  'DEF / Fuel Additives',
 ] as const;
 
 export type MaintenanceSubCategory = (typeof MAINTENANCE_SUBCATEGORIES)[number];
@@ -62,6 +84,12 @@ export interface Vehicle {
   color: string;
   initialOdometer: number;
   initialOdometerDate?: string; // YYYY-MM-DD baseline anchor
+  purchaseDate?: string; // YYYY-MM-DD acquisition date
+  purchasePrice?: number; // Purchase amount paid
+  purchaseCurrency?: CurrencyCode; // Defaults to 'CAD'
+  purchaseDealer?: string; // Dealership or private seller
+  vin?: string; // Vehicle Identification Number
+  licensePlate?: string; // Current plate number
   isActive: boolean;
   syncStatus: SyncStatus;
   createdAt: string;
@@ -239,6 +267,8 @@ export interface MaintenancePlanItem {
   intervalMonths?: number;
   lastDoneOdometer?: number;
   lastDoneDate?: string; // YYYY-MM-DD
+  overrideNextDueOdometer?: number; // Explicit user override for next due km
+  overrideNextDueDate?: string; // Explicit user override YYYY-MM-DD for next due date
   matchKeywords: string; // comma-separated keywords matched against expense notes/vendor/subCategory
   notes: string;
   isEnabled: boolean;
@@ -290,6 +320,7 @@ export interface MaintenancePlanItemStatus {
   estimatedDateByUsage: string | null;
   progressPct: number; // 0..100+
   status: 'overdue' | 'due_soon' | 'ok';
+  hasDueOverride: boolean;
 }
 
 // --- Seasonal Tire Tracking (All-Season, Winter, etc.) ---

@@ -2,15 +2,20 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
+  Check,
   CheckCircle2,
   CircleDot,
   ClipboardCheck,
   Clock,
   Download,
+  Droplets,
   Edit3,
   Gauge,
+  Package,
+  Pencil,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -38,11 +43,13 @@ import {
 import { IsoDateInput } from './IsoDateInput';
 import { TiresView } from './TiresView';
 import {
+  CURRENCY_CODES,
   MAINTENANCE_SUBCATEGORIES,
   TIRE_SEASON_META,
   type CurrencyCode,
   type DashboardFilters,
   type Expense,
+  type ExpenseType,
   type MaintenancePlanItem,
   type MaintenancePlanItemStatus,
   type MaintenancePlanPreset,
@@ -54,9 +61,22 @@ interface VehicleReportViewProps {
   initialTab?: VehicleReportTab;
   navigationSeq?: number;
   onEditExpense?: (expense: Expense) => void;
+  onQuickLogExpense?: (opts: {
+    vehicleId: string;
+    type: ExpenseType;
+    subCategory: string;
+  }) => void;
 }
 
 type PlanStatusFilter = 'all' | 'attention' | 'ok';
+
+interface PlanRowOverrideDraft {
+  intervalKm: string;
+  intervalMonths: string;
+  overrideNextDueOdometer: string;
+  overrideNextDueDate: string;
+  isEnabled: boolean;
+}
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
@@ -65,6 +85,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   initialTab = 'overview',
   navigationSeq = 0,
   onEditExpense,
+  onQuickLogExpense,
 }) => {
   const {
     vehicles,
@@ -74,6 +95,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     maintenancePlans,
     driverDisplayName,
     addExpense,
+    editVehicle,
     addMaintenancePlanItem,
     editMaintenancePlanItem,
     removeMaintenancePlanItem,
@@ -116,12 +138,30 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [showDisabled, setShowDisabled] = useState(false);
 
-  // Modals
+  // Modals & Inline Edit Plan Mode
   const [presetModalOpen, setPresetModalOpen] = useState(false);
   const [replaceOnPreset, setReplaceOnPreset] = useState(true);
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MaintenancePlanItem | null>(null);
   const [logServiceTarget, setLogServiceTarget] = useState<MaintenancePlanItemStatus | null>(null);
+
+  // Inline Plan Override Editor State
+  const [editPlanMode, setEditPlanMode] = useState(false);
+  const [planDrafts, setPlanDrafts] = useState<Record<string, PlanRowOverrideDraft>>({});
+  const [savingBulkPlan, setSavingBulkPlan] = useState(false);
+  const [bulkPlanError, setBulkPlanError] = useState('');
+
+  // Purchase Info Quick Edit Modal State
+  const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
+  const [pDate, setPDate] = useState('');
+  const [pPrice, setPPrice] = useState('');
+  const [pCurrency, setPCurrency] = useState<CurrencyCode>('CAD');
+  const [pOdo, setPOdo] = useState('');
+  const [pOdoDate, setPOdoDate] = useState('');
+  const [pDealer, setPDealer] = useState('');
+  const [pVin, setPVin] = useState('');
+  const [pPlate, setPPlate] = useState('');
+  const [savingPurchase, setSavingPurchase] = useState(false);
 
   // Plan Item Form State
   const [itemTitle, setItemTitle] = useState('');
@@ -130,6 +170,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   const [itemIntervalMonths, setItemIntervalMonths] = useState('');
   const [itemLastDoneOdo, setItemLastDoneOdo] = useState('');
   const [itemLastDoneDate, setItemLastDoneDate] = useState('');
+  const [itemOverrideNextOdo, setItemOverrideNextOdo] = useState('');
+  const [itemOverrideNextDate, setItemOverrideNextDate] = useState('');
   const [itemKeywords, setItemKeywords] = useState('');
   const [itemNotes, setItemNotes] = useState('');
   const [itemEnabled, setItemEnabled] = useState(true);
@@ -252,6 +294,39 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     [vehicleAllExpenses]
   );
 
+  const vehicleAccessories = useMemo(
+    () =>
+      vehicleAllExpenses
+        .filter((e) => e.type === 'operating' && e.subCategory === 'Accessories/Upgrades')
+        .sort((a, b) => b.date.localeCompare(a.date) || b.odometer - a.odometer),
+    [vehicleAllExpenses]
+  );
+
+  const vehicleConsumables = useMemo(
+    () =>
+      vehicleMaintenanceHistory.filter(
+        (e) => (e.subCategory || '').toLowerCase() === 'consumables'
+      ),
+    [vehicleMaintenanceHistory]
+  );
+
+  const accessoriesTotal = useMemo(
+    () => vehicleAccessories.reduce((sum, e) => sum + e.totalCost, 0),
+    [vehicleAccessories]
+  );
+
+  const consumablesTotal = useMemo(
+    () => vehicleConsumables.reduce((sum, e) => sum + e.totalCost, 0),
+    [vehicleConsumables]
+  );
+
+  // Exit inline edit mode when switching vehicles
+  useEffect(() => {
+    setEditPlanMode(false);
+    setPlanDrafts({});
+    setBulkPlanError('');
+  }, [selectedVehicleId]);
+
   const activeWarranties = useMemo(() => {
     const today = todayIso();
     return vehicleMaintenanceHistory
@@ -294,6 +369,191 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     return null;
   }, [vehiclePlanItems]);
 
+  // Helper to find matching manufacturer preset default for a plan item
+  const findPresetDefaultForItem = (item: MaintenancePlanItem) => {
+    if (!item.presetId) return null;
+    const preset = MANUFACTURER_MAINTENANCE_PRESETS.find((p) => p.id === item.presetId);
+    if (!preset) return null;
+    return (
+      preset.items.find(
+        (tpl) => tpl.title.toLowerCase() === item.title.toLowerCase()
+      ) || null
+    );
+  };
+
+  // --- Purchase Info Modal Handlers ---
+  const openPurchaseModal = () => {
+    if (!selectedVehicle) return;
+    setPDate(selectedVehicle.purchaseDate || '');
+    setPPrice(
+      typeof selectedVehicle.purchasePrice === 'number'
+        ? String(selectedVehicle.purchasePrice)
+        : ''
+    );
+    setPCurrency(selectedVehicle.purchaseCurrency || 'CAD');
+    setPOdo(String(selectedVehicle.initialOdometer || 0));
+    setPOdoDate(selectedVehicle.initialOdometerDate || '');
+    setPDealer(selectedVehicle.purchaseDealer || '');
+    setPVin(selectedVehicle.vin || '');
+    setPPlate(selectedVehicle.licensePlate || '');
+    setPurchaseModalOpen(true);
+  };
+
+  const handleSavePurchaseInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedVehicle) return;
+    const parsedPrice =
+      pPrice.trim() !== '' && Number.isFinite(Number(pPrice))
+        ? Math.max(0, Number(Number(pPrice).toFixed(2)))
+        : undefined;
+    const trimmedDate = pDate.trim() || undefined;
+    const trimmedOdoDate = pOdoDate.trim() || trimmedDate || undefined;
+    setSavingPurchase(true);
+    try {
+      await editVehicle(selectedVehicle.id, {
+        purchaseDate: trimmedDate,
+        purchasePrice: parsedPrice,
+        purchaseCurrency: parsedPrice !== undefined ? pCurrency : undefined,
+        initialOdometer: Math.max(0, parseInt(pOdo, 10) || 0),
+        initialOdometerDate: trimmedOdoDate,
+        purchaseDealer: pDealer.trim() || undefined,
+        vin: pVin.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24) || undefined,
+        licensePlate: pPlate.trim().toUpperCase().slice(0, 20) || undefined,
+      });
+      setPurchaseModalOpen(false);
+    } finally {
+      setSavingPurchase(false);
+    }
+  };
+
+  // --- Inline Maintenance Plan Editor Handlers ---
+  const enterEditPlanMode = () => {
+    const drafts: Record<string, PlanRowOverrideDraft> = {};
+    for (const item of vehiclePlanItems) {
+      drafts[item.id] = {
+        intervalKm: item.intervalKm ? String(item.intervalKm) : '',
+        intervalMonths: item.intervalMonths ? String(item.intervalMonths) : '',
+        overrideNextDueOdometer: item.overrideNextDueOdometer
+          ? String(item.overrideNextDueOdometer)
+          : '',
+        overrideNextDueDate: item.overrideNextDueDate || '',
+        isEnabled: item.isEnabled !== false,
+      };
+    }
+    setPlanDrafts(drafts);
+    setBulkPlanError('');
+    setShowDisabled(true);
+    setEditPlanMode(true);
+  };
+
+  const updatePlanDraft = (itemId: string, patch: Partial<PlanRowOverrideDraft>) => {
+    setPlanDrafts((prev) => ({
+      ...prev,
+      [itemId]: {
+        ...(prev[itemId] || {
+          intervalKm: '',
+          intervalMonths: '',
+          overrideNextDueOdometer: '',
+          overrideNextDueDate: '',
+          isEnabled: true,
+        }),
+        ...patch,
+      },
+    }));
+  };
+
+  const resetRowDraftToDefault = (item: MaintenancePlanItem) => {
+    const presetDefault = findPresetDefaultForItem(item);
+    updatePlanDraft(item.id, {
+      intervalKm: presetDefault?.intervalKm
+        ? String(presetDefault.intervalKm)
+        : item.intervalKm
+        ? String(item.intervalKm)
+        : '',
+      intervalMonths: presetDefault?.intervalMonths
+        ? String(presetDefault.intervalMonths)
+        : item.intervalMonths
+        ? String(item.intervalMonths)
+        : '',
+      overrideNextDueOdometer: '',
+      overrideNextDueDate: '',
+      isEnabled: true,
+    });
+  };
+
+  const handleSaveBulkPlanEdits = async () => {
+    setBulkPlanError('');
+    const updates: Array<{ id: string; patch: Partial<MaintenancePlanItem> }> = [];
+
+    for (const item of vehiclePlanItems) {
+      const draft = planDrafts[item.id];
+      if (!draft) continue;
+
+      const kmNum = draft.intervalKm.trim() ? Math.round(Number(draft.intervalKm)) : undefined;
+      const moNum = draft.intervalMonths.trim()
+        ? Math.round(Number(draft.intervalMonths))
+        : undefined;
+      if (
+        (kmNum === undefined || !Number.isFinite(kmNum) || kmNum < 1) &&
+        (moNum === undefined || !Number.isFinite(moNum) || moNum < 1)
+      ) {
+        setBulkPlanError(
+          `"${item.title}" needs at least an odometer interval (km) or a time interval (months).`
+        );
+        return;
+      }
+
+      const ovOdoNum = draft.overrideNextDueOdometer.trim()
+        ? Math.round(Number(draft.overrideNextDueOdometer))
+        : undefined;
+      if (ovOdoNum !== undefined && (!Number.isFinite(ovOdoNum) || ovOdoNum < 1)) {
+        setBulkPlanError(`Override Next Due km for "${item.title}" must be a positive number.`);
+        return;
+      }
+
+      const ovDateStr = draft.overrideNextDueDate.trim() || undefined;
+      if (ovDateStr && !/^\d{4}-\d{2}-\d{2}$/.test(ovDateStr)) {
+        setBulkPlanError(`Override Next Due Date for "${item.title}" must be YYYY-MM-DD.`);
+        return;
+      }
+
+      const changed =
+        (item.intervalKm ?? undefined) !== (kmNum && kmNum >= 1 ? kmNum : undefined) ||
+        (item.intervalMonths ?? undefined) !== (moNum && moNum >= 1 ? moNum : undefined) ||
+        (item.overrideNextDueOdometer ?? undefined) !== ovOdoNum ||
+        (item.overrideNextDueDate ?? undefined) !== ovDateStr ||
+        (item.isEnabled !== false) !== draft.isEnabled;
+
+      if (changed) {
+        updates.push({
+          id: item.id,
+          patch: {
+            intervalKm: kmNum && kmNum >= 1 ? kmNum : undefined,
+            intervalMonths: moNum && moNum >= 1 ? moNum : undefined,
+            overrideNextDueOdometer: ovOdoNum,
+            overrideNextDueDate: ovDateStr,
+            isEnabled: draft.isEnabled,
+          },
+        });
+      }
+    }
+
+    if (updates.length === 0) {
+      setEditPlanMode(false);
+      return;
+    }
+
+    setSavingBulkPlan(true);
+    try {
+      for (const u of updates) {
+        await editMaintenancePlanItem(u.id, u.patch);
+      }
+      setEditPlanMode(false);
+    } finally {
+      setSavingBulkPlan(false);
+    }
+  };
+
   // --- Handlers ---
   const openAddItemModal = () => {
     setEditingItem(null);
@@ -303,6 +563,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     setItemIntervalMonths('6');
     setItemLastDoneOdo('');
     setItemLastDoneDate('');
+    setItemOverrideNextOdo('');
+    setItemOverrideNextDate('');
     setItemKeywords('');
     setItemNotes('');
     setItemEnabled(true);
@@ -320,6 +582,12 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       typeof item.lastDoneOdometer === 'number' ? String(item.lastDoneOdometer) : ''
     );
     setItemLastDoneDate(item.lastDoneDate || '');
+    setItemOverrideNextOdo(
+      typeof item.overrideNextDueOdometer === 'number'
+        ? String(item.overrideNextDueOdometer)
+        : ''
+    );
+    setItemOverrideNextDate(item.overrideNextDueDate || '');
     setItemKeywords(item.matchKeywords || '');
     setItemNotes(item.notes || '');
     setItemEnabled(item.isEnabled !== false);
@@ -360,6 +628,19 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       return;
     }
 
+    const overrideOdoNum = itemOverrideNextOdo.trim()
+      ? Math.round(Number(itemOverrideNextOdo))
+      : undefined;
+    if (overrideOdoNum !== undefined && (!Number.isFinite(overrideOdoNum) || overrideOdoNum < 1)) {
+      setItemError('Override next due odometer must be a positive whole number (km).');
+      return;
+    }
+    const overrideDateStr = itemOverrideNextDate.trim() || undefined;
+    if (overrideDateStr && !/^\d{4}-\d{2}-\d{2}$/.test(overrideDateStr)) {
+      setItemError('Override next due date must be in YYYY-MM-DD format.');
+      return;
+    }
+
     setSavingItem(true);
     try {
       const payload = {
@@ -371,6 +652,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
         intervalMonths: moNum && moNum >= 1 ? moNum : undefined,
         lastDoneOdometer: lastOdoNum,
         lastDoneDate: lastDateStr,
+        overrideNextDueOdometer: overrideOdoNum,
+        overrideNextDueDate: overrideDateStr,
         matchKeywords: itemKeywords.trim(),
         notes: itemNotes.trim(),
         isEnabled: itemEnabled,
@@ -476,10 +759,12 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
         warrantyExpires: warrantyVal,
       });
 
-      // Also update manual baseline on the plan item so even custom-keyword items always advance immediately
+      // Also update manual baseline on the plan item and clear any one-time user overrides
       await editMaintenancePlanItem(logServiceTarget.item.id, {
         lastDoneOdometer: odo,
         lastDoneDate: svcDate,
+        overrideNextDueOdometer: undefined,
+        overrideNextDueDate: undefined,
       });
 
       setLogServiceTarget(null);
@@ -505,7 +790,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       planStatuses,
       vehicleMaintenanceHistory,
       tireSets,
-      tireEvents
+      tireEvents,
+      vehicleAccessories
     );
     const slug = selectedVehicle.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     triggerFileDownload(
@@ -916,6 +1202,94 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             </p>
           </div>
         </div>
+
+        {/* Acquisition & Ownership Profile Strip */}
+        <div className="pt-4 border-t border-[#D4CEC2]/80 dark:border-[#343A35]/80 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              Purchase &amp; Ownership Profile
+            </span>
+            <button
+              type="button"
+              onClick={openPurchaseModal}
+              className="print:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#C96F43] hover:underline whitespace-nowrap"
+            >
+              <Pencil className="w-3 h-3" />
+              {selectedVehicle.purchaseDate || typeof selectedVehicle.purchasePrice === 'number'
+                ? 'Edit Purchase Info'
+                : 'Add Purchase Info'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <div>
+              <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Purchase Date
+              </span>
+              <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {selectedVehicle.purchaseDate || '—'}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Purchase Price
+              </span>
+              <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {typeof selectedVehicle.purchasePrice === 'number'
+                  ? formatCurrency(
+                      selectedVehicle.purchasePrice,
+                      selectedVehicle.purchaseCurrency || 'CAD'
+                    )
+                  : '—'}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Purchase Odometer
+              </span>
+              <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {formatNumber(selectedVehicle.initialOdometer)} km
+              </span>
+              {latestOdometer > selectedVehicle.initialOdometer && (
+                <span className="block font-mono tabular-nums text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                  +{formatNumber(latestOdometer - selectedVehicle.initialOdometer)} km owned
+                </span>
+              )}
+            </div>
+            <div>
+              <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Accessories &amp; Upgrades
+              </span>
+              <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {formatCurrency(accessoriesTotal)}
+              </span>
+              <span className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                {vehicleAccessories.length} {vehicleAccessories.length === 1 ? 'item' : 'items'}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Dealer / Seller
+              </span>
+              <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] block truncate">
+                {selectedVehicle.purchaseDealer || '—'}
+              </span>
+            </div>
+            <div>
+              <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Plate / VIN
+              </span>
+              <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] block truncate">
+                {selectedVehicle.licensePlate || '—'}
+              </span>
+              {selectedVehicle.vin && (
+                <span className="block font-mono text-[10px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+                  {selectedVehicle.vin}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* Manufacturer Maintenance Plan Schedule Table */}
@@ -935,60 +1309,110 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
 
           {vehiclePlanItems.length > 0 && (
             <div className="print:hidden flex flex-wrap items-center gap-2">
-              {/* Status Filter Segmented Buttons */}
-              <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]">
-                {(
-                  [
-                    { id: 'all', label: `All (${summaryCounts.total})` },
-                    {
-                      id: 'attention',
-                      label: `Action Needed (${summaryCounts.overdue + summaryCounts.dueSoon})`,
-                    },
-                    { id: 'ok', label: `On Track (${summaryCounts.ok})` },
-                  ] as { id: PlanStatusFilter; label: string }[]
-                ).map((tab) => (
+              {!editPlanMode ? (
+                <>
+                  {/* Status Filter Segmented Buttons */}
+                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]">
+                    {(
+                      [
+                        { id: 'all', label: `All (${summaryCounts.total})` },
+                        {
+                          id: 'attention',
+                          label: `Action Needed (${summaryCounts.overdue + summaryCounts.dueSoon})`,
+                        },
+                        { id: 'ok', label: `On Track (${summaryCounts.ok})` },
+                      ] as { id: PlanStatusFilter; label: string }[]
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setStatusFilter(tab.id)}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                          statusFilter === tab.id
+                            ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs font-semibold'
+                            : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Quick Search */}
+                  <div className="relative flex-1 sm:flex-initial min-w-[160px]">
+                    <Search className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter services..."
+                      aria-label="Filter maintenance services"
+                      className="w-full h-9 pl-8 pr-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/70 dark:placeholder:text-[#9FA6A0]/70 focus:outline-none focus:border-[#C96F43]"
+                    />
+                  </div>
+
+                  {planStatuses.some((s) => !s.item.isEnabled) && (
+                    <label className="inline-flex items-center gap-1.5 text-xs text-[#555B55] dark:text-[#9FA6A0] cursor-pointer whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={showDisabled}
+                        onChange={(e) => setShowDisabled(e.target.checked)}
+                        className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                      />
+                      Show paused
+                    </label>
+                  )}
+
                   <button
-                    key={tab.id}
                     type="button"
-                    onClick={() => setStatusFilter(tab.id)}
-                    className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      statusFilter === tab.id
-                        ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs font-semibold'
-                        : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-                    }`}
+                    onClick={enterEditPlanMode}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#181A18] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
                   >
-                    {tab.label}
+                    <Pencil className="w-3.5 h-3.5 text-[#C96F43]" />
+                    Edit Plan / Overrides
                   </button>
-                ))}
-              </div>
-
-              {/* Quick Search */}
-              <div className="relative flex-1 sm:flex-initial min-w-[170px]">
-                <Search className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter services..."
-                  aria-label="Filter maintenance services"
-                  className="w-full h-9 pl-8 pr-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/70 dark:placeholder:text-[#9FA6A0]/70 focus:outline-none focus:border-[#C96F43]"
-                />
-              </div>
-
-              {planStatuses.some((s) => !s.item.isEnabled) && (
-                <label className="inline-flex items-center gap-1.5 text-xs text-[#555B55] dark:text-[#9FA6A0] cursor-pointer whitespace-nowrap">
-                  <input
-                    type="checkbox"
-                    checked={showDisabled}
-                    onChange={(e) => setShowDisabled(e.target.checked)}
-                    className="rounded border-[#D4CEC2] accent-[#C96F43]"
-                  />
-                  Show paused
-                </label>
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditPlanMode(false);
+                      setBulkPlanError('');
+                    }}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingBulkPlan}
+                    onClick={() => void handleSaveBulkPlanEdits()}
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {savingBulkPlan ? 'Saving…' : 'Save Overrides'}
+                  </button>
+                </div>
               )}
             </div>
           )}
         </div>
+
+        {editPlanMode && (
+          <div className="print:hidden rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3.5 py-2.5 text-xs text-[#1A1D1A] dark:text-[#F2EFE9] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span>
+              <strong>Inline Override Mode:</strong> Adjust any km or month interval, pause items,
+              or set an explicit Next Due km / Date override (takes priority over automatic
+              estimates until cleared or logged done).
+            </span>
+            {bulkPlanError && (
+              <span className="font-semibold text-[#B8432E] dark:text-[#F07E68]">
+                {bulkPlanError}
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Empty State: No Plan Applied Yet */}
         {vehiclePlanItems.length === 0 ? (
@@ -1030,6 +1454,13 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             {/* Mobile Stacked Maintenance Plan List (< 768px) */}
             <div className="md:hidden divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
               {filteredPlanStatuses.map((ps) => {
+                const draft = planDrafts[ps.item.id];
+                const presetDefault = findPresetDefaultForItem(ps.item);
+                const hasIntervalDiff = Boolean(
+                  presetDefault &&
+                    (presetDefault.intervalKm !== ps.item.intervalKm ||
+                      presetDefault.intervalMonths !== ps.item.intervalMonths)
+                );
                 const barWidth = Math.max(4, Math.min(100, ps.progressPct));
                 const barColor =
                   ps.status === 'overdue'
@@ -1051,6 +1482,95 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                   : ps.status === 'due_soon'
                   ? 'text-[#C96F43]'
                   : 'text-[#4E5E55] dark:text-[#B5C4BB]';
+
+                if (editPlanMode && draft) {
+                  return (
+                    <div key={ps.item.id} className="py-4 first:pt-1 last:pb-1 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] cursor-pointer min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={draft.isEnabled}
+                            onChange={(e) =>
+                              updatePlanDraft(ps.item.id, { isEnabled: e.target.checked })
+                            }
+                            className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                          />
+                          <span className="truncate">{ps.item.title}</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => resetRowDraftToDefault(ps.item)}
+                          className="text-[11px] font-medium text-[#C96F43] hover:underline inline-flex items-center gap-1 shrink-0"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Reset
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                            Interval (km)
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={draft.intervalKm}
+                            onChange={(e) =>
+                              updatePlanDraft(ps.item.id, { intervalKm: e.target.value })
+                            }
+                            className="w-full h-9 px-2.5 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                            Interval (months)
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            max="240"
+                            value={draft.intervalMonths}
+                            onChange={(e) =>
+                              updatePlanDraft(ps.item.id, { intervalMonths: e.target.value })
+                            }
+                            className="w-full h-9 px-2.5 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                            Override Due (km)
+                          </label>
+                          <input
+                            type="number"
+                            min="1"
+                            placeholder="Auto"
+                            value={draft.overrideNextDueOdometer}
+                            onChange={(e) =>
+                              updatePlanDraft(ps.item.id, {
+                                overrideNextDueOdometer: e.target.value,
+                              })
+                            }
+                            className="w-full h-9 px-2.5 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                            Override Due Date
+                          </label>
+                          <IsoDateInput
+                            value={draft.overrideNextDueDate}
+                            onChange={(val) =>
+                              updatePlanDraft(ps.item.id, { overrideNextDueDate: val })
+                            }
+                            ariaLabel={`Override next due date for ${ps.item.title}`}
+                            className="w-full h-9 px-2.5 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
 
                 return (
                   <div
@@ -1081,6 +1601,9 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                                 {ps.item.intervalMonths} mo
                               </span>
                             </>
+                          )}
+                          {(ps.hasDueOverride || hasIntervalDiff) && (
+                            <span className="text-[#C96F43] font-medium"> · User override</span>
                           )}
                         </p>
                       </div>
@@ -1183,17 +1706,139 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-                    <th className="py-2.5 pr-3">Service Item</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Interval</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Last Completed</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Distance Remaining</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Time / Pace</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
-                    <th className="print:hidden py-2.5 pl-3 text-right whitespace-nowrap">Actions</th>
+                    {editPlanMode ? (
+                      <>
+                        <th className="py-2.5 pr-3">Active / Service</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Interval (km)</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Interval (mo)</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Override Next Due (km)</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Override Next Due Date</th>
+                        <th className="py-2.5 pl-3 text-right whitespace-nowrap">Reset / Full</th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="py-2.5 pr-3">Service Item</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Interval</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Last Completed</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Distance Remaining</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Time / Pace</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
+                        <th className="print:hidden py-2.5 pl-3 text-right whitespace-nowrap">
+                          Actions
+                        </th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
                   {filteredPlanStatuses.map((ps) => {
+                    const draft = planDrafts[ps.item.id];
+                    const presetDefault = findPresetDefaultForItem(ps.item);
+                    const hasIntervalDiff = Boolean(
+                      presetDefault &&
+                        (presetDefault.intervalKm !== ps.item.intervalKm ||
+                          presetDefault.intervalMonths !== ps.item.intervalMonths)
+                    );
+
+                    if (editPlanMode && draft) {
+                      return (
+                        <tr key={ps.item.id} className="align-middle">
+                          <td className="py-2.5 pr-3 max-w-[240px]">
+                            <label className="inline-flex items-center gap-2 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={draft.isEnabled}
+                                onChange={(e) =>
+                                  updatePlanDraft(ps.item.id, { isEnabled: e.target.checked })
+                                }
+                                className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                              />
+                              <span
+                                className={`font-semibold text-xs ${
+                                  draft.isEnabled
+                                    ? 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                                    : 'text-[#555B55] dark:text-[#9FA6A0] line-through'
+                                }`}
+                              >
+                                {ps.item.title}
+                              </span>
+                            </label>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <input
+                              type="number"
+                              min="1"
+                              value={draft.intervalKm}
+                              onChange={(e) =>
+                                updatePlanDraft(ps.item.id, { intervalKm: e.target.value })
+                              }
+                              aria-label={`${ps.item.title} interval km`}
+                              className="w-24 h-8 px-2 rounded-md bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono tabular-nums"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <input
+                              type="number"
+                              min="1"
+                              max="240"
+                              value={draft.intervalMonths}
+                              onChange={(e) =>
+                                updatePlanDraft(ps.item.id, { intervalMonths: e.target.value })
+                              }
+                              aria-label={`${ps.item.title} interval months`}
+                              className="w-20 h-8 px-2 rounded-md bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono tabular-nums"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <input
+                              type="number"
+                              min="1"
+                              placeholder="Auto"
+                              value={draft.overrideNextDueOdometer}
+                              onChange={(e) =>
+                                updatePlanDraft(ps.item.id, {
+                                  overrideNextDueOdometer: e.target.value,
+                                })
+                              }
+                              aria-label={`${ps.item.title} override next due km`}
+                              className="w-28 h-8 px-2 rounded-md bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono tabular-nums"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <IsoDateInput
+                              value={draft.overrideNextDueDate}
+                              onChange={(val) =>
+                                updatePlanDraft(ps.item.id, { overrideNextDueDate: val })
+                              }
+                              ariaLabel={`${ps.item.title} override next due date`}
+                              className="w-36 h-8 px-2 rounded-md bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs"
+                            />
+                          </td>
+                          <td className="py-2.5 pl-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => resetRowDraftToDefault(ps.item)}
+                                title="Clear overrides & reset to manufacturer default"
+                                className="h-8 px-2 rounded-md border border-[#D4CEC2] dark:border-[#343A35] text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] inline-flex items-center gap-1"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                Reset
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditItemModal(ps.item)}
+                                title="Edit title, baseline, keywords, or delete"
+                                className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#D4CEC2] dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    }
+
                     const barWidth = Math.max(4, Math.min(100, ps.progressPct));
                     const barColor =
                       ps.status === 'overdue'
@@ -1246,6 +1891,11 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                               {ps.item.intervalMonths} months
                             </span>
                           )}
+                          {hasIntervalDiff && (
+                            <span className="block font-sans text-[10px] font-medium text-[#C96F43]">
+                              Custom interval
+                            </span>
+                          )}
                         </td>
 
                         <td className="py-3.5 px-3 align-top font-mono tabular-nums text-xs whitespace-nowrap">
@@ -1288,6 +1938,11 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                                   Due at {formatNumber(ps.nextDueOdometer)} km
                                 </span>
                               )}
+                              {ps.item.overrideNextDueOdometer && (
+                                <span className="block font-sans text-[10px] font-medium text-[#C96F43]">
+                                  User override
+                                </span>
+                              )}
                             </>
                           ) : (
                             <span className="font-sans text-[#555B55] dark:text-[#9FA6A0]">
@@ -1319,6 +1974,11 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                                     : `${ps.daysRemaining}d left`}
                                 </span>
                               )}
+                              {ps.item.overrideNextDueDate && (
+                                <span className="block font-sans text-[10px] font-medium text-[#C96F43]">
+                                  User override
+                                </span>
+                              )}
                             </>
                           ) : ps.estimatedDateByUsage ? (
                             <>
@@ -1335,7 +1995,9 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                         </td>
 
                         <td className="py-3.5 px-3 align-top whitespace-nowrap">
-                          <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusTextClass}`}>
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusTextClass}`}
+                          >
                             {ps.status === 'overdue' && ps.item.isEnabled ? (
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                             ) : ps.status === 'due_soon' && ps.item.isEnabled ? (
@@ -1360,7 +2022,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                               type="button"
                               onClick={() => openEditItemModal(ps.item)}
                               aria-label={`Edit ${ps.item.title}`}
-                              title="Edit interval or baseline"
+                              title="Edit interval, baseline, or user override"
                               className="h-8 w-8 inline-flex items-center justify-center rounded-md border border-[#D4CEC2] dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:border-[#87968D] transition-colors"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
@@ -1509,6 +2171,147 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Accessories, Upgrades & Consumables Split Section */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {/* Accessories & Upgrades */}
+        <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-2">
+                <Package className="w-4 h-4 text-[#87968D] shrink-0" />
+                Accessories &amp; Upgrades
+              </h2>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5 font-mono tabular-nums">
+                {vehicleAccessories.length}{' '}
+                {vehicleAccessories.length === 1 ? 'item' : 'items'} ·{' '}
+                {formatCurrency(accessoriesTotal)} invested
+              </p>
+            </div>
+            {onQuickLogExpense && (
+              <button
+                type="button"
+                onClick={() =>
+                  onQuickLogExpense({
+                    vehicleId: selectedVehicle.id,
+                    type: 'operating',
+                    subCategory: 'Accessories/Upgrades',
+                  })
+                }
+                className="print:hidden min-h-[32px] px-2.5 py-1 rounded-md bg-[#C96F43]/15 hover:bg-[#C96F43]/25 text-[#C96F43] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Log Accessory
+              </button>
+            )}
+          </div>
+
+          {vehicleAccessories.length === 0 ? (
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] py-4 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+              No accessories logged yet. Track floor mats, truck canopies, running boards, tonneau
+              covers, racks, and hitches here.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+              {vehicleAccessories.map((exp) => (
+                <div
+                  key={exp.id}
+                  onClick={() => onEditExpense?.(exp)}
+                  className={`py-3 flex items-start justify-between gap-3 text-xs ${
+                    onEditExpense
+                      ? 'cursor-pointer hover:bg-[#EBE7DF]/50 dark:hover:bg-[#1E211F]/60 -mx-2 px-2 rounded-md'
+                      : ''
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      {exp.notes || 'Accessory / Upgrade'}
+                    </p>
+                    <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5 font-mono tabular-nums">
+                      {exp.date}
+                      {exp.odometer > 0 ? ` · ${formatNumber(exp.odometer)} km` : ''}
+                      {exp.brand ? ` · ${exp.brand}` : ''}
+                      {exp.vendor ? ` · ${exp.vendor}` : ''}
+                    </p>
+                  </div>
+                  <span className="font-mono font-semibold tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] shrink-0">
+                    {formatCurrency(exp.totalCost, exp.currency || 'CAD')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Consumables (Wiper Blades, Washer Fluid, Bulbs, Filters) */}
+        <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-2">
+                <Droplets className="w-4 h-4 text-[#87968D] shrink-0" />
+                Consumables Log
+              </h2>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5 font-mono tabular-nums">
+                {vehicleConsumables.length}{' '}
+                {vehicleConsumables.length === 1 ? 'entry' : 'entries'} ·{' '}
+                {formatCurrency(consumablesTotal)} spent
+              </p>
+            </div>
+            {onQuickLogExpense && (
+              <button
+                type="button"
+                onClick={() =>
+                  onQuickLogExpense({
+                    vehicleId: selectedVehicle.id,
+                    type: 'maintenance',
+                    subCategory: 'Consumables',
+                  })
+                }
+                className="print:hidden min-h-[32px] px-2.5 py-1 rounded-md bg-[#C96F43]/15 hover:bg-[#C96F43]/25 text-[#C96F43] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Log Consumable
+              </button>
+            )}
+          </div>
+
+          {vehicleConsumables.length === 0 ? (
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] py-4 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+              No consumables logged yet. Track wiper blades, washer fluid, bulbs, air filters, and
+              fob batteries with optional replacement reminders.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+              {vehicleConsumables.map((exp) => (
+                <div
+                  key={exp.id}
+                  onClick={() => onEditExpense?.(exp)}
+                  className={`py-3 flex items-start justify-between gap-3 text-xs ${
+                    onEditExpense
+                      ? 'cursor-pointer hover:bg-[#EBE7DF]/50 dark:hover:bg-[#1E211F]/60 -mx-2 px-2 rounded-md'
+                      : ''
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      {exp.notes || 'Consumable'}
+                    </p>
+                    <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5 font-mono tabular-nums">
+                      {exp.date}
+                      {exp.odometer > 0 ? ` · ${formatNumber(exp.odometer)} km` : ''}
+                      {exp.vendor ? ` · ${exp.vendor}` : ''}
+                      {exp.nextDueDate ? ` · Next ${exp.nextDueDate}` : ''}
+                    </p>
+                  </div>
+                  <span className="font-mono font-semibold tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] shrink-0">
+                    {formatCurrency(exp.totalCost, exp.currency || 'CAD')}
+                  </span>
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -1823,6 +2626,58 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                   />
                 </div>
 
+                {/* Explicit User Overrides */}
+                <div className="sm:col-span-2 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      User Due Overrides (Optional)
+                    </span>
+                    {(itemOverrideNextOdo || itemOverrideNextDate) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setItemOverrideNextOdo('');
+                          setItemOverrideNextDate('');
+                        }}
+                        className="text-[11px] font-medium text-[#C96F43] hover:underline"
+                      >
+                        Clear Overrides
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    Explicitly pin the next due odometer or date. Overrides take top priority over
+                    automatic interval calculations until cleared or logged done.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                        Override Next Due Odometer (km)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={itemOverrideNextOdo}
+                        onChange={(e) => setItemOverrideNextOdo(e.target.value)}
+                        placeholder="Auto-calculated if blank"
+                        className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                        Override Next Due Date
+                      </label>
+                      <IsoDateInput
+                        value={itemOverrideNextDate}
+                        onChange={setItemOverrideNextDate}
+                        ariaLabel="Override next due date"
+                        className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
                     Auto-Match Keywords (comma-separated)
@@ -1855,22 +2710,40 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
-                {editingItem ? (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await removeMaintenancePlanItem(editingItem.id);
-                      setItemModalOpen(false);
-                    }}
-                    className="min-h-[38px] px-3 py-2 rounded-lg text-xs font-semibold text-[#B8432E] dark:text-[#F07E68] hover:bg-[#B8432E]/10 inline-flex items-center gap-1.5"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete
-                  </button>
-                ) : (
-                  <span />
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                <div className="flex items-center gap-2">
+                  {editingItem && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await removeMaintenancePlanItem(editingItem.id);
+                        setItemModalOpen(false);
+                      }}
+                      className="min-h-[38px] px-3 py-2 rounded-lg text-xs font-semibold text-[#B8432E] dark:text-[#F07E68] hover:bg-[#B8432E]/10 inline-flex items-center gap-1.5"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete
+                    </button>
+                  )}
+                  {editingItem && findPresetDefaultForItem(editingItem) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const def = findPresetDefaultForItem(editingItem);
+                        if (!def) return;
+                        setItemIntervalKm(def.intervalKm ? String(def.intervalKm) : '');
+                        setItemIntervalMonths(def.intervalMonths ? String(def.intervalMonths) : '');
+                        setItemOverrideNextOdo('');
+                        setItemOverrideNextDate('');
+                        setItemEnabled(true);
+                      }}
+                      className="min-h-[38px] px-3 py-2 rounded-lg text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] inline-flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset Default
+                    </button>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -2073,6 +2946,177 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                 >
                   <CalendarClock className="w-3.5 h-3.5" />
                   {savingSvc ? 'Recording…' : 'Save Service & Reset Interval'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: Edit Vehicle Purchase & Ownership Info */}
+      {purchaseModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="purchase-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+        >
+          <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#D4CEC2] dark:border-[#343A35] flex items-center justify-between gap-3">
+              <div>
+                <h2
+                  id="purchase-modal-title"
+                  className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
+                >
+                  Purchase &amp; Ownership Details
+                </h2>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                  {selectedVehicle.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPurchaseModalOpen(false)}
+                aria-label="Close modal"
+                className="p-2 rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePurchaseInfo} className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Purchase Date (yyyy-mm-dd)
+                  </label>
+                  <IsoDateInput
+                    value={pDate}
+                    onChange={(val) => {
+                      setPDate(val);
+                      if (!pOdoDate && val) setPOdoDate(val);
+                    }}
+                    ariaLabel="Purchase date"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                      Purchase Price
+                    </label>
+                    <div className="inline-flex rounded bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+                      {CURRENCY_CODES.map((code) => (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => setPCurrency(code)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                            pCurrency === code
+                              ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                              : 'text-[#555B55] dark:text-[#9FA6A0]'
+                          }`}
+                        >
+                          {code}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="e.g. 68950"
+                    value={pPrice}
+                    onChange={(e) => setPPrice(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Purchase / Starting Odometer (km)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={pOdo}
+                    onChange={(e) => setPOdo(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Starting Odometer Date
+                  </label>
+                  <IsoDateInput
+                    value={pOdoDate}
+                    onChange={setPOdoDate}
+                    ariaLabel="Starting odometer baseline date"
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Dealer / Private Seller
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    placeholder="e.g. OpenRoad Toyota or Private Sale"
+                    value={pDealer}
+                    onChange={(e) => setPDealer(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    VIN
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={24}
+                    placeholder="17-character VIN"
+                    value={pVin}
+                    onChange={(e) => setPVin(e.target.value.toUpperCase())}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono uppercase text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    License Plate
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={20}
+                    placeholder="e.g. TRD-26T"
+                    value={pPlate}
+                    onChange={(e) => setPPlate(e.target.value.toUpperCase())}
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono uppercase text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                <button
+                  type="button"
+                  onClick={() => setPurchaseModalOpen(false)}
+                  className="min-h-[38px] px-4 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPurchase}
+                  className="min-h-[38px] px-4 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-xs font-semibold"
+                >
+                  {savingPurchase ? 'Saving…' : 'Save Purchase Info'}
                 </button>
               </div>
             </form>

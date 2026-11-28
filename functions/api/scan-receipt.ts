@@ -23,7 +23,7 @@ Analyze the attached receipt photo or PDF document (fuel receipt, mechanic/deale
 Rules:
 - date: Transaction date in YYYY-MM-DD format if visible, else null.
 - type: One of "fuel", "maintenance", "insurance", or "operating".
-- subCategory: For maintenance use one of ["Oil Change","Tires","Brakes","Scheduled Service","Repairs","Parts/DIY","Inspection","Other"]. For insurance use "Insurance". For operating use one of ["Registration/Licensing","Parking/Tolls","Car Wash","Accessories/Upgrades","Other"]. For fuel set null.
+- subCategory: For maintenance use one of ["Oil Change","Tires","Brakes","Scheduled Service","Consumables","Repairs","Parts/DIY","Inspection","Other"] (use "Consumables" for wiper blades, washer fluid, bulbs, air/cabin filters, key fob batteries, or DEF). For insurance use "Insurance". For operating use one of ["Registration/Licensing","Parking/Tolls","Car Wash","Accessories/Upgrades","Other"] (use "Accessories/Upgrades" for floor mats, truck canopies, running boards, tonneau covers, roof racks, mud flaps, hitches, or dash cams). For fuel set null.
 - odometer: Integer odometer reading in km if printed on the receipt/work order (if printed in miles, note that in notes), else null.
 - totalCost: Final total amount paid as a decimal number (including taxes), else null.
 - currency: "CAD" or "USD" if detectable from address/taxes (GST/PST/HST -> CAD), else "CAD".

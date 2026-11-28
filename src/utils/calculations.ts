@@ -928,9 +928,15 @@ export function calculateVehicleMaintenancePlanStatuses(
     const lastDoneOdometer = winner ? winner.odo : null;
     const lastDoneDate = winner ? winner.date : null;
 
-    // 4. Compute Next Due Odometer & km remaining
+    // 4. Compute Next Due Odometer & km remaining (explicit user override takes top precedence)
+    const hasOdoOverride =
+      typeof item.overrideNextDueOdometer === 'number' &&
+      Number.isFinite(item.overrideNextDueOdometer) &&
+      item.overrideNextDueOdometer >= 1;
     let nextDueOdometer: number | null = null;
-    if (winner?.explicitNextOdo && winner.explicitNextOdo >= 1) {
+    if (hasOdoOverride) {
+      nextDueOdometer = Math.round(item.overrideNextDueOdometer!);
+    } else if (winner?.explicitNextOdo && winner.explicitNextOdo >= 1) {
       nextDueOdometer = Math.round(winner.explicitNextOdo);
     } else if (item.intervalKm && item.intervalKm >= 1) {
       if (lastDoneOdometer !== null) {
@@ -950,9 +956,14 @@ export function calculateVehicleMaintenancePlanStatuses(
     const kmRemaining =
       nextDueOdometer !== null ? Math.round(nextDueOdometer - latestOdo) : null;
 
-    // 5. Compute Next Due Date & days remaining
+    // 5. Compute Next Due Date & days remaining (explicit user override takes top precedence)
+    const hasDateOverride = Boolean(
+      item.overrideNextDueDate && /^\d{4}-\d{2}-\d{2}$/.test(item.overrideNextDueDate)
+    );
     let nextDueDate: string | null = null;
-    if (winner?.explicitNextDate) {
+    if (hasDateOverride) {
+      nextDueDate = item.overrideNextDueDate!;
+    } else if (winner?.explicitNextDate) {
       nextDueDate = winner.explicitNextDate;
     } else if (item.intervalMonths && item.intervalMonths >= 1 && lastDoneDate) {
       nextDueDate = addMonthsToIsoDate(lastDoneDate, item.intervalMonths);
@@ -1013,6 +1024,7 @@ export function calculateVehicleMaintenancePlanStatuses(
       estimatedDateByUsage,
       progressPct,
       status,
+      hasDueOverride: hasOdoOverride || hasDateOverride,
     };
   });
 }
@@ -1693,19 +1705,34 @@ export function exportVehicleReportToCsv(
   planStatuses: MaintenancePlanItemStatus[],
   maintenanceExpenses: Expense[],
   tireSets: TireSet[],
-  tireEvents: TireEvent[]
+  tireEvents: TireEvent[],
+  accessoriesExpenses: Expense[] = []
 ): string {
   const reportDate = new Date().toISOString().slice(0, 10);
+  const accessoriesTotal = accessoriesExpenses.reduce((sum, e) => sum + e.totalCost, 0);
   const summaryRows: (string | number)[][] = [
     ['RigStats Vehicle Health & Maintenance Report'],
     ['Generated On', reportDate],
     ['Vehicle', vehicle.name],
     ['Year / Make / Model', `${vehicle.year} ${vehicle.make} ${vehicle.model}`],
+    ['Purchase Date', vehicle.purchaseDate || ''],
+    [
+      'Purchase Price',
+      typeof vehicle.purchasePrice === 'number'
+        ? `${vehicle.purchasePrice.toFixed(2)} ${vehicle.purchaseCurrency || 'CAD'}`
+        : '',
+    ],
+    ['Dealer / Seller', vehicle.purchaseDealer || ''],
+    ['Purchase / Starting Odometer (km)', vehicle.initialOdometer],
     ['Current Odometer (km)', latestOdometer],
+    ['Distance Driven Since Purchase (km)', Math.max(0, latestOdometer - vehicle.initialOdometer)],
+    ['VIN', vehicle.vin || ''],
+    ['License Plate', vehicle.licensePlate || ''],
     ['Fuel Type', vehicle.fuelType],
     ['Tracked Distance (km)', Math.round(kpis.totalDistanceKm)],
-    ['Lifetime Spend', kpis.totalSpend.toFixed(2)],
-    ['Maintenance Spend', kpis.maintenanceSpend.toFixed(2)],
+    ['Lifetime Operating Spend', kpis.totalSpend.toFixed(2)],
+    ['Maintenance & Consumables Spend', kpis.maintenanceSpend.toFixed(2)],
+    ['Accessories & Upgrades Spend', accessoriesTotal.toFixed(2)],
     ['Fuel Spend', kpis.fuelSpend.toFixed(2)],
     ['Avg Fuel Economy (L/100km)', kpis.avgLPer100Km !== null ? kpis.avgLPer100Km.toFixed(2) : ''],
     ['Total Cost per km', kpis.totalCostPerKm !== null ? kpis.totalCostPerKm.toFixed(3) : ''],
@@ -1715,6 +1742,7 @@ export function exportVehicleReportToCsv(
       'Service Item',
       'Category',
       'Status',
+      'User_Override',
       'Interval_km',
       'Interval_Months',
       'Last_Done_Date',
@@ -1732,6 +1760,7 @@ export function exportVehicleReportToCsv(
         s.item.title,
         s.item.subCategory,
         s.status === 'overdue' ? 'Overdue' : s.status === 'due_soon' ? 'Due Soon' : 'On Track',
+        s.hasDueOverride ? 'Yes' : 'No',
         s.item.intervalKm ?? '',
         s.item.intervalMonths ?? '',
         s.lastDoneDate ?? '',
@@ -1742,6 +1771,20 @@ export function exportVehicleReportToCsv(
         s.daysRemaining ?? '',
         s.estimatedDateByUsage ?? '',
         s.item.notes,
+      ]),
+    [],
+    ['ACCESSORIES & UPGRADES'],
+    ['Date', 'Odometer_km', 'Vendor', 'Brand', 'Cost', 'Currency', 'Notes'],
+    ...[...accessoriesExpenses]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .map((e) => [
+        e.date,
+        e.odometer,
+        e.vendor,
+        e.brand || '',
+        e.totalCost.toFixed(2),
+        e.currency || 'CAD',
+        e.notes,
       ]),
     [],
     ['TIRE SETS'],
@@ -1761,7 +1804,7 @@ export function exportVehicleReportToCsv(
         ];
       }),
     [],
-    ['MAINTENANCE SERVICE HISTORY'],
+    ['MAINTENANCE & CONSUMABLES HISTORY'],
     [
       'Date',
       'Odometer_km',

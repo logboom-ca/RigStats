@@ -15,6 +15,27 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '0.4.3',
+    date: '2026-11-28',
+    title: 'Vehicle Purchase Details, Accessories & Consumables, and Editable Plan Overrides',
+    summary:
+      'Track vehicle purchase date, price, dealer, odometer, VIN, and plate; log accessories (mats, canopies, running boards) and consumables (wiper blades, fluids, bulbs) with 1-tap presets; and edit maintenance schedules inline with custom user overrides.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Vehicle purchase & ownership records (Purchase Date, Purchase Price in CAD/USD, Purchase Odometer, Dealer/Seller, VIN, and License Plate) in Settings, Vehicle Report dossier, CSV export, and Cloudflare D1 sync.',
+      },
+      {
+        category: 'Added',
+        text: 'Dedicated Consumables maintenance category (wiper blades, washer fluid, bulbs, air filters, batteries) with interval/warranty reminders, 1-tap quick-fill presets for Accessories/Upgrades & Consumables, and a Vehicle Report Build & Consumables summary.',
+      },
+      {
+        category: 'Added',
+        text: 'Editable Maintenance Plan mode with explicit user overrides for Next Due Odometer and Next Due Date, inline interval & pause controls, and 1-click reset back to manufacturer defaults.',
+      },
+    ],
+  },
+  {
     version: '0.4.2',
     date: '2026-11-28',
     title: 'Browser Popup Maintenance Notifications',

@@ -12,12 +12,20 @@ interface VehicleRow {
   color: string;
   initialOdometer: number;
   initialOdometerDate: string | null;
+  purchaseDate: string | null;
+  purchasePrice: number | null;
+  purchaseCurrency: string | null;
+  purchaseDealer: string | null;
+  vin: string | null;
+  licensePlate: string | null;
   isActive: number;
   createdAt: string;
   updatedAt: string;
 }
 
 const VALID_FUEL_GRADES = new Set(['Regular', 'Mid', 'Premium', 'Diesel']);
+const VALID_CURRENCIES = new Set(['CAD', 'USD']);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function onRequestGet(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
@@ -40,6 +48,18 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     color: row.color || '#87968D',
     initialOdometer: Number(row.initialOdometer) || 0,
     ...(row.initialOdometerDate ? { initialOdometerDate: row.initialOdometerDate } : {}),
+    ...(row.purchaseDate ? { purchaseDate: row.purchaseDate } : {}),
+    ...(row.purchasePrice !== null &&
+    row.purchasePrice !== undefined &&
+    Number.isFinite(Number(row.purchasePrice))
+      ? { purchasePrice: Number(Number(row.purchasePrice).toFixed(2)) }
+      : {}),
+    ...(row.purchaseCurrency && VALID_CURRENCIES.has(row.purchaseCurrency)
+      ? { purchaseCurrency: row.purchaseCurrency }
+      : {}),
+    ...(row.purchaseDealer ? { purchaseDealer: row.purchaseDealer } : {}),
+    ...(row.vin ? { vin: row.vin } : {}),
+    ...(row.licensePlate ? { licensePlate: row.licensePlate } : {}),
     isActive: row.isActive !== 0,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -98,8 +118,35 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       typeof v.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v.color) ? v.color : '#87968D';
     const initialOdometer = Math.max(0, Math.round(Number(v.initialOdometer) || 0));
     const initialOdometerDate =
-      typeof v.initialOdometerDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.initialOdometerDate)
-        ? v.initialOdometerDate
+      typeof v.initialOdometerDate === 'string' && ISO_DATE_RE.test(v.initialOdometerDate.trim())
+        ? v.initialOdometerDate.trim()
+        : null;
+    const purchaseDate =
+      typeof v.purchaseDate === 'string' && ISO_DATE_RE.test(v.purchaseDate.trim())
+        ? v.purchaseDate.trim()
+        : null;
+    const rawPrice =
+      v.purchasePrice !== undefined && v.purchasePrice !== null && v.purchasePrice !== ''
+        ? Number(v.purchasePrice)
+        : NaN;
+    const purchasePrice =
+      Number.isFinite(rawPrice) && rawPrice >= 0 && rawPrice <= 10_000_000
+        ? Number(rawPrice.toFixed(2))
+        : null;
+    const purchaseCurrency = VALID_CURRENCIES.has(String(v.purchaseCurrency))
+      ? String(v.purchaseCurrency)
+      : 'CAD';
+    const purchaseDealer =
+      typeof v.purchaseDealer === 'string' && v.purchaseDealer.trim()
+        ? v.purchaseDealer.trim().slice(0, 100)
+        : null;
+    const vin =
+      typeof v.vin === 'string' && v.vin.trim()
+        ? v.vin.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24) || null
+        : null;
+    const licensePlate =
+      typeof v.licensePlate === 'string' && v.licensePlate.trim()
+        ? v.licensePlate.trim().toUpperCase().slice(0, 20)
         : null;
     const isActive = v.isActive === false ? 0 : 1;
     const createdAt = typeof v.createdAt === 'string' && v.createdAt ? v.createdAt : now;
@@ -109,8 +156,10 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       context.env.DB.prepare(
         `INSERT INTO vehicles (
           id, householdId, name, year, make, model, fuelType, color,
-          initialOdometer, initialOdometerDate, isActive, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          initialOdometer, initialOdometerDate,
+          purchaseDate, purchasePrice, purchaseCurrency, purchaseDealer, vin, licensePlate,
+          isActive, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           year = excluded.year,
@@ -120,6 +169,12 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           color = excluded.color,
           initialOdometer = excluded.initialOdometer,
           initialOdometerDate = excluded.initialOdometerDate,
+          purchaseDate = excluded.purchaseDate,
+          purchasePrice = excluded.purchasePrice,
+          purchaseCurrency = excluded.purchaseCurrency,
+          purchaseDealer = excluded.purchaseDealer,
+          vin = excluded.vin,
+          licensePlate = excluded.licensePlate,
           isActive = excluded.isActive,
           updatedAt = excluded.updatedAt
         WHERE vehicles.householdId = excluded.householdId`
@@ -134,6 +189,12 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         color,
         initialOdometer,
         initialOdometerDate,
+        purchaseDate,
+        purchasePrice,
+        purchaseCurrency,
+        purchaseDealer,
+        vin,
+        licensePlate,
         isActive,
         createdAt,
         updatedAt

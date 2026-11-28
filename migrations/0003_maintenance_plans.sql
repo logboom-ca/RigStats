@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS maintenance_plans (
   intervalMonths INTEGER,
   lastDoneOdometer INTEGER,
   lastDoneDate TEXT,
+  overrideNextDueOdometer INTEGER,
+  overrideNextDueDate TEXT,
   matchKeywords TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
   isEnabled INTEGER NOT NULL DEFAULT 1,

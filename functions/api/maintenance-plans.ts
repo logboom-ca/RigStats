@@ -12,6 +12,8 @@ interface MaintenancePlanRow {
   intervalMonths: number | null;
   lastDoneOdometer: number | null;
   lastDoneDate: string | null;
+  overrideNextDueOdometer: number | null;
+  overrideNextDueDate: string | null;
   matchKeywords: string;
   notes: string;
   isEnabled: number;
@@ -68,6 +70,14 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       : {}),
     ...(row.lastDoneDate && ISO_DATE_RE.test(row.lastDoneDate)
       ? { lastDoneDate: row.lastDoneDate }
+      : {}),
+    ...(row.overrideNextDueOdometer !== null &&
+    row.overrideNextDueOdometer !== undefined &&
+    Number(row.overrideNextDueOdometer) >= 1
+      ? { overrideNextDueOdometer: Math.round(Number(row.overrideNextDueOdometer)) }
+      : {}),
+    ...(row.overrideNextDueDate && ISO_DATE_RE.test(row.overrideNextDueDate)
+      ? { overrideNextDueDate: row.overrideNextDueDate }
       : {}),
     matchKeywords: row.matchKeywords || '',
     notes: row.notes || '',
@@ -145,6 +155,14 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       typeof r.lastDoneDate === 'string' && ISO_DATE_RE.test(r.lastDoneDate.trim())
         ? r.lastDoneDate.trim()
         : null;
+    const overrideNextDueOdometer = parseOptionalPositiveInt(
+      r.overrideNextDueOdometer,
+      10_000_000
+    );
+    const overrideNextDueDate =
+      typeof r.overrideNextDueDate === 'string' && ISO_DATE_RE.test(r.overrideNextDueDate.trim())
+        ? r.overrideNextDueDate.trim()
+        : null;
     const matchKeywords = String(r.matchKeywords || '').trim().slice(0, 240);
     const notes = String(r.notes || '').trim().slice(0, 500);
     const isEnabled = r.isEnabled === false || r.isEnabled === 0 ? 0 : 1;
@@ -157,8 +175,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         `INSERT INTO maintenance_plans (
           id, householdId, vehicleId, presetId, title, subCategory,
           intervalKm, intervalMonths, lastDoneOdometer, lastDoneDate,
+          overrideNextDueOdometer, overrideNextDueDate,
           matchKeywords, notes, isEnabled, sortOrder, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleId = excluded.vehicleId,
           presetId = excluded.presetId,
@@ -168,6 +187,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           intervalMonths = excluded.intervalMonths,
           lastDoneOdometer = excluded.lastDoneOdometer,
           lastDoneDate = excluded.lastDoneDate,
+          overrideNextDueOdometer = excluded.overrideNextDueOdometer,
+          overrideNextDueDate = excluded.overrideNextDueDate,
           matchKeywords = excluded.matchKeywords,
           notes = excluded.notes,
           isEnabled = excluded.isEnabled,
@@ -185,6 +206,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         intervalMonths,
         lastDoneOdometer,
         lastDoneDate,
+        overrideNextDueOdometer,
+        overrideNextDueDate,
         matchKeywords,
         notes,
         isEnabled,

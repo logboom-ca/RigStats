@@ -31,6 +31,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import {
   calculateUpcomingMaintenanceAlerts,
   exportExpensesToCsv,
+  formatCurrency,
   triggerFileDownload,
 } from '../utils/calculations';
 import {
@@ -46,7 +47,13 @@ import {
   type NotificationPermissionState,
 } from '../services/maintenanceNotifications';
 import { APP_VERSION, LATEST_RELEASE } from '../data/changelog';
-import { FUEL_GRADES, type FuelGrade, type Vehicle } from '../types';
+import {
+  CURRENCY_CODES,
+  FUEL_GRADES,
+  type CurrencyCode,
+  type FuelGrade,
+  type Vehicle,
+} from '../types';
 
 const VEHICLE_SWATCHES = ['#C96F43', '#87968D', '#5C6B63', '#A89F91', '#946B54', '#4B5A53'];
 
@@ -279,6 +286,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
   const [vFuel, setVFuel] = useState<FuelGrade>('Regular');
   const [vOdo, setVOdo] = useState('0');
   const [vOdoDate, setVOdoDate] = useState('');
+  const [vPurchaseDate, setVPurchaseDate] = useState('');
+  const [vPurchasePrice, setVPurchasePrice] = useState('');
+  const [vPurchaseCurrency, setVPurchaseCurrency] = useState<CurrencyCode>('CAD');
+  const [vPurchaseDealer, setVPurchaseDealer] = useState('');
+  const [vVin, setVVin] = useState('');
+  const [vLicensePlate, setVLicensePlate] = useState('');
   const [vColor, setVColor] = useState(VEHICLE_SWATCHES[2]);
   const [savingVeh, setSavingVeh] = useState(false);
 
@@ -292,6 +305,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     setVFuel(veh.fuelType);
     setVOdo(String(veh.initialOdometer));
     setVOdoDate(veh.initialOdometerDate || '');
+    setVPurchaseDate(veh.purchaseDate || '');
+    setVPurchasePrice(
+      typeof veh.purchasePrice === 'number' ? String(veh.purchasePrice) : ''
+    );
+    setVPurchaseCurrency(veh.purchaseCurrency || 'CAD');
+    setVPurchaseDealer(veh.purchaseDealer || '');
+    setVVin(veh.vin || '');
+    setVLicensePlate(veh.licensePlate || '');
     setVColor(veh.color);
   };
 
@@ -305,6 +326,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     setVFuel('Regular');
     setVOdo('0');
     setVOdoDate('');
+    setVPurchaseDate('');
+    setVPurchasePrice('');
+    setVPurchaseCurrency('CAD');
+    setVPurchaseDealer('');
+    setVVin('');
+    setVLicensePlate('');
     setVColor(VEHICLE_SWATCHES[2]);
   };
 
@@ -313,6 +340,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     const yearNum = parseInt(vYear, 10) || new Date().getFullYear();
     const displayName = vName.trim() || `${yearNum} ${vMake.trim()} ${vModel.trim()}`.trim();
     if (!displayName) return;
+
+    const parsedPurchasePrice =
+      vPurchasePrice.trim() !== '' && Number.isFinite(Number(vPurchasePrice))
+        ? Math.max(0, Number(Number(vPurchasePrice).toFixed(2)))
+        : undefined;
+    const trimmedPurchaseDate = vPurchaseDate.trim() || undefined;
+    const trimmedOdoDate = vOdoDate.trim() || trimmedPurchaseDate || undefined;
 
     setSavingVeh(true);
     try {
@@ -323,8 +357,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
         model: vModel.trim() || displayName,
         fuelType: vFuel,
         color: vColor,
-        initialOdometer: parseInt(vOdo, 10) || 0,
-        initialOdometerDate: vOdoDate.trim() || undefined,
+        initialOdometer: Math.max(0, parseInt(vOdo, 10) || 0),
+        initialOdometerDate: trimmedOdoDate,
+        purchaseDate: trimmedPurchaseDate,
+        purchasePrice: parsedPurchasePrice,
+        purchaseCurrency: parsedPurchasePrice !== undefined ? vPurchaseCurrency : undefined,
+        purchaseDealer: vPurchaseDealer.trim() || undefined,
+        vin: vVin.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24) || undefined,
+        licensePlate: vLicensePlate.trim().toUpperCase().slice(0, 20) || undefined,
         isActive: true,
       };
       if (editingVehicleId) {
@@ -692,8 +732,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
                     <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
                       {veh.year} {veh.make} {veh.model} · {veh.fuelType} · Start{' '}
                       {veh.initialOdometer.toLocaleString()} km
-                      {veh.initialOdometerDate ? ` (${veh.initialOdometerDate})` : ''}
+                      {veh.licensePlate ? ` · Plate ${veh.licensePlate}` : ''}
                     </p>
+                    {(veh.purchaseDate || typeof veh.purchasePrice === 'number' || veh.purchaseDealer) && (
+                      <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums mt-0.5 truncate">
+                        {[
+                          veh.purchaseDate ? `Purchased ${veh.purchaseDate}` : null,
+                          typeof veh.purchasePrice === 'number'
+                            ? formatCurrency(veh.purchasePrice, veh.purchaseCurrency || 'CAD')
+                            : null,
+                          veh.purchaseDealer || null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -796,7 +849,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
               </div>
               <div>
                 <label className="block text-xs text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                  Starting Odometer (km)
+                  Purchase / Starting Odometer (km)
                 </label>
                 <input
                   type="number"
@@ -816,6 +869,100 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
                   onChange={setVOdoDate}
                   className={inputClass}
                 />
+              </div>
+            </div>
+
+            {/* Purchase & Ownership Metadata */}
+            <div className="pt-3 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 space-y-2.5">
+              <p className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                Purchase &amp; Ownership Details (Optional)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Purchase Date (yyyy-mm-dd)
+                  </label>
+                  <IsoDateInput
+                    ariaLabel="Vehicle Purchase Date (yyyy-mm-dd)"
+                    value={vPurchaseDate}
+                    onChange={(val) => {
+                      setVPurchaseDate(val);
+                      if (!vOdoDate && val) setVOdoDate(val);
+                    }}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                      Purchase Price
+                    </label>
+                    <div className="inline-flex rounded bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+                      {CURRENCY_CODES.map((code) => (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => setVPurchaseCurrency(code)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                            vPurchaseCurrency === code
+                              ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                              : 'text-[#555B55] dark:text-[#9FA6A0]'
+                          }`}
+                        >
+                          {code}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="e.g. 68950"
+                    value={vPurchasePrice}
+                    onChange={(e) => setVPurchasePrice(e.target.value)}
+                    className={`${inputClass} font-mono tabular-nums`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Dealer / Seller
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    placeholder="e.g. OpenRoad Toyota or Private Sale"
+                    value={vPurchaseDealer}
+                    onChange={(e) => setVPurchaseDealer(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    VIN
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={24}
+                    placeholder="17-character VIN"
+                    value={vVin}
+                    onChange={(e) => setVVin(e.target.value.toUpperCase())}
+                    className={`${inputClass} font-mono uppercase`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    License Plate
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={20}
+                    placeholder="e.g. TRD-26T"
+                    value={vLicensePlate}
+                    onChange={(e) => setVLicensePlate(e.target.value.toUpperCase())}
+                    className={`${inputClass} font-mono uppercase`}
+                  />
+                </div>
               </div>
             </div>
 

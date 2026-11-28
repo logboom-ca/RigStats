@@ -178,7 +178,7 @@ Analyze the attached receipt photo or PDF document (fuel receipt, mechanic/deale
 Rules:
 - date: Transaction date in YYYY-MM-DD format if visible, else null.
 - type: One of "fuel", "maintenance", "insurance", or "operating".
-- subCategory: For maintenance use one of ["Oil Change","Tires","Brakes","Scheduled Service","Repairs","Parts/DIY","Inspection","Other"]. For insurance use "Insurance". For operating use one of ["Registration/Licensing","Parking/Tolls","Car Wash","Accessories/Upgrades","Other"]. For fuel set null.
+- subCategory: For maintenance use one of ["Oil Change","Tires","Brakes","Scheduled Service","Consumables","Repairs","Parts/DIY","Inspection","Other"] (use "Consumables" for wiper blades, washer fluid, bulbs, air/cabin filters, key fob batteries, or DEF). For insurance use "Insurance". For operating use one of ["Registration/Licensing","Parking/Tolls","Car Wash","Accessories/Upgrades","Other"] (use "Accessories/Upgrades" for floor mats, truck canopies, running boards, tonneau covers, roof racks, mud flaps, hitches, or dash cams). For fuel set null.
 - odometer: Integer odometer reading in km if printed on the receipt/work order, else null.
 - totalCost: Final total amount paid as a decimal number (including taxes), else null.
 - currency: "CAD" or "USD" if detectable, else "CAD".
@@ -293,6 +293,15 @@ async function startServer() {
             continue;
           }
 
+          const rawPrice =
+            v.purchasePrice !== undefined && v.purchasePrice !== null && v.purchasePrice !== ''
+              ? Number(v.purchasePrice)
+              : NaN;
+          const cleanVin =
+            typeof v.vin === 'string' && v.vin.trim()
+              ? v.vin.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24)
+              : '';
+
           const record: Record<string, unknown> = {
             id: v.id,
             householdId,
@@ -307,8 +316,24 @@ async function startServer() {
                 : '#87968D',
             initialOdometer: Math.max(0, Math.round(Number(v.initialOdometer) || 0)),
             ...(typeof v.initialOdometerDate === 'string' &&
-            /^\d{4}-\d{2}-\d{2}$/.test(v.initialOdometerDate)
-              ? { initialOdometerDate: v.initialOdometerDate }
+            ISO_DATE_RE.test(v.initialOdometerDate.trim())
+              ? { initialOdometerDate: v.initialOdometerDate.trim() }
+              : {}),
+            ...(typeof v.purchaseDate === 'string' && ISO_DATE_RE.test(v.purchaseDate.trim())
+              ? { purchaseDate: v.purchaseDate.trim() }
+              : {}),
+            ...(Number.isFinite(rawPrice) && rawPrice >= 0 && rawPrice <= 10_000_000
+              ? { purchasePrice: Number(rawPrice.toFixed(2)) }
+              : {}),
+            ...(VALID_CURRENCIES.has(String(v.purchaseCurrency))
+              ? { purchaseCurrency: String(v.purchaseCurrency) }
+              : {}),
+            ...(typeof v.purchaseDealer === 'string' && v.purchaseDealer.trim()
+              ? { purchaseDealer: v.purchaseDealer.trim().slice(0, 100) }
+              : {}),
+            ...(cleanVin ? { vin: cleanVin } : {}),
+            ...(typeof v.licensePlate === 'string' && v.licensePlate.trim()
+              ? { licensePlate: v.licensePlate.trim().toUpperCase().slice(0, 20) }
               : {}),
             isActive: v.isActive !== false,
             createdAt: typeof v.createdAt === 'string' && v.createdAt ? v.createdAt : now,
@@ -945,6 +970,17 @@ async function startServer() {
               ? Math.min(5_000_000, Math.round(lastOdoRaw))
               : undefined;
 
+          const overrideOdoRaw =
+            r.overrideNextDueOdometer !== undefined &&
+            r.overrideNextDueOdometer !== null &&
+            r.overrideNextDueOdometer !== ''
+              ? Number(r.overrideNextDueOdometer)
+              : NaN;
+          const overrideNextDueOdometer =
+            Number.isFinite(overrideOdoRaw) && overrideOdoRaw >= 1
+              ? Math.min(10_000_000, Math.round(overrideOdoRaw))
+              : undefined;
+
           const record: Record<string, unknown> = {
             id: r.id,
             householdId,
@@ -961,6 +997,11 @@ async function startServer() {
             ...(lastDoneOdometer !== undefined ? { lastDoneOdometer } : {}),
             ...(typeof r.lastDoneDate === 'string' && ISO_DATE_RE.test(r.lastDoneDate.trim())
               ? { lastDoneDate: r.lastDoneDate.trim() }
+              : {}),
+            ...(overrideNextDueOdometer !== undefined ? { overrideNextDueOdometer } : {}),
+            ...(typeof r.overrideNextDueDate === 'string' &&
+            ISO_DATE_RE.test(r.overrideNextDueDate.trim())
+              ? { overrideNextDueDate: r.overrideNextDueDate.trim() }
               : {}),
             matchKeywords: String(r.matchKeywords || '').trim().slice(0, 240),
             notes: String(r.notes || '').trim().slice(0, 500),

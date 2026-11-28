@@ -33,6 +33,8 @@ import {
   getLocalTimeString,
 } from '../utils/telemetry';
 import {
+  ACCESSORY_ITEM_PRESETS,
+  CONSUMABLE_ITEM_PRESETS,
   CURRENCY_CODES,
   FUEL_GRADES,
   INSURANCE_OPERATING_SUBCATEGORIES,
@@ -48,6 +50,8 @@ import {
 interface ExpenseFormProps {
   initialExpense?: Expense | null;
   defaultVehicleId?: string;
+  defaultType?: ExpenseType;
+  defaultSubCategory?: string;
   compact?: boolean;
   onSuccess?: () => void;
   onCancel?: () => void;
@@ -59,6 +63,8 @@ type GpsState = 'idle' | 'locating' | 'locked' | 'unavailable';
 export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   initialExpense,
   defaultVehicleId,
+  defaultType,
+  defaultSubCategory,
   compact = false,
   onSuccess,
   onCancel,
@@ -90,8 +96,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     vehicles[0]?.id ||
     '';
 
+  const resolvedInitialType: ExpenseType = initialExpense?.type || defaultType || 'fuel';
   const [vehicleId, setVehicleId] = useState<string>(initialVehId);
-  const [type, setType] = useState<ExpenseType>(initialExpense?.type || 'fuel');
+  const [type, setType] = useState<ExpenseType>(resolvedInitialType);
   const [date, setDate] = useState<string>(initialExpense?.date || getLocalDateString());
   const [time, setTime] = useState<string>(
     initialExpense ? initialExpense.time || '' : getLocalTimeString()
@@ -120,9 +127,10 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [towing, setTowing] = useState<boolean>(Boolean(initialExpense?.towing));
   const [subCategory, setSubCategory] = useState<string>(
     initialExpense?.subCategory ||
-      (initialExpense?.type === 'maintenance'
+      defaultSubCategory ||
+      (resolvedInitialType === 'maintenance'
         ? 'Oil Change'
-        : initialExpense?.type === 'insurance'
+        : resolvedInitialType === 'insurance'
         ? 'Insurance'
         : 'Parking/Tolls')
   );
@@ -1075,6 +1083,50 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
             </div>
           </div>
 
+          {/* 1-Tap Quick-Fill Item Presets for Accessories/Upgrades & Consumables */}
+          {((type === 'operating' && subCategory === 'Accessories/Upgrades') ||
+            (type === 'maintenance' && subCategory === 'Consumables')) && (
+            <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/45 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+                  {type === 'operating'
+                    ? 'Quick-Fill Accessory / Upgrade'
+                    : 'Quick-Fill Consumable Item'}
+                </span>
+                <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Tap to populate details
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(type === 'operating' ? ACCESSORY_ITEM_PRESETS : CONSUMABLE_ITEM_PRESETS).map(
+                  (preset) => {
+                    const selected = notes.toLowerCase().includes(preset.toLowerCase());
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          if (!notes.trim()) {
+                            setNotes(preset);
+                          } else if (!notes.toLowerCase().includes(preset.toLowerCase())) {
+                            setNotes(`${notes.trim()}, ${preset}`);
+                          }
+                        }}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-md border text-xs font-medium transition-colors ${
+                          selected
+                            ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                            : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+            </div>
+          )}
+
           {type === 'maintenance' && (
             <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-3">
               <button
@@ -1462,7 +1514,13 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
           id="exp-notes"
           type="text"
           maxLength={500}
-          placeholder="e.g. 87 Regular, highway towing, specific repair details…"
+          placeholder={
+            type === 'operating' && subCategory === 'Accessories/Upgrades'
+              ? 'e.g. WeatherTech floor mats, Leer truck canopy, running boards…'
+              : type === 'maintenance' && subCategory === 'Consumables'
+              ? 'e.g. Bosch Icon wiper blades 26"/22", -40°C washer fluid, cabin filter…'
+              : 'e.g. 87 Regular, highway towing, specific repair details…'
+          }
           value={notes}
           onChange={(e) => setNotes(e.target.value)}
           className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'}`}

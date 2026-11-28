@@ -21,6 +21,11 @@ export const DEFAULT_VEHICLES_BLUEPRINT = [
     fuelType: 'Regular' as const,
     color: '#C96F43', // Canyon Terracotta
     initialOdometer: 1200,
+    purchasePrice: 68950,
+    purchaseCurrency: 'CAD' as const,
+    purchaseDealer: 'OpenRoad Toyota',
+    vin: '5TFJA5DB9TX048219',
+    licensePlate: 'TRD-26T',
     isActive: true,
   },
   {
@@ -32,19 +37,29 @@ export const DEFAULT_VEHICLES_BLUEPRINT = [
     fuelType: 'Regular' as const,
     color: '#87968D', // Lunar Rock Sage
     initialOdometer: 184200,
+    purchasePrice: 24500,
+    purchaseCurrency: 'CAD' as const,
+    purchaseDealer: 'Private Sale · Kelowna, BC',
+    vin: 'JTEBU5JR7C5081942',
+    licensePlate: '4RN-12X',
     isActive: true,
   },
 ];
 
 export function createDefaultDemoVehicles(): Vehicle[] {
   const now = new Date().toISOString();
-  return DEFAULT_VEHICLES_BLUEPRINT.map((v) => ({
-    ...v,
-    householdId: DEMO_HOUSEHOLD_ID,
-    syncStatus: 'synced' as const,
-    createdAt: now,
-    updatedAt: now,
-  }));
+  return DEFAULT_VEHICLES_BLUEPRINT.map((v) => {
+    const purchaseDate = v.id === 'veh-tundra-2026' ? isoDaysAgo(340) : isoDaysAgo(1420);
+    return {
+      ...v,
+      initialOdometerDate: v.id === 'veh-tundra-2026' ? purchaseDate : isoDaysAgo(320),
+      purchaseDate,
+      householdId: DEMO_HOUSEHOLD_ID,
+      syncStatus: 'synced' as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+  });
 }
 
 function isoDaysAgo(daysAgo: number): string {
@@ -300,8 +315,49 @@ export function createDemoExpenses(): Expense[] {
       odometer: 6150,
       totalCost: 342.0,
       vendor: 'Action Car & Truck',
-      notes: 'All-weather floor liners + bed tie-down cleats',
+      brand: 'WeatherTech',
+      notes: 'All-Weather Floor Mats + bed tie-down cleats',
       submittedBy: 'Michael',
+    },
+    {
+      id: 'exp-tundra-acc-canopy',
+      vehicleId: 'veh-tundra-2026',
+      date: isoDaysAgo(285),
+      type: 'operating',
+      subCategory: 'Accessories/Upgrades',
+      odometer: 2680,
+      totalCost: 3650.0,
+      vendor: 'Canopy West Truck Accessories',
+      brand: 'Leer',
+      notes: 'Truck Canopy / Camper Shell — color-matched 100XR with sliding side windows',
+      submittedBy: 'Michael',
+    },
+    {
+      id: 'exp-tundra-acc-steps',
+      vehicleId: 'veh-tundra-2026',
+      date: isoDaysAgo(275),
+      type: 'operating',
+      subCategory: 'Accessories/Upgrades',
+      odometer: 2890,
+      totalCost: 785.0,
+      vendor: 'OpenRoad Toyota',
+      brand: 'Toyota OEM',
+      notes: 'Running Boards / Side Steps — cast aluminum crewmax boards',
+      submittedBy: 'Michael',
+    },
+    {
+      id: 'exp-tundra-cons-wipers',
+      vehicleId: 'veh-tundra-2026',
+      date: isoDaysAgo(38),
+      type: 'maintenance',
+      subCategory: 'Consumables',
+      odometer: 7890,
+      totalCost: 74.95,
+      vendor: 'Canadian Tire',
+      brand: 'Bosch Icon',
+      notes: 'Wiper Blades (front pair 26"/22") + -40°C winter washer fluid',
+      submittedBy: 'Michael',
+      nextDueDate: isoDaysFromNow(327),
     },
     {
       id: 'exp-tundra-f9',
@@ -556,12 +612,27 @@ export function createDemoExpenses(): Expense[] {
       vehicleId: 'veh-4runner-2012',
       date: isoDaysAgo(82),
       type: 'maintenance',
-      subCategory: 'Parts/DIY',
+      subCategory: 'Consumables',
       odometer: 188540,
-      totalCost: 184.25,
+      totalCost: 89.5,
       vendor: 'Lordco Auto Parts',
-      notes: 'New wiper blades, air filter, and sway bar bushings (DIY)',
+      brand: 'Bosch / Fram',
+      notes: 'Wiper Blades (front & rear), Cabin Air Filter, and Washer Fluid',
       submittedBy: 'Michael',
+      nextDueDate: isoDaysFromNow(283),
+    },
+    {
+      id: 'exp-4r-acc-mats',
+      vehicleId: 'veh-4runner-2012',
+      date: isoDaysAgo(220),
+      type: 'operating',
+      subCategory: 'Accessories/Upgrades',
+      odometer: 186100,
+      totalCost: 268.0,
+      vendor: 'Action Car & Truck',
+      brand: 'Husky Liners',
+      notes: 'All-Weather Floor Mats + rear cargo tray',
+      submittedBy: 'Sarah',
     },
     {
       id: 'exp-4r-f8',

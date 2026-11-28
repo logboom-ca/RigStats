@@ -18,7 +18,7 @@ import { BatchEntryView } from './components/BatchEntryView';
 import { TripsView } from './components/TripsView';
 import { LedgerView } from './components/LedgerView';
 import { SettingsView } from './components/SettingsView';
-import { QuickAddDrawer } from './components/QuickAddDrawer';
+import { QuickAddDrawer, type QuickAddDefaults } from './components/QuickAddDrawer';
 import { ChangelogModal } from './components/ChangelogModal';
 import { HouseholdSetupModal } from './components/HouseholdSetupModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
@@ -77,6 +77,7 @@ export default function App() {
   }>({ vehicleId: null, tab: 'overview', seq: 0 });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [quickAddDefaults, setQuickAddDefaults] = useState<QuickAddDefaults | null>(null);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [hasUnseenRelease, setHasUnseenRelease] = useState<boolean>(() => {
     try {
@@ -106,19 +107,22 @@ export default function App() {
     }
   };
 
-  const openQuickAdd = () => {
+  const openQuickAdd = (defaults?: QuickAddDefaults) => {
     setEditingExpense(null);
+    setQuickAddDefaults(defaults || null);
     setDrawerOpen(true);
   };
 
   const openEditExpense = (expense: Expense) => {
     setEditingExpense(expense);
+    setQuickAddDefaults(null);
     setDrawerOpen(true);
   };
 
   const closeDrawer = () => {
     setDrawerOpen(false);
     setEditingExpense(null);
+    setQuickAddDefaults(null);
   };
 
   const desktopNavItems: {
@@ -275,7 +279,7 @@ export default function App() {
             {/* Tablet & Desktop Primary Quick Add Action */}
             <button
               type="button"
-              onClick={openQuickAdd}
+              onClick={() => openQuickAdd()}
               className="hidden md:inline-flex items-center gap-1.5 h-10 lg:h-9 px-3.5 lg:px-4 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
@@ -296,7 +300,7 @@ export default function App() {
         <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10 print:max-w-none print:p-0">
           {activeView === 'dashboard' && (
             <DashboardView
-              onQuickAdd={openQuickAdd}
+              onQuickAdd={() => openQuickAdd()}
               onEditExpense={openEditExpense}
               onOpenReport={openVehicleReport}
             />
@@ -307,6 +311,7 @@ export default function App() {
               initialTab={reportNav.tab}
               navigationSeq={reportNav.seq}
               onEditExpense={openEditExpense}
+              onQuickLogExpense={(opts) => openQuickAdd(opts)}
             />
           )}
           {activeView === 'entry' && <BatchEntryView />}
@@ -348,6 +353,7 @@ export default function App() {
         open={drawerOpen}
         onClose={closeDrawer}
         editingExpense={editingExpense}
+        defaults={quickAddDefaults}
       />
 
       {/* Version History & Changelog Modal */}
