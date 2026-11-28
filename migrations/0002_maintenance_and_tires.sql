@@ -1,16 +1,12 @@
 -- RigStats Incremental Migration 0002
--- Adds optional maintenance interval & warranty columns to expenses
--- and creates seasonal tire tracking tables (tire_sets, tire_events).
+-- Creates seasonal tire tracking tables (tire_sets, tire_events).
+-- Note: expenses.nextDueOdometer, nextDueDate, and warrantyExpires are included in 0001_init.sql
+-- (for older DBs missing those columns, run the 3 ALTER TABLE commands once via wrangler d1 execute).
 --
 -- Apply remotely with:
 --   npx wrangler d1 migrations apply rigstats-db --remote
 
--- 1. Maintenance Interval & Warranty Tracking columns on expenses
-ALTER TABLE expenses ADD COLUMN nextDueOdometer INTEGER;
-ALTER TABLE expenses ADD COLUMN nextDueDate TEXT;
-ALTER TABLE expenses ADD COLUMN warrantyExpires TEXT;
-
--- 2. Seasonal Tire Sets (All-Season, Winter, All-Terrain, Summer)
+-- 1. Seasonal Tire Sets (All-Season, Winter, All-Terrain, Summer)
 CREATE TABLE IF NOT EXISTS tire_sets (
   id TEXT PRIMARY KEY,
   householdId TEXT NOT NULL,
