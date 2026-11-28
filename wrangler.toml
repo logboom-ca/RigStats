@@ -6,7 +6,7 @@ pages_build_output_dir = "dist"
 [[d1_databases]]
 binding = "DB"
 database_name = "rigstats-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "58cc549e-f0ff-4722-976b-4f92ebd341e3"
 migrations_dir = "migrations"
 
 # Cloudflare R2 Bucket binding (create with: wrangler r2 bucket create rigstats-receipts)
