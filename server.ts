@@ -12,6 +12,7 @@ const DATA_DIR = path.resolve(process.cwd(), '.rigstats-dev-data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const RECEIPTS_ROOT = path.join(DATA_DIR, 'receipts');
 const MAX_RECEIPT_BYTES = 15 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 
 const ALLOWED_MIME: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -21,6 +22,12 @@ const ALLOWED_MIME: Record<string, string> = {
   'image/heic': 'heic',
   'image/heif': 'heif',
   'application/pdf': 'pdf',
+};
+
+const ALLOWED_VIDEO_MIME: Record<string, string> = {
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
 };
 
 const VALID_VEHICLE_TYPES = new Set(['vehicle', 'trailer']);
@@ -34,7 +41,19 @@ const VALID_TRIP_STATUSES = new Set(['planned', 'active', 'completed']);
 const VALID_TIRE_SEASONS = new Set(['all_season', 'winter', 'all_terrain', 'summer']);
 const VALID_TIRE_STATUSES = new Set(['mounted', 'stored', 'retired']);
 const VALID_TIRE_EVENT_TYPES = new Set(['mount', 'remove', 'rotate', 'inspect']);
-const VALID_ATTACHMENT_ENTITIES = new Set(['expense', 'vehicle', 'trip', 'tire_set']);
+const VALID_ATTACHMENT_ENTITIES = new Set(['expense', 'vehicle', 'trip', 'tire_set', 'issue']);
+const VALID_ISSUE_SEVERITIES = new Set(['low', 'medium', 'high', 'critical']);
+const VALID_ISSUE_STATUSES = new Set(['open', 'monitoring', 'parts_ordered', 'resolved']);
+const VALID_ISSUE_CATEGORIES = new Set([
+  'mechanical',
+  'body_seals',
+  'electrical',
+  'hvac',
+  'suspension_tires',
+  'plumbing_camper',
+  'interior',
+  'other',
+]);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
@@ -54,11 +73,12 @@ interface StoreData {
   tireSets: Record<string, unknown>[];
   tireEvents: Record<string, unknown>[];
   maintenancePlans: Record<string, unknown>[];
+  vehicleIssues: Record<string, unknown>[];
 }
 
 interface SyncConflict {
   id: string;
-  entityType: 'vehicle' | 'trip' | 'expense' | 'tireSet' | 'maintenancePlan';
+  entityType: 'vehicle' | 'trip' | 'expense' | 'tireSet' | 'maintenancePlan' | 'vehicleIssue';
   localVersion: number;
   serverVersion: number;
   localRecord: Record<string, unknown>;
@@ -170,6 +190,13 @@ function normalizeLegacyStore(parsed: Partial<StoreData>): StoreData {
     deletedAt: null,
     ...a,
   }));
+  const vehicleIssues = (Array.isArray(parsed.vehicleIssues) ? parsed.vehicleIssues : []).map(
+    (iss) => ({
+      version: 1,
+      deletedAt: null,
+      ...iss,
+    })
+  );
 
   return {
     households: Array.isArray(parsed.households) ? parsed.households : [],
@@ -180,6 +207,7 @@ function normalizeLegacyStore(parsed: Partial<StoreData>): StoreData {
     tireSets,
     tireEvents,
     maintenancePlans,
+    vehicleIssues,
   };
 }
 
@@ -200,6 +228,7 @@ async function readStore(): Promise<StoreData> {
       tireSets: [],
       tireEvents: [],
       maintenancePlans: [],
+      vehicleIssues: [],
     };
   }
 
@@ -281,7 +310,7 @@ async function requireHouseholdAuth(
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_RECEIPT_BYTES },
+  limits: { fileSize: MAX_VIDEO_BYTES },
 });
 
 const EXTRACTION_PROMPT = `You are a vehicle expense receipt and dealership invoice parser for RigStats.
@@ -603,6 +632,11 @@ async function startServer() {
             : p
         );
       }
+      store.vehicleIssues = store.vehicleIssues.map((iss) =>
+        iss.householdId === householdId && iss.vehicleId === id && !iss.deletedAt
+          ? { ...iss, deletedAt: now, updatedAt: now, version: Number(iss.version || 1) + 1 }
+          : iss
+      );
       store.attachments = store.attachments.map((a) =>
         a.householdId === householdId && a.entityType === 'vehicle' && a.entityId === id
           ? { ...a, deletedAt: now }
@@ -1551,6 +1585,225 @@ async function startServer() {
     res.json({ deletedId: id });
   });
 
+  // --- /api/issues ---
+  app.get('/api/issues', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const store = await readStore();
+    const householdId = req.household!.householdId;
+    const rows = store.vehicleIssues.filter((iss) => iss.householdId === householdId);
+    const records = rows
+      .filter((iss) => !iss.deletedAt)
+      .sort((a, b) => {
+        const dateCmp = String(b.reportedDate || '').localeCompare(String(a.reportedDate || ''));
+        if (dateCmp !== 0) return dateCmp;
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      })
+      .map(stripDeletedFlag);
+    const deletedIds = rows.filter((iss) => Boolean(iss.deletedAt)).map((iss) => String(iss.id));
+    res.json({ records, deletedIds });
+  });
+
+  app.post('/api/issues', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const rawRecords = Array.isArray(req.body?.records) ? req.body.records : [];
+    if (rawRecords.length === 0) {
+      res.json({ syncedIds: [], updatedVersions: {}, conflicts: [] });
+      return;
+    }
+    if (rawRecords.length > 50) {
+      res.status(400).json({ error: 'Batch limit exceeded (max 50 issues per request).' });
+      return;
+    }
+
+    const forceOverwrite = new Set(
+      Array.isArray(req.body?.forceOverwriteIds)
+        ? (req.body.forceOverwriteIds.filter(isValidId) as string[])
+        : []
+    );
+
+    const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
+    const syncedIds: string[] = [];
+    const updatedVersions: Record<string, number> = {};
+    const conflicts: SyncConflict[] = [];
+
+    try {
+      await withStoreLock(async () => {
+        const store = await readStore();
+        const householdVehicleIds = new Set(
+          store.vehicles
+            .filter((v) => v.householdId === householdId)
+            .map((v) => String(v.id))
+        );
+        const householdTripIds = new Set(
+          store.trips
+            .filter((t) => t.householdId === householdId)
+            .map((t) => String(t.id))
+        );
+        const householdExpenseIds = new Set(
+          store.expenses
+            .filter((e) => e.householdId === householdId)
+            .map((e) => String(e.id))
+        );
+
+        for (const item of rawRecords as unknown[]) {
+          if (!item || typeof item !== 'object') {
+            throw new Error('Each issue must be an object.');
+          }
+          const r = item as Record<string, unknown>;
+          if (!isValidId(r.id) || !isValidId(r.vehicleId)) {
+            throw new Error('Each issue requires valid id and vehicleId.');
+          }
+          if (!householdVehicleIds.has(r.vehicleId)) {
+            throw new Error('Referenced vehicle or trailer was not found in this household.');
+          }
+          const title = String(r.title || '').trim().slice(0, 140);
+          if (!title) {
+            throw new Error('Issue title is required.');
+          }
+          const reportedDate =
+            typeof r.reportedDate === 'string' && ISO_DATE_RE.test(r.reportedDate.trim())
+              ? r.reportedDate.trim()
+              : null;
+          if (!reportedDate) {
+            throw new Error('Valid reportedDate (YYYY-MM-DD) is required.');
+          }
+
+          const existingIdx = store.vehicleIssues.findIndex((row) => row.id === r.id);
+          if (existingIdx >= 0 && store.vehicleIssues[existingIdx].householdId !== householdId) {
+            continue;
+          }
+
+          const existing = existingIdx >= 0 ? store.vehicleIssues[existingIdx] : null;
+          const clientVersion = Math.max(1, Math.round(Number(r.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(r.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: r.id,
+                entityType: 'vehicleIssue',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: r,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
+
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
+
+          const status = VALID_ISSUE_STATUSES.has(String(r.status)) ? String(r.status) : 'open';
+          const category = VALID_ISSUE_CATEGORIES.has(String(r.category))
+            ? String(r.category)
+            : 'mechanical';
+          const severity = VALID_ISSUE_SEVERITIES.has(String(r.severity))
+            ? String(r.severity)
+            : 'medium';
+
+          const repOdoRaw =
+            r.reportedOdometer !== undefined &&
+            r.reportedOdometer !== null &&
+            r.reportedOdometer !== ''
+              ? Number(r.reportedOdometer)
+              : NaN;
+          const reportedOdometer =
+            Number.isFinite(repOdoRaw) && repOdoRaw >= 0
+              ? Math.min(5_000_000, Math.round(repOdoRaw))
+              : undefined;
+
+          const resOdoRaw =
+            r.resolvedOdometer !== undefined &&
+            r.resolvedOdometer !== null &&
+            r.resolvedOdometer !== ''
+              ? Number(r.resolvedOdometer)
+              : NaN;
+          const resolvedOdometer =
+            status === 'resolved' && Number.isFinite(resOdoRaw) && resOdoRaw >= 0
+              ? Math.min(5_000_000, Math.round(resOdoRaw))
+              : undefined;
+
+          const tripId =
+            isValidId(r.tripId) && householdTripIds.has(r.tripId) ? r.tripId : undefined;
+          const resolvedExpenseId =
+            status === 'resolved' &&
+            isValidId(r.resolvedExpenseId) &&
+            householdExpenseIds.has(r.resolvedExpenseId)
+              ? r.resolvedExpenseId
+              : undefined;
+          const resolvedDate =
+            status === 'resolved' &&
+            typeof r.resolvedDate === 'string' &&
+            ISO_DATE_RE.test(r.resolvedDate.trim())
+              ? r.resolvedDate.trim()
+              : undefined;
+
+          const record: Record<string, unknown> = {
+            id: r.id,
+            householdId,
+            vehicleId: r.vehicleId,
+            ...(tripId ? { tripId } : {}),
+            title,
+            category,
+            severity,
+            status,
+            reportedDate,
+            ...(reportedOdometer !== undefined ? { reportedOdometer } : {}),
+            symptoms: String(r.symptoms || '').trim().slice(0, 2000),
+            troubleshootingNotes: String(r.troubleshootingNotes || '').trim().slice(0, 4000),
+            ...(resolvedDate ? { resolvedDate } : {}),
+            ...(resolvedOdometer !== undefined ? { resolvedOdometer } : {}),
+            ...(resolvedExpenseId ? { resolvedExpenseId } : {}),
+            reportedBy: String(r.reportedBy || 'Driver').trim().slice(0, 60) || 'Driver',
+            version: nextVersion,
+            deletedAt: null,
+            createdAt: typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now,
+            updatedAt: typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : now,
+          };
+
+          if (existingIdx >= 0) {
+            store.vehicleIssues[existingIdx] = record;
+          } else {
+            store.vehicleIssues.push(record);
+          }
+          syncedIds.push(r.id);
+          updatedVersions[r.id] = nextVersion;
+        }
+        await writeStore(store);
+      });
+      res.status(conflicts.length > 0 ? 409 : 200).json({ syncedIds, updatedVersions, conflicts });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Issue upsert failed.',
+      });
+    }
+  });
+
+  app.delete('/api/issues', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const id = String(req.query.id || req.body?.id || '');
+    if (!isValidId(id)) {
+      res.status(400).json({ error: 'Valid issue id is required.' });
+      return;
+    }
+    const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
+    await withStoreLock(async () => {
+      const store = await readStore();
+      store.vehicleIssues = store.vehicleIssues.map((iss) =>
+        iss.id === id && iss.householdId === householdId
+          ? { ...iss, deletedAt: now, updatedAt: now, version: Number(iss.version || 1) + 1 }
+          : iss
+      );
+      store.attachments = store.attachments.map((a) =>
+        a.householdId === householdId && a.entityType === 'issue' && a.entityId === id
+          ? { ...a, deletedAt: now }
+          : a
+      );
+      await writeStore(store);
+    });
+    res.json({ deletedId: id });
+  });
+
   // --- /api/receipts (Polymorphic R2 Attachments CRUD) ---
   app.post(
     '/api/receipts',
@@ -1568,9 +1821,9 @@ async function startServer() {
         return;
       }
       if (!VALID_ATTACHMENT_ENTITIES.has(entityType)) {
-        res
-          .status(400)
-          .json({ error: 'entityType must be one of expense, vehicle, trip, or tire_set.' });
+        res.status(400).json({
+          error: 'entityType must be one of expense, vehicle, trip, tire_set, or issue.',
+        });
         return;
       }
       if (!isValidId(entityId)) {
@@ -1579,10 +1832,26 @@ async function startServer() {
       }
 
       const mimeType = (file.mimetype || '').toLowerCase();
-      const ext = ALLOWED_MIME[mimeType];
+      const isVideo = Boolean(ALLOWED_VIDEO_MIME[mimeType]);
+      const ext =
+        ALLOWED_MIME[mimeType] ||
+        (entityType === 'issue' ? ALLOWED_VIDEO_MIME[mimeType] : undefined);
       if (!ext) {
         res.status(400).json({
-          error: 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF.',
+          error:
+            entityType === 'issue'
+              ? 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF, MP4, MOV, or WebM.'
+              : 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF.',
+        });
+        return;
+      }
+
+      const maxAllowedBytes = isVideo ? MAX_VIDEO_BYTES : MAX_RECEIPT_BYTES;
+      if (file.size === 0 || file.size > maxAllowedBytes) {
+        res.status(413).json({
+          error: isVideo
+            ? 'Video attachment must be between 1 byte and 25 MB.'
+            : 'Photo or PDF attachment must be between 1 byte and 15 MB.',
         });
         return;
       }
@@ -1596,6 +1865,8 @@ async function startServer() {
           ? storeCheck.vehicles
           : entityType === 'trip'
           ? storeCheck.trips
+          : entityType === 'issue'
+          ? storeCheck.vehicleIssues
           : storeCheck.tireSets;
       const parentExists = parentCollection.some(
         (row) => row.id === entityId && row.householdId === householdId && !row.deletedAt
@@ -1784,6 +2055,10 @@ async function startServer() {
         });
         return;
       }
+      if (file.size > MAX_RECEIPT_BYTES) {
+        res.status(413).json({ error: 'Receipt file exceeds the 15 MB maximum limit.' });
+        return;
+      }
 
       try {
         const ai = new GoogleGenAI({
@@ -1861,7 +2136,9 @@ async function startServer() {
   // Multer file-size error handler
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (err && typeof err === 'object' && 'code' in err && err.code === 'LIMIT_FILE_SIZE') {
-      res.status(413).json({ error: 'File exceeds the 15 MB maximum limit.' });
+      res.status(413).json({
+        error: 'File exceeds the maximum upload limit (15 MB for photos/PDFs, 25 MB for videos).',
+      });
       return;
     }
     next(err);

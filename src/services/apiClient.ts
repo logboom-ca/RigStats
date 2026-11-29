@@ -11,6 +11,7 @@ import type {
   TireSet,
   Trip,
   Vehicle,
+  VehicleIssue,
 } from '../types';
 
 export class ApiError extends Error {
@@ -341,6 +342,46 @@ export async function upsertMaintenancePlansRemote(
 
 export async function deleteMaintenancePlanRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/maintenance-plans?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: pinHeaders(pin),
+  });
+  await parseJsonOrThrow(res);
+}
+
+// --- Vehicle & Trailer Issues / Snag Tracking ---
+export async function fetchVehicleIssuesRemote(
+  pin: string
+): Promise<RemoteFetchResult<VehicleIssue>> {
+  const res = await fetch('/api/issues', {
+    method: 'GET',
+    headers: pinHeaders(pin),
+  });
+  const data = await parseJsonOrThrow<{
+    records?: VehicleIssue[];
+    deletedIds?: string[];
+  }>(res);
+  return {
+    records: Array.isArray(data.records) ? data.records : [],
+    deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+  };
+}
+
+export async function upsertVehicleIssuesRemote(
+  pin: string,
+  records: VehicleIssue[],
+  forceOverwriteIds?: string[]
+): Promise<RemoteUpsertResult> {
+  if (records.length === 0) return { syncedIds: [], updatedVersions: {}, conflicts: [] };
+  const res = await fetch('/api/issues', {
+    method: 'POST',
+    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ records, forceOverwriteIds }),
+  });
+  return parseUpsertResponse(res);
+}
+
+export async function deleteVehicleIssueRemote(pin: string, id: string): Promise<void> {
+  const res = await fetch(`/api/issues?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: pinHeaders(pin),
   });

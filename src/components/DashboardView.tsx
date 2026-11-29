@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertOctagon,
   AlertTriangle,
   Bell,
   BellOff,
@@ -64,11 +65,15 @@ import { MonthlyCostsChart } from './charts/MonthlyCostsChart';
 import { CostBreakdownChart } from './charts/CostBreakdownChart';
 import {
   CATEGORY_META,
+  ISSUE_CATEGORY_LABELS,
+  ISSUE_SEVERITY_META,
+  isUnresolvedIssueStatus,
   type DashboardFilters,
   type DateRangePreset,
   type Expense,
   type ExpenseType,
   type MaintenanceAlertItem,
+  type VehicleIssue,
   type VehicleReportTab,
 } from '../types';
 
@@ -78,15 +83,21 @@ interface DashboardViewProps {
   onQuickAdd: () => void;
   onEditExpense?: (expense: Expense) => void;
   onOpenReport?: (vehicleId?: string, tab?: VehicleReportTab) => void;
+  onOpenIssues?: (vehicleId?: string) => void;
+  onLogRepairForIssue?: (issue: VehicleIssue) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   onQuickAdd,
   onEditExpense,
   onOpenReport,
+  onOpenIssues,
+  onLogRepairForIssue,
 }) => {
   const {
+    vehicles: allFleetVehicles,
     motorizedVehicles: vehicles,
+    trailers,
     activeVehicleId,
     activeVehicle,
     trips,
@@ -94,6 +105,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     tireSets,
     tireEvents,
     maintenancePlans,
+    vehicleIssues,
     dataLoading,
     theme,
     pushToast,
@@ -171,6 +183,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
     return expenses;
   }, [expenses, effectiveVehicleScope]);
+
+  const dashboardOpenIssues = useMemo(() => {
+    const trailerIdSet = new Set(trailers.map((t) => t.id));
+    const severityOrder = { critical: 0, high: 1, medium: 2, low: 3 };
+    return vehicleIssues
+      .filter((issue) => {
+        if (!isUnresolvedIssueStatus(issue.status)) return false;
+        if (effectiveVehicleScope === 'all') return true;
+        return issue.vehicleId === effectiveVehicleScope || trailerIdSet.has(issue.vehicleId);
+      })
+      .sort((a, b) => {
+        const sevDiff = severityOrder[a.severity] - severityOrder[b.severity];
+        if (sevDiff !== 0) return sevDiff;
+        return b.reportedDate.localeCompare(a.reportedDate);
+      });
+  }, [vehicleIssues, trailers, effectiveVehicleScope]);
 
   const kpis = useMemo(
     () => calculateKpis(filteredExpenses, expenses, vehicles, scopedFilters),
@@ -525,6 +553,120 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </p>
         </div>
       </section>
+
+      {/* Open Vehicle & Trailer Issues Alert Panel */}
+      {dashboardOpenIssues.length > 0 && (
+        <section
+          aria-label="Open vehicle and trailer issues"
+          className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <AlertOctagon className="w-4 h-4 text-[#C96F43] shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm sm:text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                  Open Vehicle &amp; Trailer Issues{' '}
+                  <span className="font-mono tabular-nums text-xs text-[#C96F43]">
+                    ({dashboardOpenIssues.length})
+                  </span>
+                </h2>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                  Unresolved snags for {activeVehicle?.name || 'your active vehicle'} and fleet trailers
+                </p>
+              </div>
+            </div>
+            {onOpenIssues && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenIssues(effectiveVehicleScope !== 'all' ? effectiveVehicleScope : undefined)
+                }
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors"
+              >
+                View All Issues
+              </button>
+            )}
+          </div>
+
+          <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
+            {dashboardOpenIssues.slice(0, 4).map((issue) => {
+              const asset = allFleetVehicles.find((v) => v.id === issue.vehicleId);
+              const daysOpen = Math.max(
+                0,
+                Math.round(
+                  (Date.now() - Date.parse(`${issue.reportedDate}T00:00:00Z`)) / 86_400_000
+                )
+              );
+              const dotClass =
+                issue.severity === 'critical'
+                  ? 'bg-[#B5473A]'
+                  : issue.severity === 'high'
+                  ? 'bg-[#C96F43]'
+                  : issue.severity === 'medium'
+                  ? 'bg-[#C9A043]'
+                  : 'bg-[#87968D]';
+
+              return (
+                <div
+                  key={issue.id}
+                  className="py-2.5 first:pt-1 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+                      <button
+                        type="button"
+                        onClick={() => onOpenIssues?.(issue.vehicleId)}
+                        className="text-left text-xs sm:text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] transition-colors truncate"
+                      >
+                        {issue.title}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] pl-4 mt-0.5">
+                      {asset && (
+                        <>
+                          <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+                            {asset.name}
+                          </span>
+                          {' · '}
+                        </>
+                      )}
+                      {ISSUE_CATEGORY_LABELS[issue.category] || issue.category}
+                      {' · '}
+                      <span
+                        className={
+                          issue.severity === 'critical'
+                            ? 'text-[#B5473A] dark:text-[#F07E68] font-semibold'
+                            : issue.severity === 'high'
+                            ? 'text-[#C96F43] font-semibold'
+                            : ''
+                        }
+                      >
+                        {ISSUE_SEVERITY_META[issue.severity].label}
+                      </span>
+                      {' · '}
+                      <span className="font-mono tabular-nums">
+                        Open since {issue.reportedDate} ({daysOpen === 0 ? 'today' : `${daysOpen}d`})
+                      </span>
+                    </p>
+                  </div>
+
+                  {onLogRepairForIssue && (
+                    <button
+                      type="button"
+                      onClick={() => onLogRepairForIssue(issue)}
+                      className="min-h-[32px] self-start sm:self-center inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors shrink-0 ml-4 sm:ml-0"
+                    >
+                      <Wrench className="w-3 h-3 text-[#C96F43]" />
+                      <span>Log Repair</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Upcoming Maintenance, Warranties & Tire Rotations Card */}
       {vehicles.length > 0 && (

@@ -7,6 +7,7 @@ import type {
   Trip,
   TripWaypoint,
   Vehicle,
+  VehicleIssue,
 } from '../types';
 import { MANUFACTURER_MAINTENANCE_PRESETS } from './maintenancePresets';
 
@@ -1252,6 +1253,70 @@ export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
   return items;
 }
 
+export function createDemoVehicleIssues(): VehicleIssue[] {
+  const now = new Date().toISOString();
+  const base = {
+    householdId: DEMO_HOUSEHOLD_ID,
+    version: 1,
+    syncStatus: 'synced' as const,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return [
+    {
+      ...base,
+      id: 'issue-demo-tundra-sunroof',
+      vehicleId: 'veh-tundra-2026',
+      title: 'Leaking sunroof near front passenger A-pillar',
+      category: 'body_seals',
+      severity: 'high',
+      status: 'open',
+      reportedDate: isoDaysAgo(14),
+      reportedOdometer: 8380,
+      symptoms:
+        'Damp headliner corner and slow water drip along passenger grab handle after heavy overnight rain when parked facing slightly uphill.',
+      troubleshootingNotes:
+        'Checked front right sunroof drain opening; appears sluggish when pouring small cup of water into tray. Need compressed air / trimmer line clear or dealer seal inspection under warranty.',
+      reportedBy: 'Michael',
+    },
+    {
+      ...base,
+      id: 'issue-demo-escape-latch',
+      vehicleId: 'veh-trailer-escape',
+      tripId: 'trip-demo-rockies',
+      title: 'Entry door latch sticks after gravel road dust',
+      category: 'body_seals',
+      severity: 'medium',
+      status: 'monitoring',
+      reportedDate: isoDaysAgo(42),
+      symptoms:
+        'Outer paddle handle requires firm tug to release after dusty campground access roads; deadbolt still turns smoothly.',
+      troubleshootingNotes:
+        'Flushed latch striker with dry PTFE lube before storing for fall. Re-check on next spring shakedown trip.',
+      reportedBy: 'Sarah',
+    },
+    {
+      ...base,
+      id: 'issue-demo-4r-brake-squeal',
+      vehicleId: 'veh-4runner-2012',
+      title: 'Rear brake squeal on steep mountain descents',
+      category: 'mechanical',
+      severity: 'medium',
+      status: 'resolved',
+      reportedDate: isoDaysAgo(274),
+      reportedOdometer: 185290,
+      symptoms: 'High-pitched squeal from right rear wheel under light braking when warm.',
+      troubleshootingNotes:
+        'Wear indicator contacting inner rotor face; replaced rear rotors, ceramic pads, and flushed brake fluid at Alpine Auto Tech.',
+      resolvedDate: isoDaysAgo(260),
+      resolvedOdometer: 185510,
+      resolvedExpenseId: 'exp-4r-m1',
+      reportedBy: 'Michael',
+    },
+  ];
+}
+
 export interface DemoStateBundle {
   vehicles: Vehicle[];
   expenses: Expense[];
@@ -1259,6 +1324,7 @@ export interface DemoStateBundle {
   tireSets: TireSet[];
   tireEvents: TireEvent[];
   maintenancePlans: MaintenancePlanItem[];
+  vehicleIssues: VehicleIssue[];
   attachments: Attachment[];
 }
 
@@ -1277,6 +1343,9 @@ export function loadDemoState(): DemoStateBundle {
           maintenancePlans: Array.isArray(parsed.maintenancePlans)
             ? parsed.maintenancePlans
             : createDemoMaintenancePlans(),
+          vehicleIssues: Array.isArray(parsed.vehicleIssues)
+            ? parsed.vehicleIssues
+            : createDemoVehicleIssues(),
           attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
         };
       }
@@ -1291,6 +1360,7 @@ export function loadDemoState(): DemoStateBundle {
     tireSets: createDemoTireSets(),
     tireEvents: createDemoTireEvents(),
     maintenancePlans: createDemoMaintenancePlans(),
+    vehicleIssues: createDemoVehicleIssues(),
     attachments: [],
   };
   saveDemoState(
@@ -1300,7 +1370,8 @@ export function loadDemoState(): DemoStateBundle {
     seeded.tireSets,
     seeded.tireEvents,
     seeded.maintenancePlans,
-    seeded.attachments
+    seeded.attachments,
+    seeded.vehicleIssues
   );
   return seeded;
 }
@@ -1312,7 +1383,8 @@ export function saveDemoState(
   tireSets: TireSet[],
   tireEvents: TireEvent[],
   maintenancePlans: MaintenancePlanItem[],
-  attachments: Attachment[] = []
+  attachments: Attachment[] = [],
+  vehicleIssues: VehicleIssue[] = []
 ): void {
   try {
     localStorage.setItem(
@@ -1324,6 +1396,7 @@ export function saveDemoState(
         tireSets,
         tireEvents,
         maintenancePlans,
+        vehicleIssues,
         attachments,
       })
     );
@@ -1337,8 +1410,14 @@ export function clearDemoExpensesOnly(
   currentTireSets: TireSet[] = [],
   currentTireEvents: TireEvent[] = [],
   currentMaintenancePlans: MaintenancePlanItem[] = [],
-  currentAttachments: Attachment[] = []
+  currentAttachments: Attachment[] = [],
+  currentVehicleIssues: VehicleIssue[] = []
 ): DemoStateBundle {
+  const cleanedIssues = currentVehicleIssues.map((issue) => ({
+    ...issue,
+    tripId: undefined,
+    resolvedExpenseId: undefined,
+  }));
   const next: DemoStateBundle = {
     vehicles: currentVehicles,
     expenses: [],
@@ -1346,6 +1425,7 @@ export function clearDemoExpensesOnly(
     tireSets: currentTireSets,
     tireEvents: currentTireEvents,
     maintenancePlans: currentMaintenancePlans,
+    vehicleIssues: cleanedIssues,
     attachments: currentAttachments.filter((a) => a.entityType !== 'expense' && a.entityType !== 'trip'),
   };
   saveDemoState(
@@ -1355,7 +1435,8 @@ export function clearDemoExpensesOnly(
     next.tireSets,
     next.tireEvents,
     next.maintenancePlans,
-    next.attachments
+    next.attachments,
+    next.vehicleIssues
   );
   return next;
 }
@@ -1368,6 +1449,7 @@ export function resetDemoToSampleData(): DemoStateBundle {
     tireSets: createDemoTireSets(),
     tireEvents: createDemoTireEvents(),
     maintenancePlans: createDemoMaintenancePlans(),
+    vehicleIssues: createDemoVehicleIssues(),
     attachments: [],
   };
   saveDemoState(
@@ -1377,7 +1459,8 @@ export function resetDemoToSampleData(): DemoStateBundle {
     fresh.tireSets,
     fresh.tireEvents,
     fresh.maintenancePlans,
-    fresh.attachments
+    fresh.attachments,
+    fresh.vehicleIssues
   );
   return fresh;
 }

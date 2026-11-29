@@ -7,6 +7,8 @@ export interface QuickAddDefaults {
   vehicleId?: string;
   type?: ExpenseType;
   subCategory?: string;
+  defaultNotes?: string;
+  preselectedIssueIds?: string[];
 }
 
 interface QuickAddDrawerProps {
@@ -37,7 +39,7 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
     ? editingExpense.id
     : `quick-new-${defaults?.vehicleId || 'any'}-${defaults?.type || 'fuel'}-${
         defaults?.subCategory || 'none'
-      }`;
+      }-${defaults?.preselectedIssueIds?.join(',') || 'no-issues'}`;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
@@ -60,6 +62,8 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
             <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
               {editingExpense
                 ? 'Edit Expense'
+                : defaults?.preselectedIssueIds && defaults.preselectedIssueIds.length > 0
+                ? 'Log Issue Repair'
                 : defaults?.subCategory === 'Accessories/Upgrades'
                 ? 'Log Accessory / Upgrade'
                 : defaults?.subCategory === 'Consumables'
@@ -69,6 +73,8 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
               {editingExpense
                 ? 'Update figures and recalculate analytics automatically.'
+                : defaults?.preselectedIssueIds && defaults.preselectedIssueIds.length > 0
+                ? 'Save this repair expense to automatically close and link the selected issue.'
                 : 'Log fuel, service, accessories, or consumables without leaving your current view.'}
             </p>
           </div>
@@ -89,6 +95,8 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
             defaultVehicleId={defaults?.vehicleId}
             defaultType={defaults?.type}
             defaultSubCategory={defaults?.subCategory}
+            defaultNotes={defaults?.defaultNotes}
+            preselectedIssueIds={defaults?.preselectedIssueIds}
             compact
             onSuccess={onClose}
             onCancel={onClose}

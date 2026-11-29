@@ -48,7 +48,13 @@ export interface PagesContext {
   waitUntil(promise: Promise<unknown>): void;
 }
 
-export type SyncEntityKind = 'vehicle' | 'trip' | 'expense' | 'tireSet' | 'maintenancePlan';
+export type SyncEntityKind =
+  | 'vehicle'
+  | 'trip'
+  | 'expense'
+  | 'tireSet'
+  | 'maintenancePlan'
+  | 'vehicleIssue';
 
 export interface SyncConflictRecord {
   id: string;

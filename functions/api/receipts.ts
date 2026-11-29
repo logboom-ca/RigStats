@@ -1,8 +1,10 @@
 import {
   ALLOWED_RECEIPT_MIME_TYPES,
+  ALLOWED_VIDEO_MIME_TYPES,
   isValidId,
   jsonResponse,
   MAX_RECEIPT_BYTES,
+  MAX_VIDEO_BYTES,
   requireHouseholdAuth,
 } from './_auth';
 import type { PagesContext } from './_types';
@@ -20,13 +22,14 @@ interface AttachmentRow {
   createdAt: string;
 }
 
-const VALID_ENTITY_TYPES = new Set(['expense', 'vehicle', 'trip', 'tire_set']);
+const VALID_ENTITY_TYPES = new Set(['expense', 'vehicle', 'trip', 'tire_set', 'issue']);
 
 const ENTITY_TABLE_MAP: Record<string, string> = {
   expense: 'expenses',
   vehicle: 'vehicles',
   trip: 'trips',
   tire_set: 'tire_sets',
+  issue: 'vehicle_issues',
 };
 
 function mapAttachmentRow(row: AttachmentRow) {
@@ -68,22 +71,39 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   }
   if (!VALID_ENTITY_TYPES.has(rawEntityType)) {
     return jsonResponse(
-      { error: 'entityType must be one of expense, vehicle, trip, or tire_set.' },
+      { error: 'entityType must be one of expense, vehicle, trip, tire_set, or issue.' },
       400
     );
   }
   if (!isValidId(entityId)) {
     return jsonResponse({ error: 'Valid entityId is required.' }, 400);
   }
-  if (file.size === 0 || file.size > MAX_RECEIPT_BYTES) {
-    return jsonResponse({ error: 'Attachment file must be between 1 byte and 15 MB.' }, 400);
-  }
 
   const mimeType = (file.type || '').toLowerCase();
-  const ext = ALLOWED_RECEIPT_MIME_TYPES[mimeType];
+  const isVideo = Boolean(ALLOWED_VIDEO_MIME_TYPES[mimeType]);
+  const ext =
+    ALLOWED_RECEIPT_MIME_TYPES[mimeType] ||
+    (rawEntityType === 'issue' ? ALLOWED_VIDEO_MIME_TYPES[mimeType] : undefined);
   if (!ext) {
     return jsonResponse(
-      { error: 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF.' },
+      {
+        error:
+          rawEntityType === 'issue'
+            ? 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF, MP4, MOV, or WebM.'
+            : 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF.',
+      },
+      400
+    );
+  }
+
+  const maxAllowedBytes = isVideo ? MAX_VIDEO_BYTES : MAX_RECEIPT_BYTES;
+  if (file.size === 0 || file.size > maxAllowedBytes) {
+    return jsonResponse(
+      {
+        error: isVideo
+          ? 'Video attachment must be between 1 byte and 25 MB.'
+          : 'Photo or PDF attachment must be between 1 byte and 15 MB.',
+      },
       400
     );
   }

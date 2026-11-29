@@ -9,6 +9,7 @@ const ENTITY_LABELS: Record<SyncConflict['entityType'], string> = {
   expense: 'Expense Entry',
   tireSet: 'Tire Set',
   maintenancePlan: 'Maintenance Plan Item',
+  vehicleIssue: 'Vehicle / Trailer Issue',
 };
 
 const IGNORED_DIFF_KEYS = new Set([

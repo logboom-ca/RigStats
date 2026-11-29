@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertOctagon,
   AlertTriangle,
   CalendarClock,
   Caravan,
@@ -45,6 +46,7 @@ import {
   triggerFileDownload,
 } from '../utils/calculations';
 import { IsoDateInput } from './IsoDateInput';
+import { IssuesView } from './IssuesView';
 import { TiresView } from './TiresView';
 import {
   CURRENCY_CODES,
@@ -52,6 +54,7 @@ import {
   MAINTENANCE_TRIGGER_MODES,
   TIRE_SEASON_META,
   TRAILER_TYPE_LABELS,
+  isUnresolvedIssueStatus,
   resolveMaintenanceTriggerMode,
   type CurrencyCode,
   type DashboardFilters,
@@ -62,6 +65,7 @@ import {
   type MaintenancePlanPreset,
   type MaintenanceTriggerMode,
   type TrailerType,
+  type VehicleIssue,
   type VehicleReportTab,
 } from '../types';
 
@@ -75,6 +79,7 @@ interface VehicleReportViewProps {
     type: ExpenseType;
     subCategory: string;
   }) => void;
+  onLogRepairForIssue?: (issue: VehicleIssue) => void;
 }
 
 type PlanStatusFilter = 'all' | 'attention' | 'ok';
@@ -96,6 +101,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   navigationSeq = 0,
   onEditExpense,
   onQuickLogExpense,
+  onLogRepairForIssue,
 }) => {
   const {
     vehicles,
@@ -107,6 +113,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     tireSets,
     tireEvents,
     maintenancePlans,
+    vehicleIssues,
     driverDisplayName,
     addExpense,
     editVehicle,
@@ -137,6 +144,13 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       null,
     [motorizedVehicles, effectiveVehicleId]
   );
+
+  const selectedVehicleOpenIssuesCount = useMemo(() => {
+    if (!selectedVehicle) return 0;
+    return vehicleIssues.filter(
+      (i) => i.vehicleId === selectedVehicle.id && isUnresolvedIssueStatus(i.status)
+    ).length;
+  }, [vehicleIssues, selectedVehicle]);
 
   // Bulk selection state for Maintenance Schedule table
   const [selectedPlanIds, setSelectedPlanIds] = useState<Set<string>>(new Set());
@@ -1161,11 +1175,45 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
               <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#C96F43]" />
             )}
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'issues'}
+            onClick={() => setActiveSubTab('issues')}
+            className={`relative pb-2 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              activeSubTab === 'issues'
+                ? 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+            }`}
+          >
+            <AlertOctagon
+              className={`w-4 h-4 shrink-0 ${
+                activeSubTab === 'issues' ? 'text-[#C96F43]' : 'text-[#87968D]'
+              }`}
+            />
+            <span>Issues &amp; Snags</span>
+            {selectedVehicleOpenIssuesCount > 0 && (
+              <span className="text-[11px] font-mono tabular-nums text-[#C96F43]">
+                ({selectedVehicleOpenIssuesCount} open)
+              </span>
+            )}
+            {activeSubTab === 'issues' && (
+              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#C96F43]" />
+            )}
+          </button>
         </div>
       </section>
 
       {activeSubTab === 'tires' ? (
         <TiresView vehicleId={selectedVehicle.id} embedded />
+      ) : activeSubTab === 'issues' ? (
+        <IssuesView
+          embedded
+          initialVehicleId={selectedVehicle.id}
+          onLogRepairForIssue={onLogRepairForIssue}
+          onViewExpense={onEditExpense}
+        />
       ) : (
         <>
           {/* Vehicle Health Report Header & Focal Next-Service KPIs */}

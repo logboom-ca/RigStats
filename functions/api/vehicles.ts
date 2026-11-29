@@ -367,6 +367,9 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
         'UPDATE vehicles SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
       ).bind(now, now, id, householdId),
       context.env.DB.prepare(
+        'UPDATE vehicle_issues SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+      ).bind(now, now, id, householdId),
+      context.env.DB.prepare(
         "UPDATE attachments SET deletedAt = ? WHERE entityType = 'vehicle' AND entityId = ? AND householdId = ?"
       ).bind(now, id, householdId),
     ]);
@@ -389,6 +392,9 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
       ).bind(now, now, id, householdId),
       context.env.DB.prepare(
         'UPDATE maintenance_plans SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+      ).bind(now, now, id, householdId),
+      context.env.DB.prepare(
+        'UPDATE vehicle_issues SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
       ).bind(now, now, id, householdId),
       context.env.DB.prepare(
         "UPDATE attachments SET deletedAt = ? WHERE entityType = 'vehicle' AND entityId = ? AND householdId = ?"

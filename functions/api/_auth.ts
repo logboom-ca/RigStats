@@ -5,7 +5,8 @@ export interface AuthenticatedHousehold {
   householdName: string;
 }
 
-export const MAX_RECEIPT_BYTES = 15 * 1024 * 1024; // 15 MB
+export const MAX_RECEIPT_BYTES = 15 * 1024 * 1024; // 15 MB for photos & PDFs
+export const MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB for issue video clips
 
 export const ALLOWED_RECEIPT_MIME_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
@@ -15,6 +16,12 @@ export const ALLOWED_RECEIPT_MIME_TYPES: Record<string, string> = {
   'image/heic': 'heic',
   'image/heif': 'heif',
   'application/pdf': 'pdf',
+};
+
+export const ALLOWED_VIDEO_MIME_TYPES: Record<string, string> = {
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
 };
 
 export function jsonResponse(data: unknown, status = 200): Response {

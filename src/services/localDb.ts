@@ -9,10 +9,11 @@ import type {
   TireSet,
   Trip,
   Vehicle,
+  VehicleIssue,
 } from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 6;
+const DB_VERSION = 7;
 
 const STORES = {
   vehicles: 'vehicles',
@@ -21,6 +22,7 @@ const STORES = {
   tireSets: 'tireSets',
   tireEvents: 'tireEvents',
   maintenancePlans: 'maintenancePlans',
+  vehicleIssues: 'vehicleIssues',
   attachments: 'attachments',
   receiptBlobs: 'receiptBlobs',
   pendingAttachmentBlobs: 'pendingAttachmentBlobs',
@@ -86,6 +88,12 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORES.maintenancePlans)) {
         db.createObjectStore(STORES.maintenancePlans, { keyPath: 'id' });
       }
+      const vehicleIssuesStore = db.objectStoreNames.contains(STORES.vehicleIssues)
+        ? tx!.objectStore(STORES.vehicleIssues)
+        : db.createObjectStore(STORES.vehicleIssues, { keyPath: 'id' });
+      ensureIndex(vehicleIssuesStore, 'vehicleId', 'vehicleId');
+      ensureIndex(vehicleIssuesStore, 'status', 'status');
+
       const attachmentsStore = db.objectStoreNames.contains(STORES.attachments)
         ? tx!.objectStore(STORES.attachments)
         : db.createObjectStore(STORES.attachments, { keyPath: 'id' });
@@ -249,12 +257,43 @@ export async function clearTrailerReferencesLocal(trailerId: string): Promise<vo
 }
 
 export async function clearTripReferencesLocal(tripId: string): Promise<void> {
-  await runTx(STORES.expenses, 'readwrite', async (tx) => {
+  await runTx([STORES.expenses, STORES.vehicleIssues], 'readwrite', async (tx) => {
     const expStore = tx.objectStore(STORES.expenses);
     const allExpenses = (await requestToPromise(expStore.getAll())) as Expense[];
     for (const e of allExpenses) {
       if (e.tripId === tripId) {
         expStore.put({ ...e, tripId: undefined });
+      }
+    }
+    const issueStore = tx.objectStore(STORES.vehicleIssues);
+    const allIssues = (await requestToPromise(issueStore.getAll())) as VehicleIssue[];
+    for (const issue of allIssues) {
+      if (issue.tripId === tripId) {
+        issueStore.put({ ...issue, tripId: undefined });
+      }
+    }
+  });
+}
+
+export async function clearExpenseReferencesLocal(expenseId: string): Promise<void> {
+  await runTx(STORES.vehicleIssues, 'readwrite', async (tx) => {
+    const issueStore = tx.objectStore(STORES.vehicleIssues);
+    const allIssues = (await requestToPromise(issueStore.getAll())) as VehicleIssue[];
+    for (const issue of allIssues) {
+      if (issue.resolvedExpenseId === expenseId) {
+        issueStore.put({ ...issue, resolvedExpenseId: undefined });
+      }
+    }
+  });
+}
+
+export async function deleteVehicleIssuesForVehicleLocal(vehicleId: string): Promise<void> {
+  await runTx(STORES.vehicleIssues, 'readwrite', async (tx) => {
+    const issueStore = tx.objectStore(STORES.vehicleIssues);
+    const allIssues = (await requestToPromise(issueStore.getAll())) as VehicleIssue[];
+    for (const issue of allIssues) {
+      if (issue.vehicleId === vehicleId) {
+        issueStore.delete(issue.id);
       }
     }
   });
@@ -463,6 +502,33 @@ export async function deleteMaintenancePlanLocal(id: string): Promise<void> {
   );
 }
 
+// --- Vehicle & Trailer Issues ---
+export async function getAllVehicleIssuesLocal(): Promise<VehicleIssue[]> {
+  return runTx<VehicleIssue[]>(STORES.vehicleIssues, 'readonly', (tx) =>
+    tx.objectStore(STORES.vehicleIssues).getAll()
+  );
+}
+
+export async function putVehicleIssueLocal(issue: VehicleIssue): Promise<void> {
+  await runTx(STORES.vehicleIssues, 'readwrite', (tx) =>
+    tx.objectStore(STORES.vehicleIssues).put(issue)
+  );
+}
+
+export async function putVehicleIssuesBulkLocal(items: VehicleIssue[]): Promise<void> {
+  if (items.length === 0) return;
+  await runTx(STORES.vehicleIssues, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.vehicleIssues);
+    for (const item of items) store.put(item);
+  });
+}
+
+export async function deleteVehicleIssueLocal(id: string): Promise<void> {
+  await runTx(STORES.vehicleIssues, 'readwrite', (tx) =>
+    tx.objectStore(STORES.vehicleIssues).delete(id)
+  );
+}
+
 // --- Sorting helpers ---
 export function sortExpensesDesc(list: Expense[]): Expense[] {
   return [...list].sort((a, b) => {
@@ -500,3 +566,26 @@ export function sortMaintenancePlans(list: MaintenancePlanItem[]): MaintenancePl
     return a.title.localeCompare(b.title);
   });
 }
+
+export function sortVehicleIssuesDesc(list: VehicleIssue[]): VehicleIssue[] {
+  const statusRank = (s: VehicleIssue['status']) =>
+    s === 'open' ? 0 : s === 'parts_ordered' ? 1 : s === 'monitoring' ? 2 : 3;
+  const sevRank = (s: VehicleIssue['severity']) =>
+    s === 'critical' ? 0 : s === 'high' ? 1 : s === 'medium' ? 2 : 3;
+  return [...list].sort((a, b) => {
+    const aResolved = a.status === 'resolved';
+    const bResolved = b.status === 'resolved';
+    if (aResolved !== bResolved) return aResolved ? 1 : -1;
+    if (!aResolved && !bResolved) {
+      const sDiff = sevRank(a.severity) - sevRank(b.severity);
+      if (sDiff !== 0) return sDiff;
+      const stDiff = statusRank(a.status) - statusRank(b.status);
+      if (stDiff !== 0) return stDiff;
+    }
+    const dateA = aResolved ? a.resolvedDate || a.reportedDate : a.reportedDate;
+    const dateB = bResolved ? b.resolvedDate || b.reportedDate : b.reportedDate;
+    const cmp = dateB.localeCompare(dateA);
+    return cmp !== 0 ? cmp : b.createdAt.localeCompare(a.createdAt);
+  });
+}
+

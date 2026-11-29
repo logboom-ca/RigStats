@@ -32,7 +32,7 @@ export function getTrailerTypeLabel(trailerType?: TrailerType): string {
   return TRAILER_TYPE_LABELS[trailerType || 'travel'] || 'Travel Trailer';
 }
 
-export type AttachmentEntityType = 'expense' | 'vehicle' | 'trip' | 'tire_set';
+export type AttachmentEntityType = 'expense' | 'vehicle' | 'trip' | 'tire_set' | 'issue';
 
 export type SyncStatus = 'pending' | 'synced';
 
@@ -267,12 +267,19 @@ export interface PendingDelete {
     | 'tireSet'
     | 'tireEvent'
     | 'maintenancePlan'
+    | 'vehicleIssue'
     | 'attachment';
   id: string;
   createdAt: string;
 }
 
-export type SyncEntityKind = 'vehicle' | 'trip' | 'expense' | 'tireSet' | 'maintenancePlan';
+export type SyncEntityKind =
+  | 'vehicle'
+  | 'trip'
+  | 'expense'
+  | 'tireSet'
+  | 'maintenancePlan'
+  | 'vehicleIssue';
 
 export interface SyncConflict {
   id: string;
@@ -371,11 +378,12 @@ export type AppView =
   | 'dashboard'
   | 'fleet'
   | 'reports'
+  | 'issues'
   | 'entry'
   | 'trips'
   | 'ledger'
   | 'settings';
-export type VehicleReportTab = 'overview' | 'tires';
+export type VehicleReportTab = 'overview' | 'tires' | 'issues';
 
 export type DataMode = 'demo' | 'synced';
 
@@ -780,3 +788,145 @@ export interface VehicleMileageBreakdown {
   offRoadKm: number;
   pavedUnladenKm: number;
 }
+
+// --- Vehicle & Trailer Issues / Snag Tracking ---
+export type IssueCategory =
+  | 'mechanical'
+  | 'body_seals'
+  | 'electrical'
+  | 'hvac'
+  | 'suspension_tires'
+  | 'plumbing_camper'
+  | 'interior'
+  | 'other';
+
+export type IssueSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export type IssueStatus = 'open' | 'monitoring' | 'parts_ordered' | 'resolved';
+
+export const ISSUE_CATEGORIES: ReadonlyArray<{ id: IssueCategory; label: string }> = [
+  { id: 'mechanical', label: 'Mechanical / Drivetrain' },
+  { id: 'body_seals', label: 'Body, Glass & Seals' },
+  { id: 'electrical', label: 'Electrical / Lighting' },
+  { id: 'hvac', label: 'HVAC / Climate' },
+  { id: 'suspension_tires', label: 'Suspension & Tires' },
+  { id: 'plumbing_camper', label: 'Plumbing & Camper' },
+  { id: 'interior', label: 'Interior / Trim' },
+  { id: 'other', label: 'Other' },
+];
+
+export const ISSUE_CATEGORY_LABELS: Record<IssueCategory, string> = {
+  mechanical: 'Mechanical / Drivetrain',
+  body_seals: 'Body, Glass & Seals',
+  electrical: 'Electrical / Lighting',
+  hvac: 'HVAC / Climate',
+  suspension_tires: 'Suspension & Tires',
+  plumbing_camper: 'Plumbing & Camper',
+  interior: 'Interior / Trim',
+  other: 'Other',
+};
+
+export const ISSUE_SEVERITY_META: Record<
+  IssueSeverity,
+  { label: string; rank: number; color: string }
+> = {
+  critical: { label: 'Critical', rank: 0, color: '#B5473A' },
+  high: { label: 'High', rank: 1, color: '#C96F43' },
+  medium: { label: 'Medium', rank: 2, color: '#A8824A' },
+  low: { label: 'Low', rank: 3, color: '#87968D' },
+};
+
+export const ISSUE_STATUS_META: Record<
+  IssueStatus,
+  { label: string; shortLabel: string; rank: number; color: string }
+> = {
+  open: { label: 'Open', shortLabel: 'Open', rank: 0, color: '#C96F43' },
+  parts_ordered: { label: 'Parts Ordered', shortLabel: 'Parts Ordered', rank: 1, color: '#A8824A' },
+  monitoring: { label: 'Monitoring', shortLabel: 'Monitoring', rank: 2, color: '#5C6B63' },
+  resolved: { label: 'Resolved', shortLabel: 'Resolved', rank: 3, color: '#87968D' },
+};
+
+export function isUnresolvedIssueStatus(status: IssueStatus): boolean {
+  return status !== 'resolved';
+}
+
+export interface VehicleIssue {
+  id: string;
+  householdId?: string;
+  vehicleId: string;
+  tripId?: string;
+  title: string;
+  category: IssueCategory;
+  severity: IssueSeverity;
+  status: IssueStatus;
+  reportedDate: string; // YYYY-MM-DD
+  reportedOdometer?: number; // km
+  symptoms: string;
+  troubleshootingNotes: string;
+  resolvedDate?: string; // YYYY-MM-DD
+  resolvedOdometer?: number; // km
+  resolvedExpenseId?: string;
+  reportedBy: string;
+  version?: number;
+  deletedAt?: string | null;
+  syncStatus: SyncStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type VehicleIssueDraft = Omit<
+  VehicleIssue,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
+>;
+
+// --- Attachment Media Upload Limits (kept in sync with backend /api/receipts) ---
+export const MAX_PHOTO_PDF_BYTES = 15 * 1024 * 1024; // 15 MB
+export const MAX_ISSUE_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB
+
+export const ALLOWED_PHOTO_PDF_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'application/pdf',
+]);
+
+export const ALLOWED_ISSUE_VIDEO_MIME_TYPES = new Set([
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+]);
+
+export function isVideoAttachment(mimeType?: string, fileName?: string): boolean {
+  const mime = (mimeType || '').toLowerCase();
+  if (mime.startsWith('video/')) return true;
+  return /\.(mp4|mov|webm)$/i.test(fileName || '');
+}
+
+export function validateIssueMediaFile(file: File): string | null {
+  const mime = (file.type || '').toLowerCase();
+  const name = (file.name || '').toLowerCase();
+  const isVideoByMime = ALLOWED_ISSUE_VIDEO_MIME_TYPES.has(mime);
+  const isVideoByExt = /\.(mp4|mov|webm)$/i.test(name);
+  const isPhotoPdfByMime = ALLOWED_PHOTO_PDF_MIME_TYPES.has(mime);
+  const isPhotoPdfByExt = /\.(jpe?g|png|webp|heic|heif|pdf)$/i.test(name);
+
+  if (isVideoByMime || (!mime && isVideoByExt)) {
+    if (file.size > MAX_ISSUE_VIDEO_BYTES) {
+      return `"${file.name}" exceeds the 25 MB maximum size for video clips.`;
+    }
+    return null;
+  }
+
+  if (isPhotoPdfByMime || (!mime && isPhotoPdfByExt)) {
+    if (file.size > MAX_PHOTO_PDF_BYTES) {
+      return `"${file.name}" exceeds the 15 MB maximum size for photos and PDFs.`;
+    }
+    return null;
+  }
+
+  return `"${file.name}" is not a supported file type. Upload JPEG, PNG, WebP, HEIC, PDF (max 15 MB) or MP4, MOV, WebM video (max 25 MB).`;
+}
+

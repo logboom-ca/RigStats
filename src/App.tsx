@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useState } from 'react';
 import {
+  AlertOctagon,
   AlertTriangle,
   BarChart3,
   BookOpen,
@@ -38,6 +39,9 @@ const LedgerView = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
+const IssuesView = lazy(() =>
+  import('./components/IssuesView').then((m) => ({ default: m.IssuesView }))
+);
 import { ChangelogModal } from './components/ChangelogModal';
 import { ConflictResolutionModal } from './components/ConflictResolutionModal';
 import { HouseholdSetupModal } from './components/HouseholdSetupModal';
@@ -48,7 +52,13 @@ import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { MaintenanceNotificationManager } from './components/MaintenanceNotificationManager';
 import { APP_VERSION } from './data/changelog';
-import type { AppView, Expense, VehicleReportTab } from './types';
+import {
+  isUnresolvedIssueStatus,
+  type AppView,
+  type Expense,
+  type VehicleIssue,
+  type VehicleReportTab,
+} from './types';
 
 function getInitialAdaptiveView(): AppView {
   if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -96,6 +106,7 @@ export default function App() {
     motorizedVehicles,
     activeVehicle,
     activeVehicleId,
+    vehicleIssues,
     requestVehicleSwitch,
     syncConflicts,
     toasts,
@@ -103,6 +114,7 @@ export default function App() {
   } = useApp();
 
   const [activeView, setActiveView] = useState<AppView>(getInitialAdaptiveView);
+  const [issuesTargetVehicleId, setIssuesTargetVehicleId] = useState<string | null>(null);
   const [reportNav, setReportNav] = useState<{
     vehicleId: string | null;
     tab: VehicleReportTab;
@@ -121,6 +133,8 @@ export default function App() {
     }
   });
 
+  const openIssuesCount = vehicleIssues.filter((i) => isUnresolvedIssueStatus(i.status)).length;
+
   const openVehicleReport = (vehicleId?: string, tab: VehicleReportTab = 'overview') => {
     setReportNav((prev) => ({
       vehicleId: vehicleId || activeVehicleId || prev.vehicleId,
@@ -128,6 +142,21 @@ export default function App() {
       seq: prev.seq + 1,
     }));
     setActiveView('reports');
+  };
+
+  const openIssuesView = (vehicleId?: string) => {
+    setIssuesTargetVehicleId(vehicleId || activeVehicleId || null);
+    setActiveView('issues');
+  };
+
+  const handleLogRepairForIssue = (issue: VehicleIssue) => {
+    openQuickAdd({
+      vehicleId: issue.vehicleId,
+      type: 'maintenance',
+      subCategory: 'Repairs',
+      defaultNotes: `Repair: ${issue.title}`,
+      preselectedIssueIds: [issue.id],
+    });
   };
 
   const openChangelog = () => {
@@ -167,6 +196,7 @@ export default function App() {
     { id: 'dashboard', label: 'Dashboard', shortLabel: 'Stats', Icon: BarChart3 },
     { id: 'fleet', label: 'Fleet & Trailers', shortLabel: 'Fleet', Icon: Truck },
     { id: 'reports', label: 'Vehicle Report', shortLabel: 'Report', Icon: ClipboardCheck },
+    { id: 'issues', label: 'Issues & Snags', shortLabel: 'Issues', Icon: AlertOctagon },
     { id: 'entry', label: 'Entry & Batch', shortLabel: 'Entry', Icon: PlusCircle },
     { id: 'trips', label: 'Trips', shortLabel: 'Trips', Icon: Route },
     { id: 'ledger', label: 'Expense Ledger', shortLabel: 'Ledger', Icon: BookOpen },
@@ -184,6 +214,7 @@ export default function App() {
     dashboard: 'Analytics & Reports',
     fleet: 'Fleet & Trailers',
     reports: 'Vehicle Report & Maintenance',
+    issues: 'Issues & Snag Tracker',
     entry: 'Entry & Batch Logging',
     trips: 'Trips & Road Logs',
     ledger: 'Expense Ledger',
@@ -255,7 +286,12 @@ export default function App() {
                   }`}
                 />
                 <span className="lg:hidden leading-none">{shortLabel}</span>
-                <span className="hidden lg:inline">{label}</span>
+                <span className="hidden lg:inline flex-1 text-left">{label}</span>
+                {id === 'issues' && openIssuesCount > 0 && (
+                  <span className="hidden lg:inline text-[11px] font-mono tabular-nums font-semibold text-[#C96F43]">
+                    {openIssuesCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -418,6 +454,8 @@ export default function App() {
                 onQuickAdd={() => openQuickAdd()}
                 onEditExpense={openEditExpense}
                 onOpenReport={openVehicleReport}
+                onOpenIssues={openIssuesView}
+                onLogRepairForIssue={handleLogRepairForIssue}
               />
             )}
             {activeView === 'fleet' && <FleetView />}
@@ -428,6 +466,14 @@ export default function App() {
                 navigationSeq={reportNav.seq}
                 onEditExpense={openEditExpense}
                 onQuickLogExpense={(opts) => openQuickAdd(opts)}
+                onLogRepairForIssue={handleLogRepairForIssue}
+              />
+            )}
+            {activeView === 'issues' && (
+              <IssuesView
+                initialVehicleId={issuesTargetVehicleId || activeVehicleId}
+                onLogRepairForIssue={handleLogRepairForIssue}
+                onViewExpense={openEditExpense}
               />
             )}
             {activeView === 'entry' && <BatchEntryView />}

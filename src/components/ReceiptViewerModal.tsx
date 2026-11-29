@@ -100,6 +100,9 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({
 
   const isPdf =
     contentType.toLowerCase().includes('pdf') || fileName.toLowerCase().endsWith('.pdf');
+  const isVideo =
+    contentType.toLowerCase().startsWith('video/') ||
+    /\.(mp4|mov|webm)$/i.test(fileName.toLowerCase());
 
   const heading =
     title ||
@@ -240,6 +243,13 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({
                   </span>
                 </div>
               </div>
+            ) : isVideo ? (
+              <video
+                src={objectUrl}
+                controls
+                playsInline
+                className="max-w-full max-h-[72vh] rounded-lg shadow-md border border-[#D4CEC2] dark:border-[#343A35] bg-black"
+              />
             ) : (
               <img
                 src={objectUrl}

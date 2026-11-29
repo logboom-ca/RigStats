@@ -53,10 +53,12 @@ import {
   CURRENCY_CODES,
   FUEL_GRADES,
   INSURANCE_OPERATING_SUBCATEGORIES,
+  ISSUE_SEVERITY_META,
   MAINTENANCE_SUBCATEGORIES,
   NORTH_AMERICAN_FUEL_BRANDS,
   US_GALLON_TO_LITRES,
   getTrailerTypeLabel,
+  isUnresolvedIssueStatus,
   type CurrencyCode,
   type Expense,
   type ExpenseDraft,
@@ -71,6 +73,8 @@ interface ExpenseFormProps {
   defaultVehicleId?: string;
   defaultType?: ExpenseType;
   defaultSubCategory?: string;
+  defaultNotes?: string;
+  preselectedIssueIds?: string[];
   compact?: boolean;
   onSuccess?: () => void;
   onCancel?: () => void;
@@ -84,11 +88,14 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   defaultVehicleId,
   defaultType,
   defaultSubCategory,
+  defaultNotes,
+  preselectedIssueIds,
   compact = false,
   onSuccess,
   onCancel,
 }) => {
   const {
+    vehicles: allFleetVehicles,
     motorizedVehicles: vehicles,
     trailers,
     activeVehicleId,
@@ -96,6 +103,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     trips,
     tireEvents,
     maintenancePlans,
+    vehicleIssues,
     mode,
     profile,
     isOnline,
@@ -190,6 +198,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [selectedPlanIds, setSelectedPlanIds] = useState<string[]>(
     initialExpense?.maintenancePlanIds || []
   );
+  const [selectedIssueIds, setSelectedIssueIds] = useState<string[]>(
+    preselectedIssueIds || []
+  );
   const [coverageMonths, setCoverageMonths] = useState<string>(
     initialExpense?.coverageMonths ? String(initialExpense.coverageMonths) : ''
   );
@@ -253,7 +264,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [lookingUpLocation, setLookingUpLocation] = useState<boolean>(false);
   const [relookingUpCoords, setRelookingUpCoords] = useState<boolean>(false);
   const [overrideStatusMsg, setOverrideStatusMsg] = useState<string | null>(null);
-  const [notes, setNotes] = useState<string>(initialExpense?.notes || '');
+  const [notes, setNotes] = useState<string>(initialExpense?.notes || defaultNotes || '');
   const [tripId, setTripId] = useState<string>(initialExpense?.tripId || '');
   const [tripTouchedByUser, setTripTouchedByUser] = useState<boolean>(Boolean(initialExpense));
   const [submitting, setSubmitting] = useState(false);
@@ -480,8 +491,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   }, [vehicleId, vehicles, initialExpense]);
 
   const selectedVehicle = useMemo(
-    () => vehicles.find((v) => v.id === vehicleId) || null,
-    [vehicles, vehicleId]
+    () => allFleetVehicles.find((v) => v.id === vehicleId) || null,
+    [allFleetVehicles, vehicleId]
   );
 
   const vehiclePlans = useMemo(
@@ -490,6 +501,16 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         .filter((p) => p.vehicleId === vehicleId && p.isEnabled)
         .sort((a, b) => a.title.localeCompare(b.title)),
     [maintenancePlans, vehicleId]
+  );
+
+  const openIssuesForVehicle = useMemo(
+    () =>
+      vehicleIssues.filter(
+        (i) =>
+          i.vehicleId === vehicleId &&
+          (isUnresolvedIssueStatus(i.status) || selectedIssueIds.includes(i.id))
+      ),
+    [vehicleIssues, vehicleId, selectedIssueIds]
   );
 
   const existingAttachmentCount = useMemo(
@@ -929,10 +950,21 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     try {
       setSubmitting(true);
       const attachedFiles = manualAttachments.map((a) => a.file);
+      const issuesToResolve =
+        type === 'maintenance' && selectedIssueIds.length > 0 ? selectedIssueIds : undefined;
       if (initialExpense) {
-        await editExpense(initialExpense.id, draft, attachedFiles.length > 0 ? attachedFiles : null);
+        await editExpense(
+          initialExpense.id,
+          draft,
+          attachedFiles.length > 0 ? attachedFiles : null,
+          issuesToResolve
+        );
       } else {
-        await addExpense(draft, attachedFiles.length > 0 ? attachedFiles : null);
+        await addExpense(
+          draft,
+          attachedFiles.length > 0 ? attachedFiles : null,
+          issuesToResolve
+        );
         // Reset for rapid next pump entry with fresh local date, time, and GPS readiness
         setHasUnsavedFormChanges(false);
         setDate(getLocalDateString());
@@ -951,6 +983,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         setIsFullTank(true);
         setMissedFillUp(false);
         setSelectedPlanIds([]);
+        setSelectedIssueIds([]);
         setNextDueOdometer('');
         setNextDueDate('');
         setWarrantyExpires('');
@@ -1082,7 +1115,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
           <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
             Active Vehicle
           </label>
-          {vehicles.length === 0 ? (
+          {allFleetVehicles.length === 0 ? (
             <div className="rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3.5 py-2.5 text-xs text-[#C96F43]">
               No vehicles configured for this household yet. Open Fleet to add your first vehicle.
             </div>
@@ -1096,45 +1129,53 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 <span className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
                   {selectedVehicle.name}
                 </span>
-                {selectedVehicle.fuelTankCapacityLitres && (
+                {selectedVehicle.vehicleType === 'trailer' ? (
+                  <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                    · {getTrailerTypeLabel(selectedVehicle.trailerType)}
+                  </span>
+                ) : selectedVehicle.fuelTankCapacityLitres ? (
                   <span className="text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
                     · {selectedVehicle.fuelTankCapacityLitres}L tank
                   </span>
-                )}
+                ) : null}
               </div>
               <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] shrink-0">
-                Switch in header
+                {selectedVehicle.vehicleType === 'trailer' ? 'Trailer asset' : 'Switch in header'}
               </span>
             </div>
           ) : (
             <div
               className={`grid gap-1.5 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] ${
-                vehicles.length <= 2 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'
+                (selectedVehicle?.vehicleType === 'trailer' ? allFleetVehicles : vehicles).length <= 2
+                  ? 'grid-cols-2'
+                  : 'grid-cols-2 sm:grid-cols-3'
               }`}
             >
-              {vehicles.map((veh) => {
-                const active = vehicleId === veh.id;
-                return (
-                  <button
-                    key={veh.id}
-                    type="button"
-                    onClick={() => setVehicleId(veh.id)}
-                    className={`min-h-[46px] px-2.5 sm:px-3 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors ${
-                      active
-                        ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs border border-[#D4CEC2] dark:border-[#343A35]'
-                        : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-                    }`}
-                  >
-                    <span className="inline-flex items-center justify-center gap-1.5 sm:gap-2 max-w-full">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: veh.color }}
-                      />
-                      <span className="truncate">{veh.name}</span>
-                    </span>
-                  </button>
-                );
-              })}
+              {(selectedVehicle?.vehicleType === 'trailer' ? allFleetVehicles : vehicles).map(
+                (veh) => {
+                  const active = vehicleId === veh.id;
+                  return (
+                    <button
+                      key={veh.id}
+                      type="button"
+                      onClick={() => setVehicleId(veh.id)}
+                      className={`min-h-[46px] px-2.5 sm:px-3 py-2 rounded-md text-xs sm:text-sm font-medium transition-colors ${
+                        active
+                          ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs border border-[#D4CEC2] dark:border-[#343A35]'
+                          : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center justify-center gap-1.5 sm:gap-2 max-w-full">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: veh.color }}
+                        />
+                        <span className="truncate">{veh.name}</span>
+                      </span>
+                    </button>
+                  );
+                }
+              )}
             </div>
           )}
         </div>
@@ -1719,6 +1760,53 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                         className="w-4 h-4 accent-[#C96F43] shrink-0"
                       />
                       <span className="truncate font-medium">{plan.title}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {type === 'maintenance' && openIssuesForVehicle.length > 0 && (
+            <div className="rounded-lg border border-[#C96F43]/45 bg-[#C96F43]/8 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                  Resolve Open Issues (Auto-Close &amp; Link on Save)
+                </span>
+                {selectedIssueIds.length > 0 && (
+                  <span className="text-[11px] font-mono text-[#C96F43] font-semibold">
+                    {selectedIssueIds.length} selected
+                  </span>
+                )}
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                {openIssuesForVehicle.map((issue) => {
+                  const checked = selectedIssueIds.includes(issue.id);
+                  return (
+                    <label
+                      key={issue.id}
+                      className={`flex items-center gap-2 px-2.5 py-2 rounded-md border text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-[#C96F43] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                          : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[#555B55] dark:text-[#9FA6A0]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedIssueIds((prev) =>
+                            prev.includes(issue.id)
+                              ? prev.filter((id) => id !== issue.id)
+                              : [...prev, issue.id]
+                          )
+                        }
+                        className="w-4 h-4 accent-[#C96F43] shrink-0"
+                      />
+                      <span className="truncate font-medium flex-1">{issue.title}</span>
+                      <span className="text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                        {ISSUE_SEVERITY_META[issue.severity].label} · {issue.reportedDate}
+                      </span>
                     </label>
                   );
                 })}
