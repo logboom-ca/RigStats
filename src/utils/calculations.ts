@@ -1,6 +1,7 @@
 import {
   CATEGORY_META,
   TRIP_CATEGORY_META,
+  resolveMaintenanceTriggerMode,
   type CategoryBreakdownItem,
   type CumulativeCostPerKmPoint,
   type DashboardFilters,
@@ -611,7 +612,8 @@ export function calculateTrailerMileage(
   trailerId: string,
   trips: Trip[],
   allExpenses: Expense[],
-  vehicles: Vehicle[] = []
+  vehicles: Vehicle[] = [],
+  _trailerOverride?: Vehicle
 ): TrailerMileageSummary {
   const linkedTrips = trips.filter((t) => t.trailerId === trailerId);
   const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
@@ -1284,88 +1286,109 @@ export function calculateVehicleMaintenancePlanStatuses(
     const lastDoneOdometer = winner ? winner.odo : null;
     const lastDoneDate = winner ? winner.date : null;
 
+    const triggerMode = resolveMaintenanceTriggerMode(item);
+    const evaluateDistance = triggerMode !== 'time_only';
+    const evaluateTime = triggerMode !== 'distance_only';
+
     const hasOdoOverride =
       typeof item.overrideNextDueOdometer === 'number' &&
       Number.isFinite(item.overrideNextDueOdometer) &&
       item.overrideNextDueOdometer >= 1;
     let nextDueOdometer: number | null = null;
-    if (hasOdoOverride) {
-      nextDueOdometer = Math.round(item.overrideNextDueOdometer!);
-    } else if (winner?.explicitNextOdo && winner.explicitNextOdo >= 1) {
-      nextDueOdometer = Math.round(winner.explicitNextOdo);
-    } else if (item.intervalKm && item.intervalKm >= 1) {
-      if (lastDoneOdometer !== null) {
-        nextDueOdometer = Math.round(lastDoneOdometer + item.intervalKm);
-      } else {
-        const anchor = Math.max(0, latestOdo);
-        if (anchor === 0) {
-          nextDueOdometer = item.intervalKm;
+    if (evaluateDistance) {
+      if (hasOdoOverride) {
+        nextDueOdometer = Math.round(item.overrideNextDueOdometer!);
+      } else if (winner?.explicitNextOdo && winner.explicitNextOdo >= 1) {
+        nextDueOdometer = Math.round(winner.explicitNextOdo);
+      } else if (item.intervalKm && item.intervalKm >= 1) {
+        if (lastDoneOdometer !== null) {
+          nextDueOdometer = Math.round(lastDoneOdometer + item.intervalKm);
         } else {
-          const nextMilestone = Math.ceil(anchor / item.intervalKm) * item.intervalKm;
-          nextDueOdometer = nextMilestone === anchor ? anchor + item.intervalKm : nextMilestone;
+          const anchor = Math.max(0, latestOdo);
+          if (anchor === 0) {
+            nextDueOdometer = item.intervalKm;
+          } else {
+            const nextMilestone = Math.ceil(anchor / item.intervalKm) * item.intervalKm;
+            nextDueOdometer = nextMilestone === anchor ? anchor + item.intervalKm : nextMilestone;
+          }
         }
       }
     }
 
     const kmRemaining =
-      nextDueOdometer !== null ? Math.round(nextDueOdometer - latestOdo) : null;
+      evaluateDistance && nextDueOdometer !== null ? Math.round(nextDueOdometer - latestOdo) : null;
 
-    const hasDateOverride = Boolean(
-      item.overrideNextDueDate && /^\d{4}-\d{2}-\d{2}$/.test(item.overrideNextDueDate)
-    );
+    const isIsoDate = (val?: string | null): val is string =>
+      typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim());
+
+    const hasDateOverride = isIsoDate(item.overrideNextDueDate);
     let nextDueDate: string | null = null;
-    if (hasDateOverride) {
-      nextDueDate = item.overrideNextDueDate!;
-    } else if (winner?.explicitNextDate) {
-      nextDueDate = winner.explicitNextDate;
-    } else if (item.intervalMonths && item.intervalMonths >= 1) {
-      const dateAnchor = lastDoneDate || vehicle.initialOdometerDate || vehicle.purchaseDate || null;
-      if (dateAnchor) {
-        nextDueDate = addMonthsToIsoDate(dateAnchor, item.intervalMonths);
+    if (evaluateTime) {
+      if (hasDateOverride) {
+        nextDueDate = item.overrideNextDueDate!.trim();
+      } else if (isIsoDate(winner?.explicitNextDate)) {
+        nextDueDate = winner!.explicitNextDate!.trim();
+      } else if (item.intervalMonths && item.intervalMonths >= 1) {
+        // Only anchor calendar intervals on a real service, baseline odometer, or purchase date — never createdAt
+        const dateAnchor = isIsoDate(lastDoneDate)
+          ? lastDoneDate.trim()
+          : isIsoDate(vehicle.initialOdometerDate)
+          ? vehicle.initialOdometerDate.trim()
+          : isIsoDate(vehicle.purchaseDate)
+          ? vehicle.purchaseDate.trim()
+          : null;
+        if (dateAnchor) {
+          nextDueDate = addMonthsToIsoDate(dateAnchor, item.intervalMonths);
+        }
       }
     }
 
-    const daysRemaining = nextDueDate ? daysBetweenIsoDates(todayIso, nextDueDate) : null;
+    const daysRemaining =
+      evaluateTime && nextDueDate ? daysBetweenIsoDates(todayIso, nextDueDate) : null;
 
     let estimatedDateByUsage: string | null = null;
-    if (kmRemaining !== null && kmRemaining > 0 && kmPerDay && kmPerDay > 1) {
+    if (evaluateDistance && kmRemaining !== null && kmRemaining > 0 && kmPerDay && kmPerDay > 1) {
       const estDays = Math.min(3650, Math.round(kmRemaining / kmPerDay));
       estimatedDateByUsage = addDaysToIsoDate(todayIso, estDays);
     }
 
     let kmPct = 0;
-    if (item.intervalKm && item.intervalKm > 0 && kmRemaining !== null) {
+    if (evaluateDistance && item.intervalKm && item.intervalKm > 0 && kmRemaining !== null) {
       const usedKm = item.intervalKm - kmRemaining;
       kmPct = Math.max(0, Math.min(120, Math.round((usedKm / item.intervalKm) * 100)));
     }
     let timePct = 0;
-    if (item.intervalMonths && item.intervalMonths > 0 && daysRemaining !== null) {
+    if (evaluateTime && item.intervalMonths && item.intervalMonths > 0 && daysRemaining !== null) {
       const totalDays = item.intervalMonths * 30.4375;
       const usedDays = totalDays - daysRemaining;
       timePct = Math.max(0, Math.min(120, Math.round((usedDays / totalDays) * 100)));
     }
-    const progressPct = Math.max(kmPct, timePct);
+    const progressPct =
+      triggerMode === 'distance_only'
+        ? kmPct
+        : triggerMode === 'time_only'
+        ? timePct
+        : Math.max(kmPct, timePct);
 
     let status: MaintenancePlanItemStatus['status'] = 'ok';
-    if (
-      (kmRemaining !== null && kmRemaining <= 0) ||
-      (daysRemaining !== null && daysRemaining < 0)
-    ) {
+    const isKmOverdue = evaluateDistance && kmRemaining !== null && kmRemaining <= 0;
+    const isTimeOverdue = evaluateTime && daysRemaining !== null && daysRemaining < 0;
+    const isKmDueSoon = evaluateDistance && kmRemaining !== null && kmRemaining <= 1000;
+    const isTimeDueSoon = evaluateTime && daysRemaining !== null && daysRemaining <= 30;
+    const isKmUpcoming = evaluateDistance && kmRemaining !== null && kmRemaining <= 2500;
+    const isTimeUpcoming = evaluateTime && daysRemaining !== null && daysRemaining <= 60;
+
+    if (isKmOverdue || isTimeOverdue) {
       status = 'overdue';
-    } else if (
-      (kmRemaining !== null && kmRemaining <= 1000) ||
-      (daysRemaining !== null && daysRemaining <= 30)
-    ) {
+    } else if (isKmDueSoon || isTimeDueSoon) {
       status = 'due_soon';
-    } else if (
-      (kmRemaining !== null && kmRemaining <= 2500) ||
-      (daysRemaining !== null && daysRemaining <= 60)
-    ) {
+    } else if (isKmUpcoming || isTimeUpcoming) {
       status = 'upcoming';
     }
 
     return {
       item,
+      triggerMode,
       vehicleId: vehicle.id,
       vehicleName: vehicle.name,
       vehicleColor: vehicle.color,
@@ -1382,7 +1405,7 @@ export function calculateVehicleMaintenancePlanStatuses(
       estimatedDateByUsage,
       progressPct,
       status,
-      hasDueOverride: hasOdoOverride || hasDateOverride,
+      hasDueOverride: (evaluateDistance && hasOdoOverride) || (evaluateTime && hasDateOverride),
     };
   });
 }
@@ -1586,6 +1609,8 @@ export function calculateUpcomingMaintenanceAlerts(
           kmRemaining: ps.kmRemaining ?? undefined,
           nextDueDate: ps.nextDueDate ?? undefined,
           daysUntilDue: ps.daysRemaining ?? undefined,
+          estimatedDateByUsage: ps.estimatedDateByUsage ?? undefined,
+          triggerMode: ps.triggerMode,
         });
       }
     }

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
+  Caravan,
   Check,
   CheckCircle2,
   CircleDot,
@@ -34,6 +35,7 @@ import {
   addMonthsToIsoDate,
   calculateKpis,
   calculateTireSetStats,
+  calculateTrailerMileage,
   calculateVehicleMaintenancePlanStatuses,
   estimateVehicleKmPerDay,
   exportVehicleReportToCsv,
@@ -47,7 +49,10 @@ import { TiresView } from './TiresView';
 import {
   CURRENCY_CODES,
   MAINTENANCE_SUBCATEGORIES,
+  MAINTENANCE_TRIGGER_MODES,
   TIRE_SEASON_META,
+  TRAILER_TYPE_LABELS,
+  resolveMaintenanceTriggerMode,
   type CurrencyCode,
   type DashboardFilters,
   type Expense,
@@ -55,6 +60,8 @@ import {
   type MaintenancePlanItem,
   type MaintenancePlanItemStatus,
   type MaintenancePlanPreset,
+  type MaintenanceTriggerMode,
+  type TrailerType,
   type VehicleReportTab,
 } from '../types';
 
@@ -73,6 +80,7 @@ interface VehicleReportViewProps {
 type PlanStatusFilter = 'all' | 'attention' | 'ok';
 
 interface PlanRowOverrideDraft {
+  triggerMode: MaintenanceTriggerMode;
   intervalKm: string;
   intervalMonths: string;
   overrideNextDueOdometer: string;
@@ -92,8 +100,10 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   const {
     vehicles,
     motorizedVehicles,
+    trailers,
     activeVehicleId,
     expenses,
+    trips,
     tireSets,
     tireEvents,
     maintenancePlans,
@@ -167,6 +177,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   // Plan Item Form State
   const [itemTitle, setItemTitle] = useState('');
   const [itemSubCategory, setItemSubCategory] = useState<string>('Scheduled Service');
+  const [itemTriggerMode, setItemTriggerMode] = useState<MaintenanceTriggerMode>('whichever_first');
   const [itemIntervalKm, setItemIntervalKm] = useState('');
   const [itemIntervalMonths, setItemIntervalMonths] = useState('');
   const [itemLastDoneOdo, setItemLastDoneOdo] = useState('');
@@ -271,6 +282,15 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       stats: calculateTireSetStats(mounted, tireEvents, latestOdometer),
     };
   }, [vehicleTireSets, tireEvents, latestOdometer]);
+
+  const trailerReportRows = useMemo(
+    () =>
+      trailers.map((tr) => ({
+        trailer: tr,
+        summary: calculateTrailerMileage(tr.id, trips, expenses, motorizedVehicles, tr),
+      })),
+    [trailers, trips, expenses, motorizedVehicles]
+  );
 
   const nextTireRotationPlan = useMemo(() => {
     return (
@@ -552,6 +572,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     const drafts: Record<string, PlanRowOverrideDraft> = {};
     for (const item of vehiclePlanItems) {
       drafts[item.id] = {
+        triggerMode: resolveMaintenanceTriggerMode(item),
         intervalKm: item.intervalKm ? String(item.intervalKm) : '',
         intervalMonths: item.intervalMonths ? String(item.intervalMonths) : '',
         overrideNextDueOdometer: item.overrideNextDueOdometer
@@ -572,6 +593,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       ...prev,
       [itemId]: {
         ...(prev[itemId] || {
+          triggerMode: 'whichever_first',
           intervalKm: '',
           intervalMonths: '',
           overrideNextDueOdometer: '',
@@ -586,13 +608,20 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   const resetRowDraftToDefault = (item: MaintenancePlanItem) => {
     const presetDefault = findPresetDefaultForItem(item);
     updatePlanDraft(item.id, {
-      intervalKm: presetDefault?.intervalKm
-        ? String(presetDefault.intervalKm)
+      triggerMode: presetDefault
+        ? resolveMaintenanceTriggerMode(presetDefault)
+        : resolveMaintenanceTriggerMode(item),
+      intervalKm: presetDefault
+        ? presetDefault.intervalKm
+          ? String(presetDefault.intervalKm)
+          : ''
         : item.intervalKm
         ? String(item.intervalKm)
         : '',
-      intervalMonths: presetDefault?.intervalMonths
-        ? String(presetDefault.intervalMonths)
+      intervalMonths: presetDefault
+        ? presetDefault.intervalMonths
+          ? String(presetDefault.intervalMonths)
+          : ''
         : item.intervalMonths
         ? String(item.intervalMonths)
         : '',
@@ -614,10 +643,22 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       const moNum = draft.intervalMonths.trim()
         ? Math.round(Number(draft.intervalMonths))
         : undefined;
-      if (
-        (kmNum === undefined || !Number.isFinite(kmNum) || kmNum < 1) &&
-        (moNum === undefined || !Number.isFinite(moNum) || moNum < 1)
-      ) {
+      const hasValidKm = kmNum !== undefined && Number.isFinite(kmNum) && kmNum >= 1;
+      const hasValidMo = moNum !== undefined && Number.isFinite(moNum) && moNum >= 1;
+
+      if (draft.triggerMode === 'distance_only' && !hasValidKm) {
+        setBulkPlanError(
+          `"${item.title}" uses Distance Only and needs an odometer interval (km).`
+        );
+        return;
+      }
+      if (draft.triggerMode === 'time_only' && !hasValidMo) {
+        setBulkPlanError(
+          `"${item.title}" uses Time Only and needs a time interval (months).`
+        );
+        return;
+      }
+      if (draft.triggerMode === 'whichever_first' && !hasValidKm && !hasValidMo) {
         setBulkPlanError(
           `"${item.title}" needs at least an odometer interval (km) or a time interval (months).`
         );
@@ -638,9 +679,11 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
         return;
       }
 
+      const currentTriggerMode = resolveMaintenanceTriggerMode(item);
       const changed =
-        (item.intervalKm ?? undefined) !== (kmNum && kmNum >= 1 ? kmNum : undefined) ||
-        (item.intervalMonths ?? undefined) !== (moNum && moNum >= 1 ? moNum : undefined) ||
+        currentTriggerMode !== draft.triggerMode ||
+        (item.intervalKm ?? undefined) !== (hasValidKm ? kmNum : undefined) ||
+        (item.intervalMonths ?? undefined) !== (hasValidMo ? moNum : undefined) ||
         (item.overrideNextDueOdometer ?? undefined) !== ovOdoNum ||
         (item.overrideNextDueDate ?? undefined) !== ovDateStr ||
         (item.isEnabled !== false) !== draft.isEnabled;
@@ -649,8 +692,9 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
         updates.push({
           id: item.id,
           patch: {
-            intervalKm: kmNum && kmNum >= 1 ? kmNum : undefined,
-            intervalMonths: moNum && moNum >= 1 ? moNum : undefined,
+            triggerMode: draft.triggerMode,
+            intervalKm: hasValidKm ? kmNum : undefined,
+            intervalMonths: hasValidMo ? moNum : undefined,
             overrideNextDueOdometer: ovOdoNum,
             overrideNextDueDate: ovDateStr,
             isEnabled: draft.isEnabled,
@@ -680,6 +724,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     setEditingItem(null);
     setItemTitle('');
     setItemSubCategory('Scheduled Service');
+    setItemTriggerMode('whichever_first');
     setItemIntervalKm('8000');
     setItemIntervalMonths('6');
     setItemLastDoneOdo('');
@@ -697,6 +742,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     setEditingItem(item);
     setItemTitle(item.title);
     setItemSubCategory(item.subCategory || 'Scheduled Service');
+    setItemTriggerMode(resolveMaintenanceTriggerMode(item));
     setItemIntervalKm(item.intervalKm ? String(item.intervalKm) : '');
     setItemIntervalMonths(item.intervalMonths ? String(item.intervalMonths) : '');
     setItemLastDoneOdo(
@@ -729,11 +775,18 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
 
     const kmNum = itemIntervalKm.trim() ? Math.round(Number(itemIntervalKm)) : undefined;
     const moNum = itemIntervalMonths.trim() ? Math.round(Number(itemIntervalMonths)) : undefined;
+    const hasValidKm = kmNum !== undefined && Number.isFinite(kmNum) && kmNum >= 1;
+    const hasValidMo = moNum !== undefined && Number.isFinite(moNum) && moNum >= 1;
 
-    if (
-      (kmNum === undefined || !Number.isFinite(kmNum) || kmNum < 1) &&
-      (moNum === undefined || !Number.isFinite(moNum) || moNum < 1)
-    ) {
+    if (itemTriggerMode === 'distance_only' && !hasValidKm) {
+      setItemError('Distance Only items require an odometer interval (km).');
+      return;
+    }
+    if (itemTriggerMode === 'time_only' && !hasValidMo) {
+      setItemError('Time Only items require a time interval (months).');
+      return;
+    }
+    if (itemTriggerMode === 'whichever_first' && !hasValidKm && !hasValidMo) {
       setItemError('Provide at least an odometer interval (km) or a time interval (months).');
       return;
     }
@@ -769,8 +822,9 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
         presetId: editingItem?.presetId,
         title,
         subCategory: itemSubCategory,
-        intervalKm: kmNum && kmNum >= 1 ? kmNum : undefined,
-        intervalMonths: moNum && moNum >= 1 ? moNum : undefined,
+        triggerMode: itemTriggerMode,
+        intervalKm: hasValidKm ? kmNum : undefined,
+        intervalMonths: hasValidMo ? moNum : undefined,
         lastDoneOdometer: lastOdoNum,
         lastDoneDate: lastDateStr,
         overrideNextDueOdometer: overrideOdoNum,
@@ -795,11 +849,16 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     const today = todayIso();
     const odo = latestOdometer > 0 ? latestOdometer : selectedVehicle?.initialOdometer || 0;
     const computedNextOdo =
-      ps.item.intervalKm && ps.item.intervalKm >= 1 && odo > 0
+      ps.triggerMode !== 'time_only' &&
+      ps.item.intervalKm &&
+      ps.item.intervalKm >= 1 &&
+      odo > 0
         ? String(odo + ps.item.intervalKm)
         : '';
     const computedNextDate =
-      ps.item.intervalMonths && ps.item.intervalMonths >= 1
+      ps.triggerMode !== 'distance_only' &&
+      ps.item.intervalMonths &&
+      ps.item.intervalMonths >= 1
         ? addMonthsToIsoDate(today, ps.item.intervalMonths) || ''
         : '';
 
@@ -820,6 +879,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     if (!logServiceTarget) return;
     const odoVal = Number(nextOdoStr);
     if (
+      logServiceTarget.triggerMode !== 'time_only' &&
       logServiceTarget.item.intervalKm &&
       Number.isFinite(odoVal) &&
       odoVal > 0
@@ -827,6 +887,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       setSvcNextDueOdo(String(Math.round(odoVal + logServiceTarget.item.intervalKm)));
     }
     if (
+      logServiceTarget.triggerMode !== 'distance_only' &&
       logServiceTarget.item.intervalMonths &&
       /^\d{4}-\d{2}-\d{2}$/.test(nextDateStr)
     ) {
@@ -1704,7 +1765,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                 const hasIntervalDiff = Boolean(
                   presetDefault &&
                     (presetDefault.intervalKm !== ps.item.intervalKm ||
-                      presetDefault.intervalMonths !== ps.item.intervalMonths)
+                      presetDefault.intervalMonths !== ps.item.intervalMonths ||
+                      resolveMaintenanceTriggerMode(presetDefault) !== ps.triggerMode)
                 );
                 const barWidth = Math.max(4, Math.min(100, ps.progressPct));
                 const barColor =
@@ -1725,6 +1787,13 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                   : ps.status === 'overdue'
                   ? 'text-[#B8432E] dark:text-[#F07E68]'
                   : ps.status === 'due_soon'
+                  ? 'text-[#C96F43]'
+                  : 'text-[#4E5E55] dark:text-[#B5C4BB]';
+                const kmColor = !ps.item.isEnabled
+                  ? 'text-[#555B55] dark:text-[#9FA6A0]'
+                  : ps.kmRemaining !== null && ps.kmRemaining <= 0
+                  ? 'text-[#B8432E] dark:text-[#F07E68]'
+                  : ps.kmRemaining !== null && ps.kmRemaining <= 1000
                   ? 'text-[#C96F43]'
                   : 'text-[#4E5E55] dark:text-[#B5C4BB]';
 
@@ -1753,6 +1822,27 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                         </button>
                       </div>
                       <div className="grid grid-cols-2 gap-2.5">
+                        <div className="col-span-2">
+                          <label className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                            Schedule Rule
+                          </label>
+                          <select
+                            value={draft.triggerMode}
+                            onChange={(e) =>
+                              updatePlanDraft(ps.item.id, {
+                                triggerMode: e.target.value as MaintenanceTriggerMode,
+                              })
+                            }
+                            aria-label={`${ps.item.title} schedule rule`}
+                            className="w-full h-9 px-2.5 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+                          >
+                            {MAINTENANCE_TRIGGER_MODES.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                         <div>
                           <label className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0] mb-1">
                             Interval (km)
@@ -1779,6 +1869,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                             onChange={(e) =>
                               updatePlanDraft(ps.item.id, { intervalMonths: e.target.value })
                             }
+                            placeholder={draft.triggerMode === 'distance_only' ? 'Ignored' : ''}
                             className="w-full h-9 px-2.5 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono tabular-nums"
                           />
                         </div>
@@ -1839,7 +1930,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                           </p>
                         <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
                           {ps.item.subCategory}
-                          {ps.item.intervalKm && (
+                          {ps.triggerMode !== 'time_only' && ps.item.intervalKm && (
                             <>
                               <span aria-hidden="true"> · </span>
                               <span className="font-mono tabular-nums">
@@ -1847,13 +1938,19 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                               </span>
                             </>
                           )}
-                          {ps.item.intervalMonths && (
+                          {ps.triggerMode !== 'distance_only' && ps.item.intervalMonths && (
                             <>
                               <span aria-hidden="true"> · </span>
                               <span className="font-mono tabular-nums">
                                 {ps.item.intervalMonths} mo
                               </span>
                             </>
+                          )}
+                          {ps.triggerMode === 'distance_only' && (
+                            <span> · Distance only</span>
+                          )}
+                          {ps.triggerMode === 'time_only' && (
+                            <span> · Time only</span>
                           )}
                           {(ps.hasDueOverride || hasIntervalDiff) && (
                             <span className="text-[#C96F43] font-medium"> · User override</span>
@@ -1880,7 +1977,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                           Next Due Distance
                         </span>
                         {ps.kmRemaining !== null ? (
-                          <span className={`font-semibold ${statusColor}`}>
+                          <span className={`font-semibold ${kmColor}`}>
                             {ps.kmRemaining <= 0
                               ? `${formatNumber(Math.abs(ps.kmRemaining))} km overdue`
                               : `${formatNumber(ps.kmRemaining)} km left`}
@@ -1904,14 +2001,27 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                             {ps.nextDueDate}
                           </span>
                         ) : ps.estimatedDateByUsage ? (
-                          <span className="text-[#555B55] dark:text-[#9FA6A0]">
-                            Est. {ps.estimatedDateByUsage}
-                          </span>
+                          <>
+                            <span className="text-[#555B55] dark:text-[#9FA6A0]">
+                              Est. {ps.estimatedDateByUsage}
+                            </span>
+                            <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                              By driving pace
+                            </span>
+                          </>
                         ) : (
                           <span className="text-[#555B55] dark:text-[#9FA6A0]">—</span>
                         )}
                         {ps.daysRemaining !== null && (
-                          <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                          <span
+                            className={`block text-[11px] ${
+                              ps.daysRemaining < 0
+                                ? 'text-[#B8432E] dark:text-[#F07E68] font-semibold'
+                                : ps.daysRemaining <= 30
+                                ? 'text-[#C96F43] font-semibold'
+                                : 'text-[#555B55] dark:text-[#9FA6A0]'
+                            }`}
+                          >
                             {ps.daysRemaining < 0
                               ? `${Math.abs(ps.daysRemaining)}d past due`
                               : ps.daysRemaining === 0
@@ -1975,6 +2085,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                             <span>Active / Service</span>
                           </label>
                         </th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Schedule Rule</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Interval (km)</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Interval (mo)</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Override Next Due (km)</th>
@@ -2013,7 +2124,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                     const hasIntervalDiff = Boolean(
                       presetDefault &&
                         (presetDefault.intervalKm !== ps.item.intervalKm ||
-                          presetDefault.intervalMonths !== ps.item.intervalMonths)
+                          presetDefault.intervalMonths !== ps.item.intervalMonths ||
+                          resolveMaintenanceTriggerMode(presetDefault) !== ps.triggerMode)
                     );
 
                     if (editPlanMode && draft) {
@@ -2041,6 +2153,24 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                             </label>
                           </td>
                           <td className="py-2.5 px-3">
+                            <select
+                              value={draft.triggerMode}
+                              onChange={(e) =>
+                                updatePlanDraft(ps.item.id, {
+                                  triggerMode: e.target.value as MaintenanceTriggerMode,
+                                })
+                              }
+                              aria-label={`${ps.item.title} schedule rule`}
+                              className="w-36 h-8 px-2 rounded-md bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+                            >
+                              {MAINTENANCE_TRIGGER_MODES.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="py-2.5 px-3">
                             <input
                               type="number"
                               min="1"
@@ -2061,6 +2191,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                               onChange={(e) =>
                                 updatePlanDraft(ps.item.id, { intervalMonths: e.target.value })
                               }
+                              placeholder={draft.triggerMode === 'distance_only' ? '—' : ''}
                               aria-label={`${ps.item.title} interval months`}
                               className="w-20 h-8 px-2 rounded-md bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-xs font-mono tabular-nums"
                             />
@@ -2170,10 +2301,24 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                         </td>
 
                         <td className="py-3.5 px-3 align-top font-mono tabular-nums text-xs text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap">
-                          {ps.item.intervalKm ? `${formatNumber(ps.item.intervalKm)} km` : '—'}
-                          {ps.item.intervalMonths && (
+                          {ps.triggerMode !== 'time_only' && ps.item.intervalKm
+                            ? `${formatNumber(ps.item.intervalKm)} km`
+                            : ps.triggerMode === 'time_only' && ps.item.intervalMonths
+                            ? `${ps.item.intervalMonths} months`
+                            : '—'}
+                          {ps.triggerMode === 'whichever_first' && ps.item.intervalMonths && (
                             <span className="block text-[11px]">
                               {ps.item.intervalMonths} months
+                            </span>
+                          )}
+                          {ps.triggerMode === 'distance_only' && (
+                            <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                              Distance only
+                            </span>
+                          )}
+                          {ps.triggerMode === 'time_only' && (
+                            <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                              Time only
                             </span>
                           )}
                           {hasIntervalDiff && (
@@ -2213,7 +2358,17 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                         <td className="py-3.5 px-3 align-top font-mono tabular-nums text-xs whitespace-nowrap">
                           {ps.kmRemaining !== null ? (
                             <>
-                              <span className={`font-semibold ${statusTextClass}`}>
+                              <span
+                                className={`font-semibold ${
+                                  !ps.item.isEnabled
+                                    ? 'text-[#555B55] dark:text-[#9FA6A0]'
+                                    : ps.kmRemaining <= 0
+                                    ? 'text-[#B8432E] dark:text-[#F07E68]'
+                                    : ps.kmRemaining <= 1000
+                                    ? 'text-[#C96F43]'
+                                    : 'text-[#4E5E55] dark:text-[#B5C4BB]'
+                                }`}
+                              >
                                 {ps.kmRemaining <= 0
                                   ? `${formatNumber(Math.abs(ps.kmRemaining))} km overdue`
                                   : `${formatNumber(ps.kmRemaining)} km`}
@@ -2460,6 +2615,84 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* Household Trailers & Travel Nights Rollup */}
+      {trailerReportRows.length > 0 && (
+        <section
+          aria-label="Trailers and travel nights summary"
+          className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-2">
+                <Caravan className="w-4 h-4 text-[#87968D] shrink-0" />
+                Trailers &amp; Towing Rollup
+              </h2>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                Cumulative towed distance, off-road towing, and linked trips across fleet trailers
+              </p>
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+            {trailerReportRows.map(({ trailer, summary }) => {
+              const subtype: TrailerType = trailer.trailerType || 'travel';
+              const lifetimeKm = (trailer.initialOdometer || 0) + summary.totalKm;
+              return (
+                <div
+                  key={trailer.id}
+                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: trailer.color }}
+                    />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                        {trailer.name}{' '}
+                        <span className="font-normal text-[#555B55] dark:text-[#9FA6A0]">
+                          · {TRAILER_TYPE_LABELS[subtype]}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums mt-0.5">
+                        {trailer.year} {trailer.make} {trailer.model}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-4 sm:text-right font-mono tabular-nums shrink-0">
+                    <div>
+                      <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
+                        Total Towed
+                      </span>
+                      <span className="font-semibold text-[#C96F43]">
+                        {formatNumber(lifetimeKm)} km
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
+                        Off-Road
+                      </span>
+                      <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {formatNumber(summary.offRoadDistanceKm)} km
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
+                        Trips
+                      </span>
+                      <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {summary.tripCount}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Accessories, Upgrades & Consumables Split Section */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -2863,6 +3096,32 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                   </label>
                 </div>
 
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                    Schedule Rule
+                  </label>
+                  <select
+                    value={itemTriggerMode}
+                    onChange={(e) =>
+                      setItemTriggerMode(e.target.value as MaintenanceTriggerMode)
+                    }
+                    className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+                  >
+                    {MAINTENANCE_TRIGGER_MODES.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-1">
+                    {itemTriggerMode === 'distance_only'
+                      ? 'Evaluated strictly by odometer km; calendar due dates are ignored (estimated pace date is shown for reference only).'
+                      : itemTriggerMode === 'time_only'
+                      ? 'Evaluated strictly by calendar months; odometer distance is ignored.'
+                      : 'Alerts trigger when either the odometer km or calendar months limit is reached first.'}
+                  </p>
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
                     Interval Distance (km)
@@ -2873,7 +3132,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                     step="1"
                     value={itemIntervalKm}
                     onChange={(e) => setItemIntervalKm(e.target.value)}
-                    placeholder="e.g. 8000"
+                    placeholder={itemTriggerMode === 'time_only' ? 'Ignored (time only)' : 'e.g. 8000'}
                     className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
                   />
                 </div>
@@ -2889,7 +3148,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                     step="1"
                     value={itemIntervalMonths}
                     onChange={(e) => setItemIntervalMonths(e.target.value)}
-                    placeholder="e.g. 6"
+                    placeholder={itemTriggerMode === 'distance_only' ? 'Optional / ignored' : 'e.g. 6'}
                     className="w-full h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
                   />
                 </div>
@@ -3026,6 +3285,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                       onClick={() => {
                         const def = findPresetDefaultForItem(editingItem);
                         if (!def) return;
+                        setItemTriggerMode(resolveMaintenanceTriggerMode(def));
                         setItemIntervalKm(def.intervalKm ? String(def.intervalKm) : '');
                         setItemIntervalMonths(def.intervalMonths ? String(def.intervalMonths) : '');
                         setItemOverrideNextOdo('');

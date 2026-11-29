@@ -6,6 +6,7 @@ export interface KnownLocation {
   country: 'CA' | 'US';
   lat: number;
   lon: number;
+  aliases?: string[];
 }
 
 export interface ResolvedLocation {
@@ -185,8 +186,30 @@ export const KNOWN_LOCATIONS: KnownLocation[] = [
   { city: 'Kitimat', region: 'BC', country: 'CA', lat: 54.0523, lon: -128.6537 },
   { city: 'Prince Rupert', region: 'BC', country: 'CA', lat: 54.315, lon: -130.3208 },
   { city: 'Dawson Creek', region: 'BC', country: 'CA', lat: 55.7596, lon: -120.2377 },
+  { city: 'Chetwynd', region: 'BC', country: 'CA', lat: 55.698, lon: -121.631 },
+  { city: 'Mackenzie', region: 'BC', country: 'CA', lat: 55.338, lon: -123.095 },
   { city: 'Fort St. John', region: 'BC', country: 'CA', lat: 56.2465, lon: -120.8476 },
+  { city: 'Wonowon', region: 'BC', country: 'CA', lat: 56.736, lon: -121.797 },
+  { city: 'Pink Mountain', region: 'BC', country: 'CA', lat: 57.058, lon: -122.521 },
   { city: 'Fort Nelson', region: 'BC', country: 'CA', lat: 58.805, lon: -122.6972 },
+  { city: 'Toad River', region: 'BC', country: 'CA', lat: 58.854, lon: -125.237 },
+  { city: 'Muncho Lake', region: 'BC', country: 'CA', lat: 58.969, lon: -125.774 },
+  {
+    city: 'Liard River',
+    region: 'BC',
+    country: 'CA',
+    lat: 59.423,
+    lon: -126.105,
+    aliases: ['Liard Hot Springs'],
+  },
+  // BC — Stewart-Cassiar Highway (Hwy 37) Overland Corridor
+  { city: 'Kitwanga', region: 'BC', country: 'CA', lat: 55.107, lon: -128.057 },
+  { city: 'Meziadin Junction', region: 'BC', country: 'CA', lat: 56.103, lon: -129.299 },
+  { city: 'Stewart', region: 'BC', country: 'CA', lat: 55.936, lon: -129.989 },
+  { city: 'Iskut', region: 'BC', country: 'CA', lat: 57.844, lon: -129.985 },
+  { city: 'Dease Lake', region: 'BC', country: 'CA', lat: 58.436, lon: -130.001 },
+  { city: 'Jade City', region: 'BC', country: 'CA', lat: 59.254, lon: -129.622 },
+  { city: 'Good Hope Lake', region: 'BC', country: 'CA', lat: 59.286, lon: -129.276 },
 
   // Alberta
   { city: 'Calgary', region: 'AB', country: 'CA', lat: 51.0447, lon: -114.0719 },
@@ -211,6 +234,8 @@ export const KNOWN_LOCATIONS: KnownLocation[] = [
   { city: 'Lloydminster', region: 'AB', country: 'CA', lat: 53.278, lon: -110.005 },
   { city: 'Brooks', region: 'AB', country: 'CA', lat: 50.5642, lon: -111.8989 },
   { city: 'Drumheller', region: 'AB', country: 'CA', lat: 51.4637, lon: -112.7107 },
+  { city: 'Peace River', region: 'AB', country: 'CA', lat: 56.234, lon: -117.289 },
+  { city: 'High Level', region: 'AB', country: 'CA', lat: 58.516, lon: -117.136 },
 
   // Saskatchewan & Manitoba
   { city: 'Saskatoon', region: 'SK', country: 'CA', lat: 52.1579, lon: -106.6702 },
@@ -265,10 +290,79 @@ export const KNOWN_LOCATIONS: KnownLocation[] = [
   { city: 'Charlottetown', region: 'PE', country: 'CA', lat: 46.2382, lon: -63.1311 },
   { city: "St. John's", region: 'NL', country: 'CA', lat: 47.5615, lon: -52.7126 },
   { city: 'Corner Brook', region: 'NL', country: 'CA', lat: 48.9489, lon: -57.9522 },
+  // Yukon — Alaska Highway, Klondike & Dempster Highway Corridors
   { city: 'Whitehorse', region: 'YT', country: 'CA', lat: 60.7212, lon: -135.0568 },
-  { city: 'Dawson City', region: 'YT', country: 'CA', lat: 64.0601, lon: -139.4333 },
   { city: 'Watson Lake', region: 'YT', country: 'CA', lat: 60.0633, lon: -128.7089 },
+  { city: 'Teslin', region: 'YT', country: 'CA', lat: 60.168, lon: -132.722 },
+  { city: 'Johnsons Crossing', region: 'YT', country: 'CA', lat: 60.487, lon: -133.297 },
+  { city: 'Carcross', region: 'YT', country: 'CA', lat: 60.169, lon: -134.703 },
+  { city: 'Haines Junction', region: 'YT', country: 'CA', lat: 60.752, lon: -137.511 },
+  {
+    city: 'Destruction Bay',
+    region: 'YT',
+    country: 'CA',
+    lat: 61.252,
+    lon: -138.806,
+    aliases: ['Kluane Lake', 'Kluane Lake / Destruction Bay'],
+  },
+  {
+    city: 'Burwash Landing',
+    region: 'YT',
+    country: 'CA',
+    lat: 61.356,
+    lon: -139.0,
+    aliases: ['Kluane Lake'],
+  },
+  { city: 'Beaver Creek', region: 'YT', country: 'CA', lat: 62.382, lon: -140.876 },
+  { city: 'Carmacks', region: 'YT', country: 'CA', lat: 62.091, lon: -136.286 },
+  { city: 'Faro', region: 'YT', country: 'CA', lat: 62.229, lon: -133.356 },
+  { city: 'Ross River', region: 'YT', country: 'CA', lat: 61.981, lon: -132.444 },
+  { city: 'Pelly Crossing', region: 'YT', country: 'CA', lat: 62.825, lon: -136.583 },
+  { city: 'Stewart Crossing', region: 'YT', country: 'CA', lat: 63.382, lon: -136.682 },
+  { city: 'Mayo', region: 'YT', country: 'CA', lat: 63.593, lon: -135.896 },
+  {
+    city: 'Dempster Corner',
+    region: 'YT',
+    country: 'CA',
+    lat: 63.991,
+    lon: -138.758,
+    aliases: ['Klondike River Lodge', 'Dempster Junction'],
+  },
+  { city: 'Dawson City', region: 'YT', country: 'CA', lat: 64.0601, lon: -139.4333 },
+  {
+    city: 'Eagle Plains',
+    region: 'YT',
+    country: 'CA',
+    lat: 66.373,
+    lon: -136.718,
+    aliases: ['Eagle Plains Lodge', 'Dempster Highway'],
+  },
+
+  // Northwest Territories & Arctic / Dempster Communities
+  { city: 'Fort McPherson', region: 'NT', country: 'CA', lat: 67.436, lon: -134.881 },
+  {
+    city: 'Tsiigehtchic',
+    region: 'NT',
+    country: 'CA',
+    lat: 67.441,
+    lon: -133.745,
+    aliases: ['Arctic Red River'],
+  },
+  { city: 'Inuvik', region: 'NT', country: 'CA', lat: 68.36, lon: -133.72 },
+  {
+    city: 'Tuktoyaktuk',
+    region: 'NT',
+    country: 'CA',
+    lat: 69.445,
+    lon: -133.034,
+    aliases: ['Tuk', 'Arctic Ocean'],
+  },
   { city: 'Yellowknife', region: 'NT', country: 'CA', lat: 62.454, lon: -114.3718 },
+  { city: 'Hay River', region: 'NT', country: 'CA', lat: 60.816, lon: -115.799 },
+  { city: 'Enterprise', region: 'NT', country: 'CA', lat: 60.556, lon: -116.144 },
+  { city: 'Fort Providence', region: 'NT', country: 'CA', lat: 61.355, lon: -117.659 },
+  { city: 'Fort Simpson', region: 'NT', country: 'CA', lat: 61.863, lon: -121.354 },
+  { city: 'Norman Wells', region: 'NT', country: 'CA', lat: 65.282, lon: -126.832 },
   { city: 'Iqaluit', region: 'NU', country: 'CA', lat: 63.7467, lon: -68.517 },
 
   // US Border & Road-Trip Corridors
@@ -305,8 +399,25 @@ export const KNOWN_LOCATIONS: KnownLocation[] = [
   { city: 'Phoenix', region: 'AZ', country: 'US', lat: 33.4484, lon: -112.074 },
   { city: 'Salt Lake City', region: 'UT', country: 'US', lat: 40.7608, lon: -111.891 },
   { city: 'Denver', region: 'CO', country: 'US', lat: 39.7392, lon: -104.9903 },
+  // Alaska & Top of the World / Dalton Highway Corridors
+  { city: 'Tok', region: 'AK', country: 'US', lat: 63.337, lon: -142.986 },
+  { city: 'Chicken', region: 'AK', country: 'US', lat: 64.073, lon: -141.937 },
+  { city: 'Delta Junction', region: 'AK', country: 'US', lat: 64.038, lon: -145.732 },
+  { city: 'Glennallen', region: 'AK', country: 'US', lat: 62.108, lon: -145.546 },
+  { city: 'Valdez', region: 'AK', country: 'US', lat: 61.131, lon: -146.348 },
+  { city: 'Haines', region: 'AK', country: 'US', lat: 59.236, lon: -135.445 },
+  { city: 'Skagway', region: 'AK', country: 'US', lat: 59.458, lon: -135.314 },
   { city: 'Anchorage', region: 'AK', country: 'US', lat: 61.2181, lon: -149.9003 },
   { city: 'Fairbanks', region: 'AK', country: 'US', lat: 64.8378, lon: -147.7164 },
+  { city: 'Coldfoot', region: 'AK', country: 'US', lat: 67.252, lon: -150.177 },
+  {
+    city: 'Deadhorse',
+    region: 'AK',
+    country: 'US',
+    lat: 70.2,
+    lon: -148.459,
+    aliases: ['Prudhoe Bay'],
+  },
   { city: 'Minneapolis', region: 'MN', country: 'US', lat: 44.9778, lon: -93.265 },
   { city: 'Detroit', region: 'MI', country: 'US', lat: 42.3314, lon: -83.0458 },
   { city: 'Buffalo', region: 'NY', country: 'US', lat: 42.8864, lon: -78.8784 },
@@ -385,6 +496,7 @@ export function searchLocationCatalog(
 
   for (const loc of KNOWN_LOCATIONS) {
     const locCity = normalizeText(loc.city);
+    const locAliases = (loc.aliases || []).map(normalizeText);
     const locRegion = loc.region.toLowerCase();
 
     if (normRegion && locRegion !== normRegion && !locRegion.startsWith(normRegion)) {
@@ -396,11 +508,11 @@ export function searchLocationCatalog(
       continue;
     }
 
-    if (locCity === normCity) {
+    if (locCity === normCity || locAliases.some((a) => a === normCity)) {
       scored.push({ loc, score: normRegion && locRegion === normRegion ? 100 : 90 });
-    } else if (locCity.startsWith(normCity)) {
+    } else if (locCity.startsWith(normCity) || locAliases.some((a) => a.startsWith(normCity))) {
       scored.push({ loc, score: normRegion && locRegion === normRegion ? 80 : 70 });
-    } else if (locCity.includes(normCity)) {
+    } else if (locCity.includes(normCity) || locAliases.some((a) => a.includes(normCity))) {
       scored.push({ loc, score: 50 });
     }
   }
@@ -411,6 +523,13 @@ export function searchLocationCatalog(
     .map((s) => s.loc);
 }
 
+function matchesLocationName(loc: KnownLocation, normCity: string, mode: 'exact' | 'prefix'): boolean {
+  const candidates = [normalizeText(loc.city), ...(loc.aliases || []).map(normalizeText)];
+  return mode === 'exact'
+    ? candidates.some((c) => c === normCity)
+    : candidates.some((c) => c.startsWith(normCity));
+}
+
 export function resolveCityProvinceOffline(
   cityInput: string,
   provinceInput = ''
@@ -419,10 +538,10 @@ export function resolveCityProvinceOffline(
   const normCity = normalizeText(cityQuery);
   if (!normCity) return null;
 
-  // 1. Exact city + exact region
+  // 1. Exact city/alias + exact region
   if (regionCode) {
     const exactBoth = KNOWN_LOCATIONS.find(
-      (loc) => normalizeText(loc.city) === normCity && loc.region === regionCode
+      (loc) => matchesLocationName(loc, normCity, 'exact') && loc.region === regionCode
     );
     if (exactBoth) {
       return {
@@ -436,9 +555,9 @@ export function resolveCityProvinceOffline(
       };
     }
 
-    // 2. Prefix city match within that region
+    // 2. Prefix city/alias match within that region
     const prefixRegion = KNOWN_LOCATIONS.find(
-      (loc) => normalizeText(loc.city).startsWith(normCity) && loc.region === regionCode
+      (loc) => matchesLocationName(loc, normCity, 'prefix') && loc.region === regionCode
     );
     if (prefixRegion) {
       return {
@@ -452,8 +571,8 @@ export function resolveCityProvinceOffline(
       };
     }
   } else {
-    // 3. Exact city name match when province omitted
-    const exactCity = KNOWN_LOCATIONS.find((loc) => normalizeText(loc.city) === normCity);
+    // 3. Exact city/alias name match when province omitted
+    const exactCity = KNOWN_LOCATIONS.find((loc) => matchesLocationName(loc, normCity, 'exact'));
     if (exactCity) {
       return {
         city: exactCity.city,
@@ -471,13 +590,68 @@ export function resolveCityProvinceOffline(
 }
 
 /**
+ * Generous 25 km offline reverse-geocoding radius so remote highway lodges,
+ * ferry landings, and outer town cardlocks resolve cleanly to community names offline.
+ */
+export const OFFLINE_REVERSE_GEOCODE_RADIUS_KM = 25;
+
+const REVERSE_GEOCODE_CACHE_KEY = 'rigstats_reverse_geocode_cache_v1';
+const reverseGeocodeMemoryCache = new Map<string, ResolvedLocation>();
+let reverseGeocodeCacheLoaded = false;
+
+function reverseCoordKey(lat: number, lon: number): string {
+  return `${lat.toFixed(3)},${lon.toFixed(3)}`;
+}
+
+function loadReverseGeocodeCache(): void {
+  if (reverseGeocodeCacheLoaded || typeof window === 'undefined') return;
+  reverseGeocodeCacheLoaded = true;
+  try {
+    const raw = window.localStorage.getItem(REVERSE_GEOCODE_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, ResolvedLocation>;
+    if (!parsed || typeof parsed !== 'object') return;
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v.label === 'string' && v.label.trim()) {
+        reverseGeocodeMemoryCache.set(k, v);
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function saveReverseGeocodeCacheEntry(lat: number, lon: number, resolved: ResolvedLocation): void {
+  loadReverseGeocodeCache();
+  reverseGeocodeMemoryCache.set(reverseCoordKey(lat, lon), resolved);
+  if (typeof window === 'undefined') return;
+  try {
+    // Cap persisted cache to 250 most recent entries
+    const entries = Array.from(reverseGeocodeMemoryCache.entries()).slice(-250);
+    const obj: Record<string, ResolvedLocation> = {};
+    for (const [k, v] of entries) obj[k] = v;
+    window.localStorage.setItem(REVERSE_GEOCODE_CACHE_KEY, JSON.stringify(obj));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+/**
+ * Detects whether a string is just raw numeric coordinates like "66.373, -136.718".
+ */
+export function isRawCoordinateLabel(value?: string | null): boolean {
+  if (!value) return false;
+  return /^\s*-?\d{1,3}(?:\.\d+)?\s*,\s*-?\d{1,3}(?:\.\d+)?\s*$/.test(value);
+}
+
+/**
  * Recognizes the nearest city & province/state from latitude/longitude coordinates.
- * Used to display human-readable "Hope, BC" labels for GPS fixes and saved coordinates.
+ * Defaults to a generous 25 km Haversine radius for remote overland stops.
  */
 export function findNearestKnownCity(
   lat: number,
   lon: number,
-  maxDistanceKm = 28
+  maxDistanceKm = OFFLINE_REVERSE_GEOCODE_RADIUS_KM
 ): { location: KnownLocation; distanceKm: number; label: string } | null {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
 
@@ -500,6 +674,154 @@ export function findNearestKnownCity(
     distanceKm,
     label: formatLocationLabel(best.city, best.region),
   };
+}
+
+/**
+ * Synchronous offline coordinate resolver:
+ * 1. Matches against the offline location catalog within `maxDistanceKm` (default 25 km).
+ * 2. Falls back to any previously cached online reverse-geocode hit for those coordinates.
+ */
+export function resolveCoordinatesOffline(
+  lat: number,
+  lon: number,
+  maxDistanceKm = OFFLINE_REVERSE_GEOCODE_RADIUS_KM
+): ResolvedLocation | null {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+
+  const nearest = findNearestKnownCity(lat, lon, maxDistanceKm);
+  if (nearest) {
+    return {
+      city: nearest.location.city,
+      region: nearest.location.region,
+      country: nearest.location.country,
+      label: nearest.label,
+      latitude: lat,
+      longitude: lon,
+      source: 'catalog',
+    };
+  }
+
+  loadReverseGeocodeCache();
+  const cached = reverseGeocodeMemoryCache.get(reverseCoordKey(lat, lon));
+  return cached || null;
+}
+
+/**
+ * Online reverse-geocoding fallback via OpenStreetMap Nominatim.
+ * Gracefully returns null if offline, timed out, or unreachable.
+ */
+export async function reverseGeocodeOnline(
+  lat: number,
+  lon: number
+): Promise<ResolvedLocation | null> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 6000);
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
+      lat.toFixed(6)
+    )}&lon=${encodeURIComponent(lon.toFixed(6))}&zoom=12&addressdetails=1`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      name?: string;
+      display_name?: string;
+      address?: {
+        city?: string;
+        town?: string;
+        village?: string;
+        hamlet?: string;
+        municipality?: string;
+        locality?: string;
+        isolated_dwelling?: string;
+        county?: string;
+        state?: string;
+        province?: string;
+        territory?: string;
+        country_code?: string;
+      };
+    };
+
+    const addr = data?.address || {};
+    const placeName =
+      addr.city ||
+      addr.town ||
+      addr.village ||
+      addr.hamlet ||
+      addr.municipality ||
+      addr.locality ||
+      addr.isolated_dwelling ||
+      data?.name ||
+      addr.county ||
+      '';
+    const rawRegion = addr.state || addr.province || addr.territory || '';
+    const resolvedRegion = normalizeRegionCode(rawRegion);
+    const cleanedPlace = placeName.trim();
+    if (!cleanedPlace && !resolvedRegion) return null;
+
+    const label = formatLocationLabel(cleanedPlace, resolvedRegion);
+    if (!label) return null;
+
+    const resolved: ResolvedLocation = {
+      city: cleanedPlace || resolvedRegion,
+      region: resolvedRegion,
+      country: (addr.country_code || 'CA').toUpperCase(),
+      label,
+      latitude: Number(lat.toFixed(6)),
+      longitude: Number(lon.toFixed(6)),
+      source: 'online',
+    };
+    saveReverseGeocodeCacheEntry(lat, lon, resolved);
+    return resolved;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+/**
+ * Unified coordinate-to-place-name resolver:
+ * 1. Matches offline against `KNOWN_LOCATIONS` within 25 km (Haversine).
+ * 2. Checks persistent reverse-geocode cache (unless `skipCache: true`).
+ * 3. When online (`allowOnline !== false`), queries OpenStreetMap Nominatim with graceful fallback.
+ */
+export async function resolveCoordinatesToPlace(
+  lat: number,
+  lon: number,
+  options?: { allowOnline?: boolean; maxDistanceKm?: number; skipCache?: boolean }
+): Promise<ResolvedLocation | null> {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const maxKm = options?.maxDistanceKm ?? OFFLINE_REVERSE_GEOCODE_RADIUS_KM;
+
+  const nearest = findNearestKnownCity(lat, lon, maxKm);
+  if (nearest) {
+    return {
+      city: nearest.location.city,
+      region: nearest.location.region,
+      country: nearest.location.country,
+      label: nearest.label,
+      latitude: lat,
+      longitude: lon,
+      source: 'catalog',
+    };
+  }
+
+  if (!options?.skipCache) {
+    loadReverseGeocodeCache();
+    const cached = reverseGeocodeMemoryCache.get(reverseCoordKey(lat, lon));
+    if (cached) return cached;
+  }
+
+  if (options?.allowOnline === false) return null;
+  return reverseGeocodeOnline(lat, lon);
 }
 
 /**

@@ -8,6 +8,30 @@ export type VolumeUnit = 'L' | 'gal' | 'kWh' | 'kg';
 
 export type VehicleType = 'vehicle' | 'trailer';
 
+export type TrailerType = 'travel' | 'utility' | 'flatbed' | 'boat' | 'cargo' | 'other';
+
+export const TRAILER_TYPES: { id: TrailerType; label: string }[] = [
+  { id: 'travel', label: 'Travel Trailer' },
+  { id: 'utility', label: 'Utility Trailer' },
+  { id: 'flatbed', label: 'Flatbed / Equipment' },
+  { id: 'boat', label: 'Boat / Marine' },
+  { id: 'cargo', label: 'Cargo / Enclosed' },
+  { id: 'other', label: 'Other' },
+];
+
+export const TRAILER_TYPE_LABELS: Record<TrailerType, string> = {
+  travel: 'Travel Trailer',
+  utility: 'Utility Trailer',
+  flatbed: 'Flatbed / Equipment',
+  boat: 'Boat / Marine',
+  cargo: 'Cargo / Enclosed',
+  other: 'Other',
+};
+
+export function getTrailerTypeLabel(trailerType?: TrailerType): string {
+  return TRAILER_TYPE_LABELS[trailerType || 'travel'] || 'Travel Trailer';
+}
+
 export type AttachmentEntityType = 'expense' | 'vehicle' | 'trip' | 'tire_set';
 
 export type SyncStatus = 'pending' | 'synced';
@@ -106,6 +130,7 @@ export interface Vehicle {
   id: string;
   householdId?: string;
   vehicleType?: VehicleType; // Defaults to 'vehicle'
+  trailerType?: TrailerType; // Used when vehicleType === 'trailer'
   name: string;
   year: number;
   make: string;
@@ -376,11 +401,57 @@ export interface MaintenanceAlertItem {
   kmRemaining?: number; // negative when overdue
   nextDueDate?: string;
   daysUntilDue?: number; // negative when overdue
+  estimatedDateByUsage?: string;
+  triggerMode?: MaintenanceTriggerMode;
   warrantyExpires?: string;
   daysUntilWarrantyExpires?: number; // negative when expired
 }
 
 // --- Manufacturer Maintenance Plans & Vehicle Health Report ---
+export type MaintenanceTriggerMode = 'distance_only' | 'time_only' | 'whichever_first';
+
+export const MAINTENANCE_TRIGGER_MODES: ReadonlyArray<{
+  id: MaintenanceTriggerMode;
+  label: string;
+  shortLabel: string;
+}> = [
+  { id: 'distance_only', label: 'Distance Only (km)', shortLabel: 'Distance only' },
+  {
+    id: 'whichever_first',
+    label: 'Whichever Comes First (km or months)',
+    shortLabel: 'Whichever first',
+  },
+  { id: 'time_only', label: 'Time Only (months)', shortLabel: 'Time only' },
+];
+
+export const MAINTENANCE_TRIGGER_MODE_LABELS: Record<MaintenanceTriggerMode, string> = {
+  distance_only: 'Distance Only (km)',
+  whichever_first: 'Whichever Comes First (km or months)',
+  time_only: 'Time Only (months)',
+};
+
+export function resolveMaintenanceTriggerMode(item: {
+  triggerMode?: MaintenanceTriggerMode | string | null;
+  intervalKm?: number | null;
+  intervalMonths?: number | null;
+}): MaintenanceTriggerMode {
+  if (
+    item.triggerMode === 'distance_only' ||
+    item.triggerMode === 'time_only' ||
+    item.triggerMode === 'whichever_first'
+  ) {
+    return item.triggerMode;
+  }
+  const hasKm = typeof item.intervalKm === 'number' && Number.isFinite(item.intervalKm) && item.intervalKm >= 1;
+  const hasMonths =
+    typeof item.intervalMonths === 'number' &&
+    Number.isFinite(item.intervalMonths) &&
+    item.intervalMonths >= 1;
+  if (!hasMonths && hasKm) return 'distance_only';
+  if (!hasKm && hasMonths) return 'time_only';
+  return 'whichever_first';
+}
+
 export interface MaintenancePlanItem {
   id: string;
   householdId?: string;
@@ -390,6 +461,7 @@ export interface MaintenancePlanItem {
   subCategory: string;
   intervalKm?: number;
   intervalMonths?: number;
+  triggerMode?: MaintenanceTriggerMode;
   lastDoneOdometer?: number;
   lastDoneDate?: string; // YYYY-MM-DD
   overrideNextDueOdometer?: number; // Explicit user override for next due km
@@ -415,6 +487,7 @@ export interface MaintenancePlanPresetItem {
   subCategory: string;
   intervalKm?: number;
   intervalMonths?: number;
+  triggerMode?: MaintenanceTriggerMode;
   matchKeywords: string;
   notes: string;
 }
@@ -431,6 +504,7 @@ export interface MaintenancePlanPreset {
 
 export interface MaintenancePlanItemStatus {
   item: MaintenancePlanItem;
+  triggerMode: MaintenanceTriggerMode;
   vehicleId: string;
   vehicleName: string;
   vehicleColor: string;

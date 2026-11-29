@@ -98,6 +98,7 @@ export const CsvImportWizard: React.FC = () => {
     editVehicle,
   } = useApp();
 
+  // --- Expense CSV Wizard State ---
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [dragOver, setDragOver] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -272,26 +273,26 @@ export const CsvImportWizard: React.FC = () => {
     <div className="space-y-5">
       {/* Stepper Indicator */}
       <div className="flex items-center justify-between gap-2 text-xs border-b border-[#D4CEC2] dark:border-[#343A35] pb-3 overflow-x-auto">
-        {[
-          { num: 1, label: '1. Upload CSV' },
-          { num: 2, label: '2. Column & Vehicle Map' },
-          { num: 3, label: '3. Preview & Validate' },
-          { num: 4, label: '4. Batched Upload' },
-        ].map((item) => (
-          <span
-            key={item.num}
-            className={`whitespace-nowrap font-medium ${
-              step === item.num
-                ? 'text-[#C96F43] font-semibold'
-                : step > item.num
-                ? 'text-[#87968D]'
-                : 'text-[#555B55] dark:text-[#9FA6A0]'
-            }`}
-          >
-            {item.label}
-          </span>
-        ))}
-      </div>
+            {[
+              { num: 1, label: '1. Upload CSV' },
+              { num: 2, label: '2. Column & Vehicle Map' },
+              { num: 3, label: '3. Preview & Validate' },
+              { num: 4, label: '4. Batched Upload' },
+            ].map((item) => (
+              <span
+                key={item.num}
+                className={`whitespace-nowrap font-medium ${
+                  step === item.num
+                    ? 'text-[#C96F43] font-semibold'
+                    : step > item.num
+                    ? 'text-[#87968D]'
+                    : 'text-[#555B55] dark:text-[#9FA6A0]'
+                }`}
+              >
+                {item.label}
+              </span>
+            ))}
+          </div>
 
       {/* Step 1: Upload */}
       {step === 1 && (

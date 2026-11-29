@@ -15,9 +15,12 @@ import { useApp } from '../context/AppContext';
 import {
   CURRENCY_CODES,
   FUEL_GRADES,
+  TRAILER_TYPES,
+  getTrailerTypeLabel,
   type Attachment,
   type CurrencyCode,
   type FuelGrade,
+  type TrailerType,
   type Vehicle,
   type VehicleDraft,
   type VehicleType,
@@ -35,6 +38,7 @@ const COLOR_SWATCHES = ['#87968D', '#C96F43', '#5C6B63', '#4B6B7A', '#A89F91', '
 
 interface AssetFormState {
   vehicleType: VehicleType;
+  trailerType: TrailerType;
   name: string;
   year: string;
   make: string;
@@ -55,6 +59,7 @@ interface AssetFormState {
 
 const emptyAssetForm = (vehicleType: VehicleType = 'vehicle'): AssetFormState => ({
   vehicleType,
+  trailerType: 'travel',
   name: '',
   year: String(new Date().getFullYear()),
   make: '',
@@ -76,6 +81,7 @@ const emptyAssetForm = (vehicleType: VehicleType = 'vehicle'): AssetFormState =>
 function vehicleToFormState(v: Vehicle): AssetFormState {
   return {
     vehicleType: v.vehicleType === 'trailer' ? 'trailer' : 'vehicle',
+    trailerType: v.trailerType || 'travel',
     name: v.name,
     year: String(v.year),
     make: v.make,
@@ -162,6 +168,7 @@ export const FleetView: React.FC = () => {
       const priceNum = form.purchasePrice.trim() ? Number(form.purchasePrice) : undefined;
       const draft: VehicleDraft = {
         vehicleType: form.vehicleType,
+        trailerType: form.vehicleType === 'trailer' ? form.trailerType : undefined,
         name: form.name.trim(),
         year: Math.max(1950, Math.min(2040, Number(form.year) || new Date().getFullYear())),
         make: form.make.trim(),
@@ -403,6 +410,27 @@ export const FleetView: React.FC = () => {
                   />
                 </label>
               </>
+            )}
+
+            {form.vehicleType === 'trailer' && (
+              <label className="block">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                  Trailer Type
+                </span>
+                <select
+                  value={form.trailerType}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, trailerType: e.target.value as TrailerType }))
+                  }
+                  className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm"
+                >
+                  {TRAILER_TYPES.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
 
             <label className="block">
@@ -743,9 +771,14 @@ export const FleetView: React.FC = () => {
                         style={{ backgroundColor: tr.color }}
                       />
                       <div className="min-w-0">
-                        <h3 className="font-display text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                          {tr.name}
-                        </h3>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="font-display text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                            {tr.name}
+                          </h3>
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#87968D] shrink-0">
+                            {getTrailerTypeLabel(tr.trailerType)}
+                          </span>
+                        </div>
                         <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] truncate">
                           {tr.year} {tr.make} {tr.model}
                           {tr.licensePlate ? ` · ${tr.licensePlate}` : ''}

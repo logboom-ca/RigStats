@@ -710,27 +710,46 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           : 'text-[#4E5E55] dark:text-[#B5C4BB] bg-[#87968D]/15 border-[#87968D]/30';
 
                       const detailParts: string[] = [];
-                      if (alert.nextDueOdometer !== undefined) {
-                        const rem = alert.kmRemaining ?? 0;
+                      const overdueByDateWithKmLeft =
+                        alert.triggerMode !== 'distance_only' &&
+                        Boolean(alert.nextDueDate) &&
+                        alert.daysUntilDue !== undefined &&
+                        alert.daysUntilDue < 0 &&
+                        alert.kmRemaining !== undefined &&
+                        alert.kmRemaining > 0;
+
+                      if (overdueByDateWithKmLeft) {
                         detailParts.push(
-                          rem <= 0
-                            ? `${formatNumber(Math.abs(rem))} km overdue (due ${formatNumber(
-                                alert.nextDueOdometer
-                              )} km)`
-                            : `Due at ${formatNumber(alert.nextDueOdometer)} km (${formatNumber(
-                                rem
-                              )} km left)`
+                          `Overdue by date (${Math.abs(alert.daysUntilDue!)}d past ${
+                            alert.nextDueDate
+                          })`,
+                          `${formatNumber(alert.kmRemaining!)} km remaining`
                         );
-                      }
-                      if (alert.nextDueDate) {
-                        const d = alert.daysUntilDue ?? 0;
-                        detailParts.push(
-                          d < 0
-                            ? `Past due ${Math.abs(d)}d (${alert.nextDueDate})`
-                            : d === 0
-                            ? `Due today (${alert.nextDueDate})`
-                            : `Due ${alert.nextDueDate} (${d}d)`
-                        );
+                      } else {
+                        if (alert.nextDueOdometer !== undefined) {
+                          const rem = alert.kmRemaining ?? 0;
+                          detailParts.push(
+                            rem <= 0
+                              ? `${formatNumber(Math.abs(rem))} km overdue (due ${formatNumber(
+                                  alert.nextDueOdometer
+                                )} km)`
+                              : `Due at ${formatNumber(alert.nextDueOdometer)} km (${formatNumber(
+                                  rem
+                                )} km left)`
+                          );
+                        }
+                        if (alert.nextDueDate && alert.triggerMode !== 'distance_only') {
+                          const d = alert.daysUntilDue ?? 0;
+                          detailParts.push(
+                            d < 0
+                              ? `Overdue by date (${Math.abs(d)}d past ${alert.nextDueDate})`
+                              : d === 0
+                              ? `Due today (${alert.nextDueDate})`
+                              : `Due ${alert.nextDueDate} (${d}d)`
+                          );
+                        } else if (alert.estimatedDateByUsage) {
+                          detailParts.push(`Est. ${alert.estimatedDateByUsage} by pace`);
+                        }
                       }
                       if (alert.warrantyExpires) {
                         const d = alert.daysUntilWarrantyExpires ?? 0;

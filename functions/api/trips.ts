@@ -231,7 +231,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     const trailerId = towing === 1 && isValidId(t.trailerId) ? t.trailerId : null;
     const isOffRoad = t.isOffRoad === true || t.isOffRoad === 1 ? 1 : 0;
     const waypointsJson = sanitizeWaypointsJson(t.waypointsJson);
-    const notes = String(t.notes || '').trim().slice(0, 500);
+    const notes = String(t.notes || '').trim().slice(0, 1500);
     const createdAt = typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now;
     const updatedAt = typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now;
 

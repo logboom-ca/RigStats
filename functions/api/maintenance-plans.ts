@@ -10,6 +10,7 @@ interface MaintenancePlanRow {
   subCategory: string;
   intervalKm: number | null;
   intervalMonths: number | null;
+  triggerMode: string | null;
   lastDoneOdometer: number | null;
   lastDoneDate: string | null;
   overrideNextDueOdometer: number | null;
@@ -25,6 +26,20 @@ interface MaintenancePlanRow {
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const VALID_TRIGGER_MODES = new Set(['distance_only', 'time_only', 'whichever_first']);
+
+function normalizeTriggerMode(
+  raw: unknown,
+  intervalKm: number | null,
+  intervalMonths: number | null
+): 'distance_only' | 'time_only' | 'whichever_first' {
+  if (typeof raw === 'string' && VALID_TRIGGER_MODES.has(raw)) {
+    return raw as 'distance_only' | 'time_only' | 'whichever_first';
+  }
+  if (intervalMonths === null && intervalKm !== null) return 'distance_only';
+  if (intervalKm === null && intervalMonths !== null) return 'time_only';
+  return 'whichever_first';
+}
 
 function parseOptionalPositiveInt(val: unknown, max: number): number | null {
   if (val === undefined || val === null || val === '') return null;
@@ -41,6 +56,18 @@ function parseOptionalNonNegInt(val: unknown, max: number): number | null {
 }
 
 function mapMaintenancePlanRow(row: MaintenancePlanRow) {
+  const intervalKm =
+    row.intervalKm !== null && row.intervalKm !== undefined && Number(row.intervalKm) >= 1
+      ? Math.round(Number(row.intervalKm))
+      : null;
+  const intervalMonths =
+    row.intervalMonths !== null &&
+    row.intervalMonths !== undefined &&
+    Number(row.intervalMonths) >= 1
+      ? Math.round(Number(row.intervalMonths))
+      : null;
+  const triggerMode = normalizeTriggerMode(row.triggerMode, intervalKm, intervalMonths);
+
   return {
     id: row.id,
     householdId: row.householdId,
@@ -48,14 +75,9 @@ function mapMaintenancePlanRow(row: MaintenancePlanRow) {
     ...(row.presetId ? { presetId: row.presetId } : {}),
     title: row.title,
     subCategory: row.subCategory || 'Scheduled Service',
-    ...(row.intervalKm !== null && row.intervalKm !== undefined && Number(row.intervalKm) >= 1
-      ? { intervalKm: Math.round(Number(row.intervalKm)) }
-      : {}),
-    ...(row.intervalMonths !== null &&
-    row.intervalMonths !== undefined &&
-    Number(row.intervalMonths) >= 1
-      ? { intervalMonths: Math.round(Number(row.intervalMonths)) }
-      : {}),
+    ...(intervalKm !== null ? { intervalKm } : {}),
+    ...(intervalMonths !== null ? { intervalMonths } : {}),
+    triggerMode,
     ...(row.lastDoneOdometer !== null &&
     row.lastDoneOdometer !== undefined &&
     Number(row.lastDoneOdometer) >= 0
@@ -205,6 +227,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         400
       );
     }
+    const triggerMode = normalizeTriggerMode(r.triggerMode, intervalKm, intervalMonths);
 
     const lastDoneOdometer = parseOptionalNonNegInt(r.lastDoneOdometer, 5_000_000);
     const lastDoneDate =
@@ -230,10 +253,10 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       context.env.DB.prepare(
         `INSERT INTO maintenance_plans (
           id, householdId, vehicleId, presetId, title, subCategory,
-          intervalKm, intervalMonths, lastDoneOdometer, lastDoneDate,
+          intervalKm, intervalMonths, triggerMode, lastDoneOdometer, lastDoneDate,
           overrideNextDueOdometer, overrideNextDueDate,
           matchKeywords, notes, isEnabled, sortOrder, version, deletedAt, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleId = excluded.vehicleId,
           presetId = excluded.presetId,
@@ -241,6 +264,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           subCategory = excluded.subCategory,
           intervalKm = excluded.intervalKm,
           intervalMonths = excluded.intervalMonths,
+          triggerMode = excluded.triggerMode,
           lastDoneOdometer = excluded.lastDoneOdometer,
           lastDoneDate = excluded.lastDoneDate,
           overrideNextDueOdometer = excluded.overrideNextDueOdometer,
@@ -262,6 +286,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         subCategory,
         intervalKm ?? null,
         intervalMonths ?? null,
+        triggerMode,
         lastDoneOdometer ?? null,
         lastDoneDate ?? null,
         overrideNextDueOdometer ?? null,

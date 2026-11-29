@@ -5,6 +5,7 @@ interface VehicleRow {
   id: string;
   householdId: string;
   vehicleType: string;
+  trailerType: string | null;
   name: string;
   year: number;
   make: string;
@@ -28,15 +29,24 @@ interface VehicleRow {
 }
 
 const VALID_VEHICLE_TYPES = new Set(['vehicle', 'trailer']);
+const VALID_TRAILER_TYPES = new Set(['travel', 'utility', 'flatbed', 'boat', 'cargo', 'other']);
 const VALID_FUEL_GRADES = new Set(['Regular', 'Mid', 'Premium', 'Diesel']);
 const VALID_CURRENCIES = new Set(['CAD', 'USD']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function mapVehicleRow(row: VehicleRow) {
+  const vehicleType = VALID_VEHICLE_TYPES.has(row.vehicleType) ? row.vehicleType : 'vehicle';
+  const trailerType =
+    vehicleType === 'trailer'
+      ? row.trailerType && VALID_TRAILER_TYPES.has(row.trailerType)
+        ? row.trailerType
+        : 'travel'
+      : undefined;
   return {
     id: row.id,
     householdId: row.householdId,
-    vehicleType: VALID_VEHICLE_TYPES.has(row.vehicleType) ? row.vehicleType : 'vehicle',
+    vehicleType,
+    ...(trailerType ? { trailerType } : {}),
     name: row.name,
     year: Number(row.year) || new Date().getFullYear(),
     make: row.make || '',
@@ -182,6 +192,12 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     const vehicleType = VALID_VEHICLE_TYPES.has(String(v.vehicleType))
       ? String(v.vehicleType)
       : 'vehicle';
+    const trailerType =
+      vehicleType === 'trailer'
+        ? VALID_TRAILER_TYPES.has(String(v.trailerType))
+          ? String(v.trailerType)
+          : 'travel'
+        : null;
     const year = Math.min(2035, Math.max(1950, Number(v.year) || new Date().getFullYear()));
     const make = String(v.make || '').trim().slice(0, 50);
     const model = String(v.model || '').trim().slice(0, 60);
@@ -237,13 +253,14 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     statements.push(
       context.env.DB.prepare(
         `INSERT INTO vehicles (
-          id, householdId, vehicleType, name, year, make, model, fuelType,
+          id, householdId, vehicleType, trailerType, name, year, make, model, fuelType,
           fuelTankCapacityLitres, color, initialOdometer, initialOdometerDate,
           purchaseDate, purchasePrice, purchaseCurrency, purchaseDealer, vin, licensePlate,
           isActive, version, deletedAt, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleType = excluded.vehicleType,
+          trailerType = excluded.trailerType,
           name = excluded.name,
           year = excluded.year,
           make = excluded.make,
@@ -268,6 +285,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         v.id,
         householdId,
         vehicleType,
+        trailerType ?? null,
         name,
         year,
         make,

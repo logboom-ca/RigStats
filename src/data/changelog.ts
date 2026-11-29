@@ -15,6 +15,31 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '2.1.0',
+    date: '2026-11-29',
+    title: 'Trailer Subtypes & Northern Overland Location Lookup',
+    summary:
+      'Added trailer category classification across Fleet, Fuel, and Trips alongside expanded Northern Yukon, NWT, and Alaska Highway place lookup with editable trip stop locations.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Trailer Type classification (Travel Trailer, Utility Trailer, Flatbed / Equipment, Boat / Marine, Cargo / Enclosed, Other) in Fleet add/edit forms, trailer cards, fuel & trip trailer selectors, JSON backups, IndexedDB v5, and Cloudflare D1 (0002_trailer_types.sql).',
+      },
+      {
+        category: 'Added',
+        text: 'Expanded offline location catalog with Dempster Highway, Yukon, NWT, and Northern BC / Alaska Highway communities (Eagle Plains, Fort McPherson, Tsiigehtchic, Inuvik, Tuktoyaktuk, Whitehorse, Watson Lake, Fort Nelson, Muncho Lake, Haines Junction, Tok, and more).',
+      },
+      {
+        category: 'Improved',
+        text: 'Widened offline coordinate-to-place matching radius to 25 km with online OpenStreetMap reverse-geocoding fallback so remote lodges, ferry landings, and outer cardlocks resolve to readable place names instead of raw coordinates.',
+      },
+      {
+        category: 'Improved',
+        text: 'Inline stop location editing and coordinate re-lookup directly from Trips fuel stop rows and the Expense form.',
+      },
+    ],
+  },
+  {
     version: '2.0.0',
     date: '2026-11-29',
     title: 'Clean-Slate Fleet Architecture, Trailers, Fuel Extensions & Route Maps',

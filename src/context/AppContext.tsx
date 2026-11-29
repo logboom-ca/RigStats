@@ -92,26 +92,27 @@ import {
   saveDemoState,
 } from '../data/demoSeed';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
-import type {
-  Attachment,
-  AttachmentEntityType,
-  DataMode,
-  Expense,
-  ExpenseDraft,
-  HouseholdProfile,
-  MaintenancePlanItem,
-  MaintenancePlanItemDraft,
-  MaintenancePlanPreset,
-  ScannedReceiptData,
-  SyncConflict,
-  TireEvent,
-  TireEventDraft,
-  TireSet,
-  TireSetDraft,
-  Trip,
-  TripDraft,
-  Vehicle,
-  VehicleDraft,
+import {
+  resolveMaintenanceTriggerMode,
+  type Attachment,
+  type AttachmentEntityType,
+  type DataMode,
+  type Expense,
+  type ExpenseDraft,
+  type HouseholdProfile,
+  type MaintenancePlanItem,
+  type MaintenancePlanItemDraft,
+  type MaintenancePlanPreset,
+  type ScannedReceiptData,
+  type SyncConflict,
+  type TireEvent,
+  type TireEventDraft,
+  type TireSet,
+  type TireSetDraft,
+  type Trip,
+  type TripDraft,
+  type Vehicle,
+  type VehicleDraft,
 } from '../types';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -2124,6 +2125,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           delete next.originalTotalCost;
           delete next.exchangeRateToCad;
         }
+        if (cleanDraft.latitude === undefined) {
+          delete next.latitude;
+        }
+        if (cleanDraft.longitude === undefined) {
+          delete next.longitude;
+        }
         return next;
       };
 
@@ -2274,14 +2281,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   // --- Vehicle & Trailer CRUD ---
+  const normalizeTrailerType = (
+    vehicleType: 'vehicle' | 'trailer' | undefined,
+    raw?: string
+  ): Vehicle['trailerType'] => {
+    if (vehicleType !== 'trailer') return undefined;
+    if (
+      raw === 'travel' ||
+      raw === 'utility' ||
+      raw === 'flatbed' ||
+      raw === 'boat' ||
+      raw === 'cargo' ||
+      raw === 'other'
+    ) {
+      return raw;
+    }
+    return 'travel';
+  };
+
   const addVehicle = useCallback(
     async (draft: VehicleDraft): Promise<string> => {
       const now = new Date().toISOString();
       const id = generateUuid();
+      const resolvedVehicleType = draft.vehicleType || 'vehicle';
+      const resolvedTrailerType = normalizeTrailerType(resolvedVehicleType, draft.trailerType);
       const normalizedDraft: VehicleDraft = {
         ...draft,
-        vehicleType: draft.vehicleType || 'vehicle',
+        vehicleType: resolvedVehicleType,
+        ...(resolvedTrailerType ? { trailerType: resolvedTrailerType } : {}),
       };
+      if (resolvedVehicleType !== 'trailer') {
+        delete normalizedDraft.trailerType;
+      }
 
       if (modeRef.current === 'demo') {
         const next: Vehicle = {
@@ -2328,9 +2359,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (vehicleId: string, draft: Partial<VehicleDraft>) => {
       const now = new Date().toISOString();
 
+      const applyVehicleUpdate = (v: Vehicle): Vehicle => {
+        const merged: Vehicle = { ...v, ...draft, updatedAt: now };
+        const nextType = merged.vehicleType || 'vehicle';
+        if (nextType === 'trailer') {
+          merged.trailerType = normalizeTrailerType('trailer', merged.trailerType);
+        } else {
+          delete merged.trailerType;
+        }
+        return merged;
+      };
+
       if (modeRef.current === 'demo') {
         const updated = vehiclesRef.current.map((v) =>
-          v.id === vehicleId ? { ...v, ...draft, updatedAt: now } : v
+          v.id === vehicleId ? applyVehicleUpdate(v) : v
         );
         vehiclesRef.current = updated;
         setVehicles(updated);
@@ -2343,10 +2385,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!existing) return;
 
       const updated: Vehicle = {
-        ...existing,
-        ...draft,
+        ...applyVehicleUpdate(existing),
         syncStatus: 'pending',
-        updatedAt: now,
       };
       await putVehicleLocal(updated);
       await refreshFromIndexedDb();
@@ -3036,9 +3076,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const now = new Date().toISOString();
       const id = generateUuid();
 
+      const normalizedTriggerMode = resolveMaintenanceTriggerMode(draft);
       if (modeRef.current === 'demo') {
         const nextItem: MaintenancePlanItem = {
           ...draft,
+          triggerMode: normalizedTriggerMode,
           id,
           householdId: DEMO_HOUSEHOLD_ID,
           version: 1,
@@ -3056,6 +3098,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const nextItem: MaintenancePlanItem = {
         ...draft,
+        triggerMode: normalizedTriggerMode,
         id,
         householdId: profileRef.current.householdId || 'pending-household',
         version: 1,
@@ -3083,11 +3126,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const existing = maintenancePlansRef.current.find((p) => p.id === itemId);
       if (!existing) return;
 
-      const updated: MaintenancePlanItem = {
+      const merged: MaintenancePlanItem = {
         ...existing,
         ...draft,
         updatedAt: now,
         syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+      };
+      const updated: MaintenancePlanItem = {
+        ...merged,
+        triggerMode: resolveMaintenanceTriggerMode(merged),
       };
 
       if (modeRef.current === 'demo') {
@@ -3172,6 +3219,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         subCategory: tpl.subCategory,
         intervalKm: tpl.intervalKm,
         intervalMonths: tpl.intervalMonths,
+        triggerMode: resolveMaintenanceTriggerMode(tpl),
         matchKeywords: tpl.matchKeywords,
         notes: tpl.notes,
         isEnabled: true,
@@ -3267,11 +3315,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const migratedVehicles: Vehicle[] = rawVehicles
         .filter((v) => v && typeof v.name === 'string')
-        .map((v) => ({
-          id: v.id || generateUuid(),
-          householdId: targetHouseholdId,
-          vehicleType: v.vehicleType === 'trailer' ? 'trailer' : 'vehicle',
-          name: v.name!,
+        .map((v) => {
+          const vType: 'vehicle' | 'trailer' = v.vehicleType === 'trailer' ? 'trailer' : 'vehicle';
+          const tType = normalizeTrailerType(vType, v.trailerType);
+          return {
+            id: v.id || generateUuid(),
+            householdId: targetHouseholdId,
+            vehicleType: vType,
+            ...(tType ? { trailerType: tType } : {}),
+            name: v.name!,
           year: Number(v.year) || new Date().getFullYear(),
           make: v.make || '',
           model: v.model || '',
@@ -3290,9 +3342,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isActive: v.isActive !== false,
           version: Number(v.version) || 1,
           syncStatus: targetSyncStatus,
-          createdAt: v.createdAt || now,
-          updatedAt: now,
-        }));
+            createdAt: v.createdAt || now,
+            updatedAt: now,
+          };
+        });
 
       const migratedTrips: Trip[] = rawTrips
         .filter((t) => t && typeof t.name === 'string' && typeof t.vehicleId === 'string')
@@ -3435,6 +3488,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           subCategory: p.subCategory || 'General Service',
           intervalKm: typeof p.intervalKm === 'number' ? p.intervalKm : undefined,
           intervalMonths: typeof p.intervalMonths === 'number' ? p.intervalMonths : undefined,
+          triggerMode: resolveMaintenanceTriggerMode({
+            triggerMode: p.triggerMode,
+            intervalKm: typeof p.intervalKm === 'number' ? p.intervalKm : undefined,
+            intervalMonths: typeof p.intervalMonths === 'number' ? p.intervalMonths : undefined,
+          }),
           matchKeywords: p.matchKeywords || '',
           notes: p.notes || '',
           isEnabled: p.isEnabled !== false,

@@ -32,7 +32,7 @@ import {
   triggerFileDownload,
 } from '../utils/calculations';
 import { formatCoordinates } from '../utils/telemetry';
-import { findNearestKnownCity } from '../data/locationCatalog';
+import { resolveCoordinatesOffline } from '../data/locationCatalog';
 import { CATEGORY_META, type Expense, type ExpenseType } from '../types';
 
 interface LedgerViewProps {
@@ -574,7 +574,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                                 title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
                               >
                                 <MapPin className="w-3 h-3 text-[#87968D]" />
-                                {findNearestKnownCity(exp.latitude, exp.longitude)?.label || (
+                                {resolveCoordinatesOffline(exp.latitude, exp.longitude)?.label || (
                                   <span className="font-mono">
                                     {exp.latitude.toFixed(3)}, {exp.longitude.toFixed(3)}
                                   </span>
@@ -803,7 +803,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
                       >
                         <MapPin className="w-3 h-3 text-[#87968D]" />
-                        {findNearestKnownCity(exp.latitude, exp.longitude)?.label ||
+                        {resolveCoordinatesOffline(exp.latitude, exp.longitude)?.label ||
                           `${exp.latitude.toFixed(3)}, ${exp.longitude.toFixed(3)}`}
                       </span>
                     </>

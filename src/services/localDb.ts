@@ -12,7 +12,7 @@ import type {
 } from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 4;
+const DB_VERSION = 6;
 
 const STORES = {
   vehicles: 'vehicles',

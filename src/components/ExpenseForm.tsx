@@ -18,6 +18,7 @@ import {
   Receipt,
   RefreshCw,
   Route,
+  Search,
   ShieldCheck,
   Sparkles,
   Truck,
@@ -37,10 +38,12 @@ import {
 } from '../utils/telemetry';
 import {
   REGION_OPTIONS,
-  findNearestKnownCity,
   formatLocationLabel,
+  isRawCoordinateLabel,
   lookupCityProvinceOnline,
   resolveCityProvinceOffline,
+  resolveCoordinatesOffline,
+  resolveCoordinatesToPlace,
   searchLocationCatalog,
   type KnownLocation,
 } from '../data/locationCatalog';
@@ -53,6 +56,7 @@ import {
   MAINTENANCE_SUBCATEGORIES,
   NORTH_AMERICAN_FUEL_BRANDS,
   US_GALLON_TO_LITRES,
+  getTrailerTypeLabel,
   type CurrencyCode,
   type Expense,
   type ExpenseDraft,
@@ -227,20 +231,27 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [showRawCoords, setShowRawCoords] = useState<boolean>(false);
   const [overrideCity, setOverrideCity] = useState<string>(() => {
     if (initialExpense?.latitude !== undefined && initialExpense?.longitude !== undefined) {
-      const nearest = findNearestKnownCity(initialExpense.latitude, initialExpense.longitude);
-      if (nearest) return nearest.location.city;
+      const resolved = resolveCoordinatesOffline(initialExpense.latitude, initialExpense.longitude);
+      if (resolved) return resolved.city;
     }
     return '';
   });
   const [overrideRegion, setOverrideRegion] = useState<string>(() => {
     if (initialExpense?.latitude !== undefined && initialExpense?.longitude !== undefined) {
-      const nearest = findNearestKnownCity(initialExpense.latitude, initialExpense.longitude);
-      if (nearest) return nearest.location.region;
+      const resolved = resolveCoordinatesOffline(initialExpense.latitude, initialExpense.longitude);
+      if (resolved) return resolved.region;
     }
     return '';
   });
-  const [overrideLabel, setOverrideLabel] = useState<string | null>(null);
+  const [overrideLabel, setOverrideLabel] = useState<string | null>(() => {
+    if (initialExpense?.latitude !== undefined && initialExpense?.longitude !== undefined) {
+      const resolved = resolveCoordinatesOffline(initialExpense.latitude, initialExpense.longitude);
+      if (resolved) return resolved.label;
+    }
+    return null;
+  });
   const [lookingUpLocation, setLookingUpLocation] = useState<boolean>(false);
+  const [relookingUpCoords, setRelookingUpCoords] = useState<boolean>(false);
   const [overrideStatusMsg, setOverrideStatusMsg] = useState<string | null>(null);
   const [notes, setNotes] = useState<string>(initialExpense?.notes || '');
   const [tripId, setTripId] = useState<string>(initialExpense?.tripId || '');
@@ -384,13 +395,22 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         setGpsAccuracy(
           Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : null
         );
-        const nearest = findNearestKnownCity(lat, lon);
-        if (nearest) {
-          setOverrideCity(nearest.location.city);
-          setOverrideRegion(nearest.location.region);
-          setOverrideLabel(nearest.label);
+        const offline = resolveCoordinatesOffline(lat, lon);
+        if (offline) {
+          setOverrideCity(offline.city);
+          setOverrideRegion(offline.region);
+          setOverrideLabel(offline.label);
         } else {
           setOverrideLabel(null);
+          if (isOnline) {
+            void resolveCoordinatesToPlace(lat, lon, { allowOnline: true }).then((online) => {
+              if (online) {
+                setOverrideCity(online.city);
+                setOverrideRegion(online.region);
+                setOverrideLabel(online.label);
+              }
+            });
+          }
         }
         setGpsState('locked');
         setGpsHint(null);
@@ -410,7 +430,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         maximumAge: 60_000,
       }
     );
-  }, []);
+  }, [isOnline]);
 
   // Automatically prepopulate GPS when starting a fresh daily entry (controlled by autoCaptureGps preference)
   useEffect(() => {
@@ -623,6 +643,46 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       }
     } finally {
       setLookingUpLocation(false);
+    }
+  };
+
+  const handleRelookupPlaceName = async () => {
+    const latNum = parseFloat(latitude);
+    const lonNum = parseFloat(longitude);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lonNum)) {
+      setGpsHint('Enter valid latitude and longitude coordinates first.');
+      return;
+    }
+
+    setRelookingUpCoords(true);
+    setGpsHint(null);
+    setOverrideStatusMsg(null);
+    try {
+      const resolved = await resolveCoordinatesToPlace(latNum, lonNum, {
+        allowOnline: isOnline,
+        skipCache: true,
+      });
+      if (resolved) {
+        setOverrideCity(resolved.city);
+        setOverrideRegion(resolved.region);
+        setOverrideLabel(resolved.label);
+        const sourceTag = resolved.source === 'catalog' ? 'offline catalog' : 'OpenStreetMap';
+        const statusMsg = `Resolved to ${resolved.label} (${sourceTag})`;
+        setOverrideStatusMsg(statusMsg);
+        setGpsHint(statusMsg);
+        if (!vendor.trim() || isRawCoordinateLabel(vendor)) {
+          setVendor(resolved.label);
+        }
+      } else {
+        const missMsg = isOnline
+          ? 'No place name found for these coordinates — pick a nearby city or type a custom label below.'
+          : 'No community matched within 25 km offline — pick a city below or retry when online.';
+        setOverrideStatusMsg(missMsg);
+        setGpsHint(missMsg);
+        setShowLocationOverride(true);
+      }
+    } finally {
+      setRelookingUpCoords(false);
     }
   };
 
@@ -947,8 +1007,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const recognizedLocationLabel = useMemo(() => {
     if (overrideLabel && hasCoords) return overrideLabel;
     if (!hasCoords) return null;
-    const nearest = findNearestKnownCity(parseFloat(latitude), parseFloat(longitude));
-    return nearest ? nearest.label : null;
+    const resolved = resolveCoordinatesOffline(parseFloat(latitude), parseFloat(longitude));
+    return resolved ? resolved.label : null;
   }, [overrideLabel, hasCoords, latitude, longitude]);
 
   return (
@@ -1505,7 +1565,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                   <option value="">Unspecified Trailer</option>
                   {trailers.map((tr) => (
                     <option key={tr.id} value={tr.id}>
-                      {tr.name} ({tr.year} {tr.make})
+                      {tr.name} · {getTrailerTypeLabel(tr.trailerType)}
                     </option>
                   ))}
                 </select>
@@ -1848,7 +1908,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 text-xs">
-            {gpsState === 'locating' || lookingUpLocation ? (
+            {gpsState === 'locating' || lookingUpLocation || relookingUpCoords ? (
               <Loader2 className="w-3.5 h-3.5 text-[#C96F43] animate-spin shrink-0" />
             ) : (
               <MapPin
@@ -1867,6 +1927,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
             <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
               {gpsState === 'locating' ? (
                 'Acquiring coordinates…'
+              ) : relookingUpCoords ? (
+                'Looking up place name…'
               ) : hasCoords ? (
                 <>
                   {recognizedLocationLabel && (
@@ -1885,7 +1947,23 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {hasCoords && (
+              <button
+                type="button"
+                onClick={() => void handleRelookupPlaceName()}
+                disabled={relookingUpCoords || gpsState === 'locating'}
+                title="Resolve GPS coordinates against the offline northern/overland catalog (25 km radius) and OpenStreetMap when online"
+                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-md border border-[#C96F43]/60 bg-[#C96F43]/10 hover:bg-[#C96F43]/20 text-[11px] font-semibold text-[#C96F43] disabled:opacity-50 transition-colors"
+              >
+                {relookingUpCoords ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Search className="w-3 h-3" />
+                )}
+                <span>Re-lookup Place Name</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => requestGpsFix(true)}
@@ -1926,7 +2004,20 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         </div>
 
         {gpsHint && (
-          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">{gpsHint}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">{gpsHint}</p>
+            {recognizedLocationLabel &&
+              vendor.trim() !== '' &&
+              !vendor.toLowerCase().includes(recognizedLocationLabel.split(',')[0].toLowerCase()) && (
+                <button
+                  type="button"
+                  onClick={() => setVendor(recognizedLocationLabel)}
+                  className="text-[11px] font-semibold text-[#C96F43] hover:underline shrink-0"
+                >
+                  Use &ldquo;{recognizedLocationLabel}&rdquo; as Location / Vendor
+                </button>
+              )}
+          </div>
         )}
 
         {nearbyStation && (
@@ -2079,7 +2170,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
             </div>
 
             {showRawCoords && (
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 pt-1 items-end">
                 <div>
                   <label
                     htmlFor="exp-lat"
@@ -2094,7 +2185,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                     step="0.000001"
                     min="-90"
                     max="90"
-                    placeholder="49.282700"
+                    placeholder="66.373000"
                     value={latitude}
                     onChange={(e) => {
                       setLatitude(e.target.value);
@@ -2119,7 +2210,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                     step="0.000001"
                     min="-180"
                     max="180"
-                    placeholder="-123.120700"
+                    placeholder="-136.718000"
                     value={longitude}
                     onChange={(e) => {
                       setLongitude(e.target.value);
@@ -2130,6 +2221,19 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                     className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
                   />
                 </div>
+                <button
+                  type="button"
+                  disabled={!hasCoords || relookingUpCoords}
+                  onClick={() => void handleRelookupPlaceName()}
+                  className="h-9 px-3 rounded-lg border border-[#C96F43]/60 bg-[#C96F43]/10 hover:bg-[#C96F43]/20 disabled:opacity-50 text-[#C96F43] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  {relookingUpCoords ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  <span>Re-lookup Place Name</span>
+                </button>
               </div>
             )}
           </div>

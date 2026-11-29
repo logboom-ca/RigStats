@@ -24,6 +24,7 @@ const ALLOWED_MIME: Record<string, string> = {
 };
 
 const VALID_VEHICLE_TYPES = new Set(['vehicle', 'trailer']);
+const VALID_TRAILER_TYPES = new Set(['travel', 'utility', 'flatbed', 'boat', 'cargo', 'other']);
 const VALID_TYPES = new Set(['fuel', 'maintenance', 'insurance', 'operating']);
 const VALID_FUEL_GRADES = new Set(['Regular', 'Mid', 'Premium', 'Diesel']);
 const VALID_CURRENCIES = new Set(['CAD', 'USD']);
@@ -380,7 +381,17 @@ async function startServer() {
         if (typeCmp !== 0) return typeCmp;
         return String(a.name || '').localeCompare(String(b.name || ''));
       })
-      .map(stripDeletedFlag);
+      .map((row) => {
+        const clean = stripDeletedFlag(row);
+        if (clean.vehicleType === 'trailer') {
+          clean.trailerType = VALID_TRAILER_TYPES.has(String(clean.trailerType))
+            ? String(clean.trailerType)
+            : 'travel';
+        } else {
+          delete clean.trailerType;
+        }
+        return clean;
+      });
     const deletedIds = rows.filter((v) => Boolean(v.deletedAt)).map((v) => String(v.id));
     res.json({ records, deletedIds });
   });
@@ -443,6 +454,12 @@ async function startServer() {
           const vehicleType = VALID_VEHICLE_TYPES.has(String(v.vehicleType))
             ? String(v.vehicleType)
             : 'vehicle';
+          const trailerType =
+            vehicleType === 'trailer'
+              ? VALID_TRAILER_TYPES.has(String(v.trailerType))
+                ? String(v.trailerType)
+                : 'travel'
+              : null;
           const rawTank =
             v.fuelTankCapacityLitres !== undefined &&
             v.fuelTankCapacityLitres !== null &&
@@ -462,6 +479,7 @@ async function startServer() {
             id: v.id,
             householdId,
             vehicleType,
+            trailerType: trailerType ?? null,
             name,
             year: Math.min(2035, Math.max(1950, Number(v.year) || new Date().getFullYear())),
             make: String(v.make || '').trim().slice(0, 50),
@@ -1305,6 +1323,20 @@ async function startServer() {
   });
 
   // --- Manufacturer Maintenance Plans ---
+  const VALID_TRIGGER_MODES = new Set(['distance_only', 'time_only', 'whichever_first']);
+  const normalizeTriggerMode = (
+    raw: unknown,
+    intervalKm?: number,
+    intervalMonths?: number
+  ): 'distance_only' | 'time_only' | 'whichever_first' => {
+    if (typeof raw === 'string' && VALID_TRIGGER_MODES.has(raw)) {
+      return raw as 'distance_only' | 'time_only' | 'whichever_first';
+    }
+    if (intervalMonths === undefined && intervalKm !== undefined) return 'distance_only';
+    if (intervalKm === undefined && intervalMonths !== undefined) return 'time_only';
+    return 'whichever_first';
+  };
+
   app.get('/api/maintenance-plans', requireHouseholdAuth, async (req: AuthedRequest, res) => {
     const store = await readStore();
     const householdId = req.household!.householdId;
@@ -1316,7 +1348,21 @@ async function startServer() {
         if (orderCmp !== 0) return orderCmp;
         return String(a.title || '').localeCompare(String(b.title || ''));
       })
-      .map(stripDeletedFlag);
+      .map((p) => {
+        const clean = stripDeletedFlag(p);
+        const km =
+          typeof clean.intervalKm === 'number' && Number.isFinite(clean.intervalKm)
+            ? clean.intervalKm
+            : undefined;
+        const mo =
+          typeof clean.intervalMonths === 'number' && Number.isFinite(clean.intervalMonths)
+            ? clean.intervalMonths
+            : undefined;
+        return {
+          ...clean,
+          triggerMode: normalizeTriggerMode(clean.triggerMode, km, mo),
+        };
+      });
     const deletedIds = rows.filter((p) => Boolean(p.deletedAt)).map((p) => String(p.id));
     res.json({ records, deletedIds });
   });
@@ -1409,6 +1455,7 @@ async function startServer() {
           if (intervalKm === undefined && intervalMonths === undefined) {
             throw new Error(`Maintenance item "${title}" requires an interval in km or months.`);
           }
+          const triggerMode = normalizeTriggerMode(r.triggerMode, intervalKm, intervalMonths);
 
           const lastOdoRaw =
             r.lastDoneOdometer !== undefined &&
@@ -1445,6 +1492,7 @@ async function startServer() {
               'Scheduled Service',
             ...(intervalKm !== undefined ? { intervalKm } : {}),
             ...(intervalMonths !== undefined ? { intervalMonths } : {}),
+            triggerMode,
             ...(lastDoneOdometer !== undefined ? { lastDoneOdometer } : {}),
             ...(typeof r.lastDoneDate === 'string' && ISO_DATE_RE.test(r.lastDoneDate.trim())
               ? { lastDoneDate: r.lastDoneDate.trim() }

@@ -3,6 +3,7 @@ import { Compass, Fuel, MapPin, Minus, Plus, WifiOff } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { Expense, TripWaypoint } from '../types';
 import { formatCurrency } from '../utils/calculations';
+import { isRawCoordinateLabel, resolveCoordinatesOffline } from '../data/locationCatalog';
 
 interface TripRouteMapletProps {
   waypoints: TripWaypoint[];
@@ -60,10 +61,15 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({ waypoints, fue
     const items: MapPinItem[] = [];
     waypoints.forEach((wp, idx) => {
       if (typeof wp.lat === 'number' && typeof wp.lng === 'number' && Number.isFinite(wp.lat) && Number.isFinite(wp.lng)) {
+        const resolvedWp = resolveCoordinatesOffline(wp.lat, wp.lng);
+        const wpLabel =
+          wp.name && !isRawCoordinateLabel(wp.name)
+            ? wp.name
+            : resolvedWp?.label || wp.name || `Waypoint ${idx + 1}`;
         items.push({
           id: `wp:${wp.id}`,
           kind: 'waypoint',
-          label: wp.name || `Waypoint ${idx + 1}`,
+          label: wpLabel,
           sublabel: [
             wp.date || '',
             typeof wp.odometer === 'number' ? `${wp.odometer.toLocaleString()} km` : '',
@@ -85,10 +91,17 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({ waypoints, fue
         Number.isFinite(exp.latitude) &&
         Number.isFinite(exp.longitude)
       ) {
+        const resolved = resolveCoordinatesOffline(exp.latitude, exp.longitude);
+        const rawVendor = exp.vendor?.trim() || '';
+        const usableVendor = rawVendor && !isRawCoordinateLabel(rawVendor) ? rawVendor : '';
+        const baseLabel = usableVendor || resolved?.label || exp.brand || 'Fuel Stop';
+        const showResolvedPlace =
+          Boolean(resolved?.label) &&
+          !baseLabel.toLowerCase().includes(resolved!.city.toLowerCase());
         items.push({
           id: `fuel:${exp.id}`,
           kind: 'fuel',
-          label: exp.vendor || exp.brand || 'Fuel Stop',
+          label: showResolvedPlace ? `${baseLabel} · ${resolved!.label}` : baseLabel,
           sublabel: `${exp.date} · ${formatCurrency(exp.totalCost)}${exp.litres ? ` · ${exp.litres.toFixed(1)} L` : ''}`,
           lat: exp.latitude,
           lng: exp.longitude,
