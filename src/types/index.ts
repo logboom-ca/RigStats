@@ -694,6 +694,7 @@ export interface TrailerMileageSummary {
   totalKm: number;
   tripKm: number;
   standaloneFuelKm: number;
+  offRoadDistanceKm: number;
   tripCount: number;
   standaloneFuelCount: number;
 }

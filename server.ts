@@ -544,17 +544,17 @@ async function startServer() {
       if (isTrailer) {
         store.trips = store.trips.map((t) => {
           if (t.householdId === householdId && t.trailerId === id) {
-            const copy = { ...t, updatedAt: now };
+            const copy: Record<string, unknown> = { ...t, updatedAt: now };
             delete copy.trailerId;
-            return copy;
+            return copy as typeof t;
           }
           return t;
         });
         store.expenses = store.expenses.map((e) => {
           if (e.householdId === householdId && e.trailerId === id) {
-            const copy = { ...e, updatedAt: now };
+            const copy: Record<string, unknown> = { ...e, updatedAt: now };
             delete copy.trailerId;
-            return copy;
+            return copy as typeof e;
           }
           return e;
         });
@@ -741,9 +741,9 @@ async function startServer() {
       );
       store.expenses = store.expenses.map((e) => {
         if (e.householdId === householdId && e.tripId === id) {
-          const copy = { ...e, updatedAt: now };
+          const copy: Record<string, unknown> = { ...e, updatedAt: now };
           delete copy.tripId;
-          return copy;
+          return copy as typeof e;
         }
         return e;
       });

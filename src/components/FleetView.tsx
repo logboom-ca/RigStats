@@ -125,7 +125,7 @@ export const FleetView: React.FC = () => {
   const vehicleBreakdowns = useMemo(() => {
     const map = new Map<string, ReturnType<typeof calculateVehicleMileageBreakdown>>();
     for (const v of motorizedVehicles) {
-      map.set(v.id, calculateVehicleMileageBreakdown(v, expenses, trips));
+      map.set(v.id, calculateVehicleMileageBreakdown(v, trips, expenses));
     }
     return map;
   }, [motorizedVehicles, expenses, trips]);
@@ -621,6 +621,11 @@ export const FleetView: React.FC = () => {
                     <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                       {formatNumber(latestOdo)} km
                     </p>
+                    {breakdown && breakdown.totalTrackedKm > 0 && (
+                      <p className="font-mono tabular-nums text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                        {formatNumber(breakdown.totalTrackedKm)} km tracked
+                      </p>
+                    )}
                   </div>
                   <div>
                     <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
@@ -768,7 +773,7 @@ export const FleetView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div>
                       <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
                         Total Towed
@@ -791,6 +796,14 @@ export const FleetView: React.FC = () => {
                       </p>
                       <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                         {formatNumber(summary?.standaloneFuelKm || 0)} km
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                        Off-Road Tow
+                      </p>
+                      <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {formatNumber(summary?.offRoadDistanceKm || 0)} km
                       </p>
                     </div>
                   </div>

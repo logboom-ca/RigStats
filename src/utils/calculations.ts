@@ -617,16 +617,22 @@ export function calculateTrailerMileage(
   const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
 
   let tripKm = 0;
+  let offRoadDistanceKm = 0;
   for (const trip of linkedTrips) {
+    let dist = 0;
     if (
       typeof trip.startOdometer === 'number' &&
       typeof trip.endOdometer === 'number' &&
       trip.endOdometer > trip.startOdometer
     ) {
-      tripKm += trip.endOdometer - trip.startOdometer;
+      dist = trip.endOdometer - trip.startOdometer;
     } else {
       const stats = calculateTripStats(trip, allExpenses, vehicleMap.get(trip.vehicleId));
-      tripKm += stats.distanceKm;
+      dist = stats.distanceKm;
+    }
+    tripKm += dist;
+    if (trip.isOffRoad) {
+      offRoadDistanceKm += dist;
     }
   }
 
@@ -658,6 +664,9 @@ export function calculateTrailerMileage(
       const delta = exp.odometer - prev.odometer;
       if (delta > 5 && delta <= 2500) {
         standaloneFuelKm += delta;
+        if (exp.isOffRoad) {
+          offRoadDistanceKm += delta;
+        }
       }
     }
   }
@@ -667,6 +676,7 @@ export function calculateTrailerMileage(
     totalKm: Math.round(tripKm + standaloneFuelKm),
     tripKm: Math.round(tripKm),
     standaloneFuelKm: Math.round(standaloneFuelKm),
+    offRoadDistanceKm: Math.round(offRoadDistanceKm),
     tripCount: linkedTrips.length,
     standaloneFuelCount: standaloneLogs.length,
   };

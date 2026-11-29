@@ -17,6 +17,7 @@ import {
   Route,
   Search,
   ShieldCheck,
+  Tag,
   Trash2,
   Truck,
 } from 'lucide-react';
@@ -49,6 +50,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     activeVehicleId,
     activeVehicle,
     trips,
+    maintenancePlans,
     removeExpense,
     getEntityAttachments,
     deleteAttachment,
@@ -58,6 +60,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<ExpenseType | 'all'>('all');
   const [tripFilter, setTripFilter] = useState<string>('all');
+  const [trailerFilter, setTrailerFilter] = useState<string>('all');
+  const [maintenanceTagFilter, setMaintenanceTagFilter] = useState<string>('all');
   const [quickFlags, setQuickFlags] = useState<QuickFlagFilter[]>([]);
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -65,6 +69,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const [viewingReceiptExpense, setViewingReceiptExpense] = useState<Expense | null>(null);
 
   const trailerMap = useMemo(() => new Map(trailers.map((t) => [t.id, t])), [trailers]);
+  const planMap = useMemo(
+    () => new Map(maintenancePlans.map((p) => [p.id, p])),
+    [maintenancePlans]
+  );
   const vehicleTrips = useMemo(
     () => trips.filter((t) => !activeVehicleId || t.vehicleId === activeVehicleId),
     [trips, activeVehicleId]
@@ -76,14 +84,28 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     [expenses, activeVehicleId]
   );
 
+  const maintenanceTagOptions = useMemo(() => {
+    const tagSet = new Set<string>();
+    for (const exp of vehicleExpenses) {
+      if (exp.type === 'maintenance') {
+        if (exp.subCategory) tagSet.add(exp.subCategory);
+        for (const pid of exp.maintenancePlanIds || []) {
+          const plan = planMap.get(pid);
+          if (plan) tagSet.add(plan.title);
+        }
+      }
+    }
+    return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
+  }, [vehicleExpenses, planMap]);
+
   const reviewFlagsById = useMemo(() => {
     const map = new Map<string, ReturnType<typeof getExpenseReviewFlags>>();
     for (const exp of vehicleExpenses) {
-      const flags = getExpenseReviewFlags(exp, vehicleExpenses, activeVehicle);
+      const flags = getExpenseReviewFlags(exp, vehicleExpenses, vehicles);
       if (flags.length > 0) map.set(exp.id, flags);
     }
     return map;
-  }, [vehicleExpenses, activeVehicle]);
+  }, [vehicleExpenses, vehicles]);
 
   const toggleQuickFlag = (flag: QuickFlagFilter) => {
     setQuickFlags((prev) =>
@@ -100,6 +122,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         if (tripFilter !== 'all' && tripFilter !== 'unassigned' && e.tripId !== tripFilter) {
           return false;
         }
+        if (trailerFilter !== 'all' && e.trailerId !== trailerFilter) return false;
+        if (maintenanceTagFilter !== 'all') {
+          const planTitles = (e.maintenancePlanIds || [])
+            .map((pid) => planMap.get(pid)?.title)
+            .filter(Boolean);
+          if (e.subCategory !== maintenanceTagFilter && !planTitles.includes(maintenanceTagFilter)) {
+            return false;
+          }
+        }
         if (quickFlags.includes('towing') && !e.towing) return false;
         if (quickFlags.includes('offRoad') && !e.isOffRoad) return false;
         if (quickFlags.includes('missed') && !e.missedFillUp) return false;
@@ -108,9 +139,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         if (!q) return true;
         const tName = e.tripId ? tripMap.get(e.tripId)?.name.toLowerCase() || '' : '';
         const trName = e.trailerId ? trailerMap.get(e.trailerId)?.name.toLowerCase() || '' : '';
+        const planText = (e.maintenancePlanIds || [])
+          .map((pid) => planMap.get(pid)?.title || '')
+          .join(' ')
+          .toLowerCase();
         return (
           tName.includes(q) ||
           trName.includes(q) ||
+          planText.includes(q) ||
           e.vendor.toLowerCase().includes(q) ||
           (e.brand || '').toLowerCase().includes(q) ||
           (e.currency || 'CAD').toLowerCase().includes(q) ||
@@ -138,12 +174,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     search,
     typeFilter,
     tripFilter,
+    trailerFilter,
+    maintenanceTagFilter,
     quickFlags,
     reviewFlagsById,
     sortKey,
     sortDir,
     tripMap,
     trailerMap,
+    planMap,
   ]);
 
   const toggleSort = (key: SortKey) => {
@@ -295,10 +334,44 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               </button>
             );
           })}
-          {quickFlags.length > 0 && (
+          {trailers.length > 0 && (
+            <select
+              aria-label="Filter by trailer"
+              value={trailerFilter}
+              onChange={(e) => setTrailerFilter(e.target.value)}
+              className="min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+            >
+              <option value="all">All Trailers</option>
+              {trailers.map((tr) => (
+                <option key={tr.id} value={tr.id}>
+                  Trailer: {tr.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {maintenanceTagOptions.length > 0 && (
+            <select
+              aria-label="Filter by maintenance tag"
+              value={maintenanceTagFilter}
+              onChange={(e) => setMaintenanceTagFilter(e.target.value)}
+              className="min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+            >
+              <option value="all">All Service Tags</option>
+              {maintenanceTagOptions.map((tag) => (
+                <option key={tag} value={tag}>
+                  {tag}
+                </option>
+              ))}
+            </select>
+          )}
+          {(quickFlags.length > 0 || trailerFilter !== 'all' || maintenanceTagFilter !== 'all') && (
             <button
               type="button"
-              onClick={() => setQuickFlags([])}
+              onClick={() => {
+                setQuickFlags([]);
+                setTrailerFilter('all');
+                setMaintenanceTagFilter('all');
+              }}
               className="min-h-[34px] px-2 text-xs text-[#C96F43] hover:underline"
             >
               Clear filters
@@ -427,7 +500,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         </div>
                         {flags.length > 0 && (
                           <span
-                            title={flags.map((f) => f.message).join(' | ')}
+                            title={flags.map((f) => f.detail).join(' | ')}
                             className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#C96F43]"
                           >
                             <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -513,12 +586,28 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         )}
                         {flags.length > 0 && (
                           <p className="text-[10px] text-[#C96F43] mt-0.5">
-                            {flags.map((f) => f.message).join(' · ')}
+                            {flags.map((f) => f.detail).join(' · ')}
                           </p>
                         )}
                         {exp.type === 'maintenance' &&
-                          (exp.nextDueOdometer || exp.nextDueDate || exp.warrantyExpires) && (
+                          (exp.nextDueOdometer ||
+                            exp.nextDueDate ||
+                            exp.warrantyExpires ||
+                            (exp.maintenancePlanIds && exp.maintenancePlanIds.length > 0)) && (
                             <div className="flex flex-wrap items-center gap-1.5 mt-1 font-mono tabular-nums text-[10px]">
+                              {(exp.maintenancePlanIds || []).map((pid) => {
+                                const plan = planMap.get(pid);
+                                if (!plan) return null;
+                                return (
+                                  <span
+                                    key={pid}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30 font-sans"
+                                  >
+                                    <Tag className="w-2.5 h-2.5 shrink-0" />
+                                    {plan.title}
+                                  </span>
+                                );
+                              })}
                               {exp.nextDueOdometer && (
                                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
                                   <Gauge className="w-2.5 h-2.5 shrink-0" />
@@ -678,7 +767,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                 {flags.length > 0 && (
                   <div className="flex items-start gap-1.5 rounded-lg bg-[#C96F43]/10 border border-[#C96F43]/30 px-2.5 py-1.5 text-[11px] text-[#C96F43]">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <span>{flags.map((f) => f.message).join(' · ')}</span>
+                    <span>{flags.map((f) => f.detail).join(' · ')}</span>
                   </div>
                 )}
 
@@ -743,8 +832,24 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                 )}
 
                 {exp.type === 'maintenance' &&
-                  (exp.nextDueOdometer || exp.nextDueDate || exp.warrantyExpires) && (
+                  (exp.nextDueOdometer ||
+                    exp.nextDueDate ||
+                    exp.warrantyExpires ||
+                    (exp.maintenancePlanIds && exp.maintenancePlanIds.length > 0)) && (
                     <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px]">
+                      {(exp.maintenancePlanIds || []).map((pid) => {
+                        const plan = planMap.get(pid);
+                        if (!plan) return null;
+                        return (
+                          <span
+                            key={pid}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30 font-sans"
+                          >
+                            <Tag className="w-3 h-3 shrink-0" />
+                            {plan.title}
+                          </span>
+                        );
+                      })}
                       {exp.nextDueOdometer && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
                           <Gauge className="w-3 h-3 shrink-0" />
