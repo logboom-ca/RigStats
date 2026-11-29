@@ -293,6 +293,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
   const [vMake, setVMake] = useState('Toyota');
   const [vModel, setVModel] = useState('');
   const [vFuel, setVFuel] = useState<FuelGrade>('Regular');
+  const [vFuelTankCapacity, setVFuelTankCapacity] = useState('');
   const [vOdo, setVOdo] = useState('0');
   const [vOdoDate, setVOdoDate] = useState('');
   const [vPurchaseDate, setVPurchaseDate] = useState('');
@@ -312,6 +313,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     setVMake(veh.make);
     setVModel(veh.model);
     setVFuel(veh.fuelType);
+    setVFuelTankCapacity(
+      typeof veh.fuelTankCapacityLitres === 'number' ? String(veh.fuelTankCapacityLitres) : ''
+    );
     setVOdo(String(veh.initialOdometer));
     setVOdoDate(veh.initialOdometerDate || '');
     setVPurchaseDate(veh.purchaseDate || '');
@@ -333,6 +337,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     setVMake('Toyota');
     setVModel('');
     setVFuel('Regular');
+    setVFuelTankCapacity('');
     setVOdo('0');
     setVOdoDate('');
     setVPurchaseDate('');
@@ -357,6 +362,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     const trimmedPurchaseDate = vPurchaseDate.trim() || undefined;
     const trimmedOdoDate = vOdoDate.trim() || trimmedPurchaseDate || undefined;
 
+    const parsedTankCapacity =
+      vFuelTankCapacity.trim() !== '' && Number.isFinite(Number(vFuelTankCapacity))
+        ? Math.max(1, Number(Number(vFuelTankCapacity).toFixed(1)))
+        : undefined;
+
     setSavingVeh(true);
     try {
       const payload = {
@@ -365,6 +375,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
         make: vMake.trim() || 'Toyota',
         model: vModel.trim() || displayName,
         fuelType: vFuel,
+        fuelTankCapacityLitres: parsedTankCapacity,
         color: vColor,
         initialOdometer: Math.max(0, parseInt(vOdo, 10) || 0),
         initialOdometerDate: trimmedOdoDate,
@@ -732,6 +743,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
                       {veh.name}
+                      {veh.vehicleType === 'trailer' && (
+                        <span className="ml-2 text-[10px] font-semibold uppercase tracking-wider text-[#87968D]">
+                          Trailer
+                        </span>
+                      )}
                       {veh.syncStatus === 'pending' && (
                         <span className="ml-2 text-[10px] font-mono text-[#C96F43]">
                           · Pending sync
@@ -739,7 +755,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
                       )}
                     </p>
                     <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
-                      {veh.year} {veh.make} {veh.model} · {veh.fuelType} · Start{' '}
+                      {veh.year} {veh.make} {veh.model}
+                      {veh.vehicleType !== 'trailer' ? ` · ${veh.fuelType}` : ''}
+                      {veh.fuelTankCapacityLitres ? ` (${veh.fuelTankCapacityLitres}L)` : ''} · Start{' '}
                       {veh.initialOdometer.toLocaleString()} km
                       {veh.licensePlate ? ` · Plate ${veh.licensePlate}` : ''}
                     </p>
@@ -865,6 +883,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
                   min="0"
                   value={vOdo}
                   onChange={(e) => setVOdo(e.target.value)}
+                  className={`${inputClass} font-mono tabular-nums`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                  Fuel Tank Capacity (L, Optional)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="1000"
+                  step="0.5"
+                  placeholder="e.g. 122"
+                  value={vFuelTankCapacity}
+                  onChange={(e) => setVFuelTankCapacity(e.target.value)}
                   className={`${inputClass} font-mono tabular-nums`}
                 />
               </div>

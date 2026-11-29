@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -91,6 +91,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
 }) => {
   const {
     vehicles,
+    motorizedVehicles,
+    activeVehicleId,
     expenses,
     tireSets,
     tireEvents,
@@ -105,36 +107,33 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     dataLoading,
   } = useApp();
 
-  const activeVehicles = useMemo(
-    () => vehicles.filter((v) => v.isActive !== false),
-    [vehicles]
-  );
-
-  const [selectedVehicleId, setSelectedVehicleId] = useState<string>(() => {
-    if (initialVehicleId && vehicles.some((v) => v.id === initialVehicleId)) {
-      return initialVehicleId;
-    }
-    return activeVehicles[0]?.id || vehicles[0]?.id || '';
-  });
-
   const [activeSubTab, setActiveSubTab] = useState<VehicleReportTab>(initialTab);
-
-  useEffect(() => {
-    if (initialVehicleId && vehicles.some((v) => v.id === initialVehicleId)) {
-      setSelectedVehicleId(initialVehicleId);
-    } else if (!vehicles.some((v) => v.id === selectedVehicleId) && vehicles.length > 0) {
-      setSelectedVehicleId((activeVehicles[0] || vehicles[0]).id);
-    }
-  }, [initialVehicleId, navigationSeq, vehicles, activeVehicles, selectedVehicleId]);
 
   useEffect(() => {
     setActiveSubTab(initialTab);
   }, [initialTab, navigationSeq]);
 
+  const effectiveVehicleId =
+    (activeVehicleId && motorizedVehicles.some((v) => v.id === activeVehicleId)
+      ? activeVehicleId
+      : initialVehicleId && motorizedVehicles.some((v) => v.id === initialVehicleId)
+      ? initialVehicleId
+      : motorizedVehicles[0]?.id) || '';
+
   const selectedVehicle = useMemo(
-    () => vehicles.find((v) => v.id === selectedVehicleId) || activeVehicles[0] || vehicles[0] || null,
-    [vehicles, activeVehicles, selectedVehicleId]
+    () =>
+      motorizedVehicles.find((v) => v.id === effectiveVehicleId) ||
+      motorizedVehicles[0] ||
+      null,
+    [motorizedVehicles, effectiveVehicleId]
   );
+
+  // Bulk selection state for Maintenance Schedule table
+  const [selectedPlanIds, setSelectedPlanIds] = useState<Set<string>>(new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [runningBulkAction, setRunningBulkAction] = useState(false);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
+  const editSelectAllRef = useRef<HTMLInputElement | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<PlanStatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -322,12 +321,123 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     [vehicleConsumables]
   );
 
-  // Exit inline edit mode when switching vehicles
+  // Exit inline edit mode & clear row selection when switching vehicles
   useEffect(() => {
     setEditPlanMode(false);
     setPlanDrafts({});
     setBulkPlanError('');
-  }, [selectedVehicleId]);
+    setSelectedPlanIds(new Set());
+    setConfirmBulkDelete(false);
+  }, [effectiveVehicleId]);
+
+  // Sync Select All checkbox indeterminate state (Standard Mode & Edit Plan Mode)
+  const visiblePlanIds = useMemo(
+    () => filteredPlanStatuses.map((ps) => ps.item.id),
+    [filteredPlanStatuses]
+  );
+  const selectedVisibleCount = useMemo(
+    () => visiblePlanIds.filter((id) => selectedPlanIds.has(id)).length,
+    [visiblePlanIds, selectedPlanIds]
+  );
+  const allVisibleSelected =
+    visiblePlanIds.length > 0 && selectedVisibleCount === visiblePlanIds.length;
+  const someVisibleSelected =
+    selectedVisibleCount > 0 && selectedVisibleCount < visiblePlanIds.length;
+
+  const editEnabledVisibleCount = useMemo(
+    () =>
+      visiblePlanIds.filter((id) => {
+        const d = planDrafts[id];
+        return d ? d.isEnabled : true;
+      }).length,
+    [visiblePlanIds, planDrafts]
+  );
+  const allEditVisibleEnabled =
+    visiblePlanIds.length > 0 && editEnabledVisibleCount === visiblePlanIds.length;
+  const someEditVisibleEnabled =
+    editEnabledVisibleCount > 0 && editEnabledVisibleCount < visiblePlanIds.length;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  useEffect(() => {
+    if (editSelectAllRef.current) {
+      editSelectAllRef.current.indeterminate = someEditVisibleEnabled;
+    }
+  }, [someEditVisibleEnabled]);
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedPlanIds((prev) => {
+        const next = new Set(prev);
+        for (const id of visiblePlanIds) next.delete(id);
+        return next;
+      });
+    } else {
+      setSelectedPlanIds((prev) => {
+        const next = new Set(prev);
+        for (const id of visiblePlanIds) next.add(id);
+        return next;
+      });
+    }
+    setConfirmBulkDelete(false);
+  };
+
+  const toggleSelectSinglePlan = (id: string) => {
+    setSelectedPlanIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    setConfirmBulkDelete(false);
+  };
+
+  const toggleEditSelectAllVisible = () => {
+    const nextVal = !allEditVisibleEnabled;
+    setPlanDrafts((prev) => {
+      const copy = { ...prev };
+      for (const id of visiblePlanIds) {
+        if (copy[id]) {
+          copy[id] = { ...copy[id], isEnabled: nextVal };
+        }
+      }
+      return copy;
+    });
+  };
+
+  const handleBulkToggleEnabled = async (enable: boolean) => {
+    const ids = Array.from(selectedPlanIds);
+    if (ids.length === 0) return;
+    setRunningBulkAction(true);
+    try {
+      for (const id of ids) {
+        await editMaintenancePlanItem(id, { isEnabled: enable });
+      }
+      setSelectedPlanIds(new Set());
+      if (!enable) setShowDisabled(true);
+    } finally {
+      setRunningBulkAction(false);
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    const ids = Array.from(selectedPlanIds);
+    if (ids.length === 0) return;
+    setRunningBulkAction(true);
+    try {
+      for (const id of ids) {
+        await removeMaintenancePlanItem(id);
+      }
+      setSelectedPlanIds(new Set());
+      setConfirmBulkDelete(false);
+    } finally {
+      setRunningBulkAction(false);
+    }
+  };
 
   const activeWarranties = useMemo(() => {
     const today = todayIso();
@@ -879,28 +989,20 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
         className="print:hidden rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 space-y-3"
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] overflow-x-auto max-w-full">
-            {vehicles.map((v) => {
-              const active = v.id === selectedVehicle.id;
-              return (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => setSelectedVehicleId(v.id)}
-                  className={`min-h-[36px] sm:min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                    active
-                      ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs font-semibold'
-                      : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-                  }`}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: v.color }}
-                  />
-                  <span>{v.name}</span>
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className="w-3 h-3 rounded-full shrink-0"
+              style={{ backgroundColor: selectedVehicle.color }}
+            />
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                {selectedVehicle.name}
+              </p>
+              <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+                {selectedVehicle.year} {selectedVehicle.make} {selectedVehicle.model}
+                {selectedVehicle.licensePlate ? ` · ${selectedVehicle.licensePlate}` : ''}
+              </p>
+            </div>
           </div>
 
           {activeSubTab === 'overview' && (
@@ -1481,6 +1583,61 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
           </div>
         )}
 
+        {!editPlanMode && selectedPlanIds.size > 0 && (
+          <div className="print:hidden rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              {selectedPlanIds.size} service item{selectedPlanIds.size === 1 ? '' : 's'} selected
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={runningBulkAction}
+                onClick={() => void handleBulkToggleEnabled(true)}
+                className="min-h-[32px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] font-medium hover:border-[#87968D]"
+              >
+                Enable Selected
+              </button>
+              <button
+                type="button"
+                disabled={runningBulkAction}
+                onClick={() => void handleBulkToggleEnabled(false)}
+                className="min-h-[32px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] font-medium hover:border-[#87968D]"
+              >
+                Pause Selected
+              </button>
+              {confirmBulkDelete ? (
+                <button
+                  type="button"
+                  disabled={runningBulkAction}
+                  onClick={() => void handleBulkDeleteSelected()}
+                  className="min-h-[32px] px-2.5 rounded-md bg-[#B8432E] text-white font-semibold"
+                >
+                  Confirm Delete ({selectedPlanIds.size})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={runningBulkAction}
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="min-h-[32px] px-2.5 rounded-md text-[#B8432E] dark:text-[#F07E68] border border-[#B8432E]/40 hover:bg-[#B8432E]/10 font-semibold"
+                >
+                  Delete Selected
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPlanIds(new Set());
+                  setConfirmBulkDelete(false);
+                }}
+                className="min-h-[32px] px-2 text-[#555B55] dark:text-[#9FA6A0] hover:underline"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Empty State: No Plan Applied Yet */}
         {vehiclePlanItems.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[#D4CEC2] dark:border-[#343A35] px-5 py-8 text-center space-y-3">
@@ -1529,6 +1686,18 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
           <>
             {/* Mobile Stacked Maintenance Plan List (< 768px) */}
             <div className="md:hidden divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
+              <div className="print:hidden pb-2.5 flex items-center justify-between text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                <label className="inline-flex items-center gap-2 cursor-pointer font-medium">
+                  <input
+                    type="checkbox"
+                    checked={editPlanMode ? allEditVisibleEnabled : allVisibleSelected}
+                    onChange={editPlanMode ? toggleEditSelectAllVisible : toggleSelectAllVisible}
+                    className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                  />
+                  {editPlanMode ? 'Enable / Pause All Visible' : 'Select All Visible'}
+                </label>
+                <span className="font-mono text-[11px]">{filteredPlanStatuses.length} items</span>
+              </div>
               {filteredPlanStatuses.map((ps) => {
                 const draft = planDrafts[ps.item.id];
                 const presetDefault = findPresetDefaultForItem(ps.item);
@@ -1656,10 +1825,18 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                          {ps.item.title}
-                        </p>
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${ps.item.title}`}
+                          checked={selectedPlanIds.has(ps.item.id)}
+                          onChange={() => toggleSelectSinglePlan(ps.item.id)}
+                          className="print:hidden mt-1 rounded border-[#D4CEC2] accent-[#C96F43] shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                            {ps.item.title}
+                          </p>
                         <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
                           {ps.item.subCategory}
                           {ps.item.intervalKm && (
@@ -1682,6 +1859,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                             <span className="text-[#C96F43] font-medium"> · User override</span>
                           )}
                         </p>
+                        </div>
                       </div>
                       <span className={`text-xs font-semibold whitespace-nowrap shrink-0 ${statusColor}`}>
                         {statusText}
@@ -1784,7 +1962,19 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                   <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
                     {editPlanMode ? (
                       <>
-                        <th className="py-2.5 pr-3">Active / Service</th>
+                        <th className="py-2.5 pr-3">
+                          <label className="inline-flex items-center gap-2 cursor-pointer">
+                            <input
+                              ref={editSelectAllRef}
+                              type="checkbox"
+                              aria-label="Toggle all visible maintenance items active"
+                              checked={allEditVisibleEnabled}
+                              onChange={toggleEditSelectAllVisible}
+                              className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                            />
+                            <span>Active / Service</span>
+                          </label>
+                        </th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Interval (km)</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Interval (mo)</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Override Next Due (km)</th>
@@ -1793,6 +1983,16 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                       </>
                     ) : (
                       <>
+                        <th className="print:hidden py-2.5 pr-2 w-8">
+                          <input
+                            ref={selectAllRef}
+                            type="checkbox"
+                            aria-label="Select all visible maintenance items"
+                            checked={allVisibleSelected}
+                            onChange={toggleSelectAllVisible}
+                            className="rounded border-[#D4CEC2] accent-[#C96F43]"
+                          />
+                        </th>
                         <th className="py-2.5 pr-3">Service Item</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Interval</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Last Completed</th>
@@ -1944,6 +2144,15 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                           !ps.item.isEnabled ? 'opacity-60' : ''
                         }`}
                       >
+                        <td className="print:hidden py-3.5 pr-2 align-top">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${ps.item.title}`}
+                            checked={selectedPlanIds.has(ps.item.id)}
+                            onChange={() => toggleSelectSinglePlan(ps.item.id)}
+                            className="mt-0.5 rounded border-[#D4CEC2] accent-[#C96F43]"
+                          />
+                        </td>
                         <td className="py-3.5 pr-3 align-top max-w-[260px]">
                           <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                             {ps.item.title}

@@ -70,7 +70,8 @@ interface TiresViewProps {
 
 export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = false }) => {
   const {
-    vehicles,
+    motorizedVehicles,
+    activeVehicleId,
     expenses,
     tireSets,
     tireEvents,
@@ -84,33 +85,38 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   } = useApp();
 
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>(
-    vehicleId || vehicles[0]?.id || ''
+    vehicleId || activeVehicleId || motorizedVehicles[0]?.id || ''
   );
   const [historySetFilter, setHistorySetFilter] = useState<string>('all');
   const [confirmDeleteSetId, setConfirmDeleteSetId] = useState<string | null>(null);
   const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<string | null>(null);
 
-  // Sync vehicle scope when controlled by parent Vehicle Report module
+  // Sync vehicle scope with parent Vehicle Report module or global active vehicle
   useEffect(() => {
     if (vehicleId) {
       setSelectedVehicleId(vehicleId);
       setHistorySetFilter('all');
       return;
     }
-    if (vehicles.length === 0) {
+    if (activeVehicleId && motorizedVehicles.some((v) => v.id === activeVehicleId)) {
+      setSelectedVehicleId(activeVehicleId);
+      setHistorySetFilter('all');
+      return;
+    }
+    if (motorizedVehicles.length === 0) {
       setSelectedVehicleId('');
       return;
     }
-    if (!vehicles.some((v) => v.id === selectedVehicleId)) {
-      setSelectedVehicleId(vehicles[0].id);
+    if (!motorizedVehicles.some((v) => v.id === selectedVehicleId)) {
+      setSelectedVehicleId(motorizedVehicles[0].id);
     }
-  }, [vehicleId, vehicles, selectedVehicleId]);
+  }, [vehicleId, activeVehicleId, motorizedVehicles, selectedVehicleId]);
 
-  const effectiveVehicleId = vehicleId || selectedVehicleId;
+  const effectiveVehicleId = vehicleId || activeVehicleId || selectedVehicleId;
 
   const activeVehicle = useMemo(
-    () => vehicles.find((v) => v.id === effectiveVehicleId) || vehicles[0] || null,
-    [vehicles, effectiveVehicleId]
+    () => motorizedVehicles.find((v) => v.id === effectiveVehicleId) || motorizedVehicles[0] || null,
+    [motorizedVehicles, effectiveVehicleId]
   );
 
   const latestOdo = useMemo(() => {
@@ -174,12 +180,16 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   const [setWarrantyKm, setSetWarrantyKm] = useState('');
   const [setRotationIntervalKm, setSetRotationIntervalKm] = useState('10000');
   const [setInitialTread, setSetInitialTread] = useState('');
+  const [setInstalledDate, setSetInstalledDate] = useState('');
+  const [setInstalledTime, setSetInstalledTime] = useState('');
+  const [setInstalledOdometer, setSetInstalledOdometer] = useState('');
   const [setStatus, setSetStatus] = useState<TireSetStatus>('stored');
   const [setNotes, setSetNotes] = useState('');
   const [savingSet, setSavingSet] = useState(false);
   const [setError, setSetError] = useState<string | null>(null);
 
   const openAddSetModal = (presetSeason: TireSeason = 'all_season') => {
+    const defaultMounted = !mountedSet;
     setEditingSet(null);
     setSetName('');
     setSetSeason(presetSeason);
@@ -192,13 +202,17 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     setSetWarrantyKm('');
     setSetRotationIntervalKm(presetSeason === 'winter' ? '8000' : '10000');
     setSetInitialTread('');
-    setSetStatus(mountedSet ? 'stored' : 'mounted');
+    setSetInstalledDate(defaultMounted ? getLocalDateString() : '');
+    setSetInstalledTime(defaultMounted ? getLocalTimeString() : '');
+    setSetInstalledOdometer(defaultMounted && latestOdo > 0 ? String(latestOdo) : '');
+    setSetStatus(defaultMounted ? 'mounted' : 'stored');
     setSetNotes('');
     setSetError(null);
     setSetModalOpen(true);
   };
 
   const openEditSetModal = (set: TireSet) => {
+    const stats = statsBySetId.get(set.id);
     setEditingSet(set);
     setSetName(set.name);
     setSetSeason(set.season);
@@ -211,6 +225,15 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     setSetWarrantyKm(set.warrantyKm !== undefined ? String(set.warrantyKm) : '');
     setSetRotationIntervalKm(String(set.rotationIntervalKm || 10000));
     setSetInitialTread(set.initialTreadDepthMm !== undefined ? String(set.initialTreadDepthMm) : '');
+    setSetInstalledDate(set.installedDate || stats?.lastMountEvent?.date || '');
+    setSetInstalledTime(set.installedTime || stats?.lastMountEvent?.time || '');
+    const effectiveInstalledOdo =
+      set.installedOdometer !== undefined
+        ? set.installedOdometer
+        : stats?.lastMountEvent?.odometer;
+    setSetInstalledOdometer(
+      effectiveInstalledOdo !== undefined ? String(effectiveInstalledOdo) : ''
+    );
     setSetStatus(set.status);
     setSetNotes(set.notes);
     setSetError(null);
@@ -241,6 +264,16 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     const costNum = setPurchaseCost.trim() ? parseFloat(setPurchaseCost) : undefined;
     const warrantyNum = setWarrantyKm.trim() ? parseInt(setWarrantyKm, 10) : undefined;
     const initTreadNum = parseOptionalFloat(setInitialTread);
+    const installedOdoNum = setInstalledOdometer.trim()
+      ? Math.round(Number(setInstalledOdometer))
+      : undefined;
+    if (
+      installedOdoNum !== undefined &&
+      (!Number.isFinite(installedOdoNum) || installedOdoNum < 0)
+    ) {
+      setSetError('Installed odometer must be 0 or greater.');
+      return;
+    }
 
     const draft = {
       vehicleId: activeVehicle.id,
@@ -259,6 +292,9 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
         : {}),
       rotationIntervalKm: rotInterval,
       ...(initTreadNum !== undefined ? { initialTreadDepthMm: initTreadNum } : {}),
+      installedDate: setInstalledDate.trim() || undefined,
+      installedTime: setInstalledTime.trim() || undefined,
+      installedOdometer: installedOdoNum,
       status: setStatus,
       notes: setNotes.trim().slice(0, 500),
     };
@@ -269,16 +305,17 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
         await editTireSet(editingSet.id, draft);
       } else {
         const newId = await addTireSet(draft);
-        // If created as Mounted and we have a known odometer, log initial mount baseline so km tracking starts immediately
-        if (setStatus === 'mounted' && latestOdo > 0) {
+        // If created as Mounted and we have an install or current odometer, log initial mount baseline
+        const mountOdo = installedOdoNum !== undefined ? installedOdoNum : latestOdo;
+        if (setStatus === 'mounted' && mountOdo >= 0) {
           await addTireEvent(
             {
               vehicleId: activeVehicle.id,
               tireSetId: newId,
               eventType: 'mount',
-              date: getLocalDateString(),
-              time: getLocalTimeString(),
-              odometer: latestOdo,
+              date: setInstalledDate.trim() || getLocalDateString(),
+              time: setInstalledTime.trim() || getLocalTimeString(),
+              odometer: mountOdo,
               treadDepthFL: initTreadNum,
               treadDepthFR: initTreadNum,
               treadDepthRL: initTreadNum,
@@ -453,7 +490,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   const inputClass =
     'w-full h-10 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 text-sm text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43] focus:ring-2 focus:ring-[#C96F43]/20';
 
-  if (vehicles.length === 0) {
+  if (motorizedVehicles.length === 0) {
     return (
       <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-8 text-center space-y-2">
         <CircleDot className="w-8 h-8 text-[#87968D] mx-auto" />
@@ -461,8 +498,8 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
           No Vehicles Configured
         </h1>
         <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] max-w-md mx-auto">
-          Add a vehicle in Settings first to track All-Season and Winter tire sets, seasonal swaps,
-          rotations, and tread wear.
+          Add a motorized vehicle in Fleet or Settings first to track All-Season and Winter tire
+          sets, seasonal swaps, rotations, and tread wear.
         </p>
       </div>
     );
@@ -563,33 +600,17 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
             </div>
           </div>
 
-          {/* Standalone Vehicle Scope Switcher + Latest Odometer Anchor */}
+          {/* Active Vehicle Scope Readout + Latest Odometer Anchor */}
           <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] overflow-x-auto max-w-full">
-              {vehicles.map((veh) => {
-                const active = activeVehicle?.id === veh.id;
-                return (
-                  <button
-                    key={veh.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedVehicleId(veh.id);
-                      setHistorySetFilter('all');
-                    }}
-                    className={`min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                      active
-                        ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs'
-                        : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-                    }`}
-                  >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: veh.color }}
-                    />
-                    <span>{veh.name}</span>
-                  </button>
-                );
-              })}
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] px-1">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: activeVehicle?.color || '#87968D' }}
+              />
+              <span>{activeVehicle?.name}</span>
+              <span className="font-normal text-[#555B55] dark:text-[#9FA6A0]">
+                ({activeVehicle?.year} {activeVehicle?.make} {activeVehicle?.model})
+              </span>
             </div>
 
             <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] px-1 shrink-0">
@@ -854,12 +875,22 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
 
                   {/* Last Install / Removal Timestamps */}
                   <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-                    {stats.lastMountEvent && (
+                    {(set.installedDate ||
+                      typeof set.installedOdometer === 'number' ||
+                      stats.lastMountEvent) && (
                       <span className="inline-flex items-center gap-1">
                         <CalendarClock className="w-3 h-3 text-[#87968D] shrink-0" />
-                        Installed {stats.lastMountEvent.date}
-                        {stats.lastMountEvent.time ? ` ${stats.lastMountEvent.time}` : ''} @{' '}
-                        {formatNumber(stats.lastMountEvent.odometer)} km
+                        Installed {set.installedDate || stats.lastMountEvent?.date || '—'}
+                        {set.installedTime || stats.lastMountEvent?.time
+                          ? ` ${set.installedTime || stats.lastMountEvent?.time}`
+                          : ''}{' '}
+                        @{' '}
+                        {formatNumber(
+                          typeof set.installedOdometer === 'number'
+                            ? set.installedOdometer
+                            : stats.lastMountEvent?.odometer || 0
+                        )}{' '}
+                        km
                       </span>
                     )}
                     {stats.lastRemoveEvent && (
@@ -1274,6 +1305,68 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                     <option value="retired">Retired</option>
                   </select>
                 </div>
+
+                {/* Editable Installation Details (Date, Time & Odometer) */}
+                <div className="sm:col-span-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      Installation Baseline (Editable Anytime)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSetInstalledDate(getLocalDateString());
+                        setSetInstalledTime(getLocalTimeString());
+                        if (latestOdo > 0) setSetInstalledOdometer(String(latestOdo));
+                      }}
+                      className="text-[11px] font-medium text-[#C96F43] hover:underline"
+                    >
+                      Fill Now &amp; Latest Odo
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                        Installed Date
+                      </label>
+                      <IsoDateInput
+                        ariaLabel="Tire Set Installed Date"
+                        value={setInstalledDate}
+                        onChange={setSetInstalledDate}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                        Installed Time
+                      </label>
+                      <input
+                        type="time"
+                        value={setInstalledTime}
+                        onChange={(e) => setSetInstalledTime(e.target.value)}
+                        className={`${inputClass} font-mono tabular-nums`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                        Installed Odometer (km)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder={latestOdo > 0 ? String(latestOdo) : '0'}
+                        value={setInstalledOdometer}
+                        onChange={(e) => setSetInstalledOdometer(e.target.value)}
+                        className={`${inputClass} font-mono tabular-nums`}
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    Editing the installed odometer immediately recalculates current stint and lifetime tire mileage.
+                  </p>
+                </div>
+
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
                     Notes (Wheel set, TPMS, torque spec, storage location)

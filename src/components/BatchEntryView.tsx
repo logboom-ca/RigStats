@@ -4,12 +4,12 @@ import { useApp } from '../context/AppContext';
 import { ExpenseForm } from './ExpenseForm';
 import { IsoDateInput } from './IsoDateInput';
 import { getLocalDateString, getLocalTimeString } from '../utils/telemetry';
-import { US_GALLON_TO_LITRES } from '../utils/calculations';
 import {
   CURRENCY_CODES,
   INSURANCE_OPERATING_SUBCATEGORIES,
   MAINTENANCE_SUBCATEGORIES,
   NORTH_AMERICAN_FUEL_BRANDS,
+  US_GALLON_TO_LITRES,
   type CurrencyCode,
   type ExpenseDraft,
   type ExpenseType,

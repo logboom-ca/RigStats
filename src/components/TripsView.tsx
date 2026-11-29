@@ -1,13 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CalendarRange,
+  Caravan,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   Edit3,
   Fuel,
   MapPin,
+  Mountain,
   Plus,
   Receipt,
   RotateCcw,
@@ -19,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { IsoDateInput } from './IsoDateInput';
+import { TripRouteMaplet } from './TripRouteMaplet';
 import {
   calculateTripStats,
   compareExpensesAsc,
@@ -26,11 +31,12 @@ import {
   findDateRangeCandidateExpenses,
   formatCurrency,
   formatNumber,
+  formatPricePerLitre,
   getLatestOdometer,
   triggerFileDownload,
 } from '../utils/calculations';
 import { formatCoordinates, getLocalDateString } from '../utils/telemetry';
-import { findNearestKnownCity } from '../data/locationCatalog';
+import { KNOWN_LOCATIONS, findNearestKnownCity } from '../data/locationCatalog';
 import {
   TRIP_CATEGORY_META,
   type Expense,
@@ -38,6 +44,7 @@ import {
   type TripCategory,
   type TripDraft,
   type TripStatus,
+  type TripWaypoint,
 } from '../types';
 
 interface TripsViewProps {
@@ -46,9 +53,35 @@ interface TripsViewProps {
 
 const TRIP_CATEGORIES: TripCategory[] = ['road_trip', 'business', 'towing', 'personal'];
 
+function parseTripWaypoints(raw?: string): TripWaypoint[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((w): w is Partial<TripWaypoint> => Boolean(w && typeof w === 'object'))
+      .map((w, idx) => ({
+        id: typeof w.id === 'string' && w.id ? w.id : `wp-${idx}`,
+        name: typeof w.name === 'string' ? w.name : '',
+        lat: typeof w.lat === 'number' && Number.isFinite(w.lat) ? w.lat : undefined,
+        lng: typeof w.lng === 'number' && Number.isFinite(w.lng) ? w.lng : undefined,
+        date: typeof w.date === 'string' && w.date ? w.date : undefined,
+        odometer:
+          typeof w.odometer === 'number' && Number.isFinite(w.odometer) ? w.odometer : undefined,
+      }))
+      .filter((w) => Boolean(w.name));
+  } catch {
+    return [];
+  }
+}
+
 export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   const {
     vehicles,
+    motorizedVehicles,
+    trailers,
+    activeVehicleId,
+    activeVehicle,
     expenses,
     trips,
     addTrip,
@@ -60,8 +93,7 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
 
   const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
 
-  // Directory filters
-  const [vehicleFilter, setVehicleFilter] = useState<string>('all');
+  // Directory filters (strictly scoped to global active vehicle)
   const [categoryFilter, setCategoryFilter] = useState<TripCategory | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<TripStatus | 'all'>('all');
 
@@ -69,13 +101,22 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   const [showTripForm, setShowTripForm] = useState(false);
   const [editingTripId, setEditingTripId] = useState<string | null>(null);
   const [tName, setTName] = useState('');
-  const [tVehicleId, setTVehicleId] = useState<string>(vehicles[0]?.id || '');
+  const [tVehicleId, setTVehicleId] = useState<string>(
+    activeVehicleId || motorizedVehicles[0]?.id || ''
+  );
   const [tCategory, setTCategory] = useState<TripCategory>('road_trip');
   const [tStatus, setTStatus] = useState<TripStatus>('active');
   const [tStartDate, setTStartDate] = useState<string>(getLocalDateString());
   const [tEndDate, setTEndDate] = useState<string>('');
   const [tStartOdo, setTStartOdo] = useState<string>('');
   const [tEndOdo, setTEndOdo] = useState<string>('');
+  const [tTowing, setTTowing] = useState(false);
+  const [tTrailerId, setTTrailerId] = useState('');
+  const [tIsOffRoad, setTIsOffRoad] = useState(false);
+  const [tWaypoints, setTWaypoints] = useState<TripWaypoint[]>([]);
+  const [wpInputName, setWpInputName] = useState('');
+  const [wpInputDate, setWpInputDate] = useState('');
+  const [wpInputOdo, setWpInputOdo] = useState('');
   const [tNotes, setTNotes] = useState<string>('');
   const [savingTrip, setSavingTrip] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -90,7 +131,19 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   // Delete confirmation state
   const [confirmDeleteTripId, setConfirmDeleteTripId] = useState<string | null>(null);
 
+  // Reset detail selection if global active vehicle switches to a different rig
+  useEffect(() => {
+    if (selectedTripId) {
+      const sel = trips.find((t) => t.id === selectedTripId);
+      if (sel && activeVehicleId && sel.vehicleId !== activeVehicleId) {
+        setSelectedTripId(null);
+        setShowAssignPanel(false);
+      }
+    }
+  }, [activeVehicleId, selectedTripId, trips]);
+
   const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
+  const trailerMap = useMemo(() => new Map(trailers.map((t) => [t.id, t])), [trailers]);
   const tripMap = useMemo(() => new Map(trips.map((t) => [t.id, t])), [trips]);
 
   const tripStatsMap = useMemo(() => {
@@ -101,14 +154,18 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
     return map;
   }, [trips, expenses, vehicleMap]);
 
+  const activeVehicleTrips = useMemo(
+    () => (activeVehicleId ? trips.filter((t) => t.vehicleId === activeVehicleId) : trips),
+    [trips, activeVehicleId]
+  );
+
   const filteredTrips = useMemo(() => {
-    return trips.filter((t) => {
-      if (vehicleFilter !== 'all' && t.vehicleId !== vehicleFilter) return false;
+    return activeVehicleTrips.filter((t) => {
       if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
       if (statusFilter !== 'all' && t.status !== statusFilter) return false;
       return true;
     });
-  }, [trips, vehicleFilter, categoryFilter, statusFilter]);
+  }, [activeVehicleTrips, categoryFilter, statusFilter]);
 
   const selectedTrip = useMemo(
     () => (selectedTripId ? trips.find((t) => t.id === selectedTripId) || null : null),
@@ -127,6 +184,16 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
       .sort(compareExpensesAsc);
   }, [expenses, selectedTrip]);
 
+  const selectedTripWaypoints = useMemo(
+    () => (selectedTrip ? parseTripWaypoints(selectedTrip.waypointsJson) : []),
+    [selectedTrip]
+  );
+
+  const selectedTripFuelStops = useMemo(
+    () => selectedTripExpenses.filter((e) => e.type === 'fuel'),
+    [selectedTripExpenses]
+  );
+
   const dateRangeCandidates = useMemo(() => {
     if (!selectedTrip || !showAssignPanel) return [];
     return findDateRangeCandidateExpenses(
@@ -138,21 +205,28 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   }, [selectedTrip, showAssignPanel, expenses, assignStartDate, assignEndDate]);
 
   const latestVehicleOdo = useMemo(() => {
-    const vehId = tVehicleId || vehicles[0]?.id || '';
+    const vehId = tVehicleId || activeVehicleId || motorizedVehicles[0]?.id || '';
     const veh = vehicleMap.get(vehId);
     return getLatestOdometer(expenses, vehId, veh?.initialOdometer || 0);
-  }, [tVehicleId, vehicles, vehicleMap, expenses]);
+  }, [tVehicleId, activeVehicleId, motorizedVehicles, vehicleMap, expenses]);
 
   const openCreateForm = () => {
     setEditingTripId(null);
     setTName('');
-    setTVehicleId(vehicleFilter !== 'all' ? vehicleFilter : vehicles[0]?.id || '');
+    setTVehicleId(activeVehicleId || motorizedVehicles[0]?.id || '');
     setTCategory('road_trip');
     setTStatus('active');
     setTStartDate(getLocalDateString());
     setTEndDate('');
     setTStartOdo('');
     setTEndOdo('');
+    setTTowing(false);
+    setTTrailerId('');
+    setTIsOffRoad(false);
+    setTWaypoints([]);
+    setWpInputName('');
+    setWpInputDate('');
+    setWpInputOdo('');
     setTNotes('');
     setFormError(null);
     setShowTripForm(true);
@@ -168,6 +242,13 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
     setTEndDate(trip.endDate || '');
     setTStartOdo(trip.startOdometer !== undefined ? String(trip.startOdometer) : '');
     setTEndOdo(trip.endOdometer !== undefined ? String(trip.endOdometer) : '');
+    setTTowing(Boolean(trip.towing || trip.trailerId || trip.category === 'towing'));
+    setTTrailerId(trip.trailerId || '');
+    setTIsOffRoad(Boolean(trip.isOffRoad));
+    setTWaypoints(parseTripWaypoints(trip.waypointsJson));
+    setWpInputName('');
+    setWpInputDate('');
+    setWpInputOdo('');
     setTNotes(trip.notes || '');
     setFormError(null);
     setShowTripForm(true);
@@ -177,6 +258,47 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
     setShowTripForm(false);
     setEditingTripId(null);
     setFormError(null);
+  };
+
+  const handleAddWaypoint = () => {
+    const trimmed = wpInputName.trim();
+    if (!trimmed) return;
+    const lowered = trimmed.toLowerCase();
+    const matchedLoc = KNOWN_LOCATIONS.find((loc) => {
+      const full = `${loc.city}, ${loc.region}`.toLowerCase();
+      return full === lowered || loc.city.toLowerCase() === lowered;
+    });
+    const parsedOdo = wpInputOdo.trim() ? Math.round(Number(wpInputOdo)) : undefined;
+    const nextWp: TripWaypoint = {
+      id: `wp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: matchedLoc ? `${matchedLoc.city}, ${matchedLoc.region}` : trimmed.slice(0, 80),
+      lat: matchedLoc?.lat,
+      lng: matchedLoc?.lon,
+      date: wpInputDate.trim() || undefined,
+      odometer:
+        parsedOdo !== undefined && Number.isFinite(parsedOdo) && parsedOdo >= 0
+          ? parsedOdo
+          : undefined,
+    };
+    setTWaypoints((prev) => [...prev, nextWp]);
+    setWpInputName('');
+    setWpInputDate('');
+    setWpInputOdo('');
+  };
+
+  const moveWaypoint = (index: number, delta: -1 | 1) => {
+    setTWaypoints((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+  };
+
+  const removeWaypoint = (id: string) => {
+    setTWaypoints((prev) => prev.filter((w) => w.id !== id));
   };
 
   const openDateRangeAssign = (trip: Trip) => {
@@ -231,7 +353,7 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
       setFormError('Enter a trip name.');
       return;
     }
-    const chosenVehicle = tVehicleId || vehicles[0]?.id;
+    const chosenVehicle = tVehicleId || activeVehicleId || motorizedVehicles[0]?.id;
     if (!chosenVehicle) {
       setFormError('Select a vehicle first.');
       return;
@@ -267,8 +389,10 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
       return;
     }
 
+    const effectiveTowing = tTowing || Boolean(tTrailerId) || tCategory === 'towing';
     const draft: TripDraft = {
       vehicleId: chosenVehicle,
+      trailerId: effectiveTowing && tTrailerId ? tTrailerId : undefined,
       name: trimmedName.slice(0, 80),
       category: tCategory,
       status: tStatus,
@@ -277,6 +401,9 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
       startOdometer:
         parsedStartOdo !== undefined ? Math.round(parsedStartOdo) : undefined,
       endOdometer: parsedEndOdo !== undefined ? Math.round(parsedEndOdo) : undefined,
+      towing: effectiveTowing,
+      isOffRoad: tIsOffRoad,
+      waypointsJson: tWaypoints.length > 0 ? JSON.stringify(tWaypoints) : undefined,
       notes: tNotes.trim().slice(0, 500),
     };
 
@@ -411,7 +538,7 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
             onChange={(e) => setTVehicleId(e.target.value)}
             className={inputClass}
           >
-            {vehicles.map((v) => (
+            {motorizedVehicles.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.name}
               </option>
@@ -429,7 +556,11 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
           <select
             id="trip-category"
             value={tCategory}
-            onChange={(e) => setTCategory(e.target.value as TripCategory)}
+            onChange={(e) => {
+              const nextCat = e.target.value as TripCategory;
+              setTCategory(nextCat);
+              if (nextCat === 'towing') setTTowing(true);
+            }}
             className={inputClass}
           >
             {TRIP_CATEGORIES.map((cat) => (
@@ -478,8 +609,8 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
           <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
             Status
           </label>
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] h-11">
-            {(['active', 'completed'] as TripStatus[]).map((st) => (
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] h-11">
+            {(['planned', 'active', 'completed'] as TripStatus[]).map((st) => (
               <button
                 key={st}
                 type="button"
@@ -492,7 +623,7 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
                     : 'text-[#555B55] dark:text-[#9FA6A0]'
                 }`}
               >
-                {st === 'active' ? 'Active' : 'Completed'}
+                {st === 'planned' ? 'Planned' : st === 'active' ? 'Active' : 'Completed'}
               </button>
             ))}
           </div>
@@ -566,6 +697,182 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
             className={inputClass}
           />
         </div>
+      </div>
+
+      {/* Towing, Trailer & Off-Road Toggles */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+        <label className="flex items-center gap-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 py-2.5 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={tTowing}
+            onChange={(e) => {
+              setTTowing(e.target.checked);
+              if (!e.target.checked) setTTrailerId('');
+            }}
+            className="w-4 h-4 rounded accent-[#C96F43]"
+          />
+          <Truck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+          <span>Towing Trailer / Heavy Load</span>
+        </label>
+
+        <label className="flex items-center gap-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 py-2.5 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={tIsOffRoad}
+            onChange={(e) => setTIsOffRoad(e.target.checked)}
+            className="w-4 h-4 rounded accent-[#C96F43]"
+          />
+          <Mountain className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+          <span>Off-Road / Backcountry / Gravel</span>
+        </label>
+
+        {tTowing && (
+          <div>
+            <select
+              aria-label="Assigned trailer"
+              value={tTrailerId}
+              onChange={(e) => setTTrailerId(e.target.value)}
+              className={inputClass}
+            >
+              <option value="">No specific trailer asset</option>
+              {trailers.map((tr) => (
+                <option key={tr.id} value={tr.id}>
+                  Trailer: {tr.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+
+      {/* Ordered Route Waypoints Editor */}
+      <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/50 p-3.5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-[#C96F43]" />
+              Route Waypoints ({tWaypoints.length})
+            </p>
+            <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+              Add cities or stops in order to plot this route on the offline-ready maplet.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <div className="sm:col-span-5">
+            <input
+              type="text"
+              list="trip-waypoint-cities"
+              placeholder="City or stop (e.g. Banff, AB)"
+              value={wpInputName}
+              onChange={(e) => setWpInputName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddWaypoint();
+                }
+              }}
+              className="w-full h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <IsoDateInput
+              compact
+              ariaLabel="Waypoint Date"
+              value={wpInputDate}
+              onChange={setWpInputDate}
+              className="w-full h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2.5 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <input
+              type="number"
+              min="0"
+              placeholder="Odo km"
+              value={wpInputOdo}
+              onChange={(e) => setWpInputOdo(e.target.value)}
+              className="w-full h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2.5 text-xs font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <button
+              type="button"
+              onClick={handleAddWaypoint}
+              className="w-full h-9 rounded-lg bg-[#87968D] hover:bg-[#697870] text-white text-xs font-semibold inline-flex items-center justify-center gap-1"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Stop
+            </button>
+          </div>
+        </div>
+
+        <datalist id="trip-waypoint-cities">
+          {KNOWN_LOCATIONS.map((loc) => (
+            <option key={`${loc.city}-${loc.region}`} value={`${loc.city}, ${loc.region}`} />
+          ))}
+        </datalist>
+
+        {tWaypoints.length > 0 && (
+          <ol className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F]">
+            {tWaypoints.map((wp, idx) => (
+              <li
+                key={wp.id}
+                className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-5 h-5 rounded-full bg-[#C96F43]/15 text-[#C96F43] font-mono font-bold text-[10px] flex items-center justify-center shrink-0">
+                    {idx + 1}
+                  </span>
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate block">
+                      {wp.name}
+                    </span>
+                    <span className="text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0]">
+                      {[
+                        wp.date || null,
+                        typeof wp.odometer === 'number' ? `${formatNumber(wp.odometer)} km` : null,
+                        typeof wp.lat === 'number' && typeof wp.lng === 'number'
+                          ? `${wp.lat.toFixed(2)}, ${wp.lng.toFixed(2)}`
+                          : 'No GPS coords',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => moveWaypoint(idx, -1)}
+                    aria-label="Move waypoint up"
+                    className="p-1 rounded hover:bg-[#EBE7DF] dark:hover:bg-[#242825] disabled:opacity-30"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === tWaypoints.length - 1}
+                    onClick={() => moveWaypoint(idx, 1)}
+                    aria-label="Move waypoint down"
+                    className="p-1 rounded hover:bg-[#EBE7DF] dark:hover:bg-[#242825] disabled:opacity-30"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeWaypoint(wp.id)}
+                    aria-label="Remove waypoint"
+                    className="p-1 rounded text-[#555B55] hover:text-[#C96F43]"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
       </div>
 
       {formError && (
@@ -649,6 +956,11 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
                     Active
                   </span>
                 )}
+                {selectedTrip.status === 'planned' && (
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4B6B7A] dark:text-[#96B8C8]">
+                    Planned
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#555B55] dark:text-[#9FA6A0]">
                 <span className="inline-flex items-center gap-1.5 font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
@@ -662,6 +974,26 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
                 <span className="font-medium" style={{ color: catMeta.color }}>
                   {catMeta.label}
                 </span>
+                {(selectedTrip.towing || selectedTrip.trailerId) && (
+                  <>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1 font-medium text-[#C96F43]">
+                      <Caravan className="w-3.5 h-3.5" />
+                      {selectedTrip.trailerId && trailerMap.get(selectedTrip.trailerId)
+                        ? trailerMap.get(selectedTrip.trailerId)!.name
+                        : 'Towing'}
+                    </span>
+                  </>
+                )}
+                {selectedTrip.isOffRoad && (
+                  <>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1 font-medium text-[#4E5E55] dark:text-[#B5C4BB]">
+                      <Mountain className="w-3.5 h-3.5" />
+                      Off-Road
+                    </span>
+                  </>
+                )}
                 <span>·</span>
                 <span className="font-mono tabular-nums">
                   {selectedTrip.startDate} → {selectedTrip.endDate || 'Ongoing'}
@@ -979,6 +1311,12 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
           </div>
         </section>
 
+        {/* Interactive / Offline-Capable Route Maplet */}
+        <TripRouteMaplet
+          waypoints={selectedTripWaypoints}
+          fuelStops={selectedTripFuelStops}
+        />
+
         {/* Towing vs. Unloaded Economy & Trip Pace */}
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3">
@@ -1229,7 +1567,9 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
                                 </span>
                                 {exp.pricePerLitre && (
                                   <span className="block text-[11px]">
-                                    @${exp.pricePerLitre.toFixed(3)}
+                                    @{formatPricePerLitre(
+                                      Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
+                                    )}
                                   </span>
                                 )}
                               </>
@@ -1372,11 +1712,10 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D1A] dark:text-[#F2EFE9]">
-            Trips &amp; Road Logs
+            Trips &amp; Road Logs{activeVehicle ? ` · ${activeVehicle.name}` : ''}
           </h1>
           <p className="text-xs sm:text-sm text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-            Track fuel economy and trip costs separately for road trips, towing loops, and business
-            travel.
+            Track fuel economy, route waypoints, towing, off-road spans, and trip costs for your active vehicle.
           </p>
         </div>
 
@@ -1394,24 +1733,8 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
       {tripFormBlock}
 
       {/* Filter Toolbar */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-12 gap-3">
-        <div className="lg:col-span-4">
-          <select
-            aria-label="Filter trips by vehicle"
-            value={vehicleFilter}
-            onChange={(e) => setVehicleFilter(e.target.value)}
-            className="w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
-          >
-            <option value="all">All Vehicles</option>
-            {vehicles.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="lg:col-span-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+        <div className="lg:col-span-5">
           <select
             aria-label="Filter trips by category"
             value={categoryFilter}
@@ -1427,11 +1750,12 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
           </select>
         </div>
 
-        <div className="lg:col-span-4">
-          <div className="grid grid-cols-3 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] h-11">
+        <div className="lg:col-span-7">
+          <div className="grid grid-cols-4 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] h-11">
             {(
               [
                 { id: 'all', label: 'All' },
+                { id: 'planned', label: 'Planned' },
                 { id: 'active', label: 'Active' },
                 { id: 'completed', label: 'Completed' },
               ] as const
@@ -1511,6 +1835,10 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
                           <span className="w-2 h-2 rounded-full bg-[#C96F43]" />
                           Active
                         </span>
+                      ) : trip.status === 'planned' ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#4B6B7A] dark:text-[#96B8C8] shrink-0 mt-0.5">
+                          Planned
+                        </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] shrink-0 mt-0.5">
                           <Check className="w-3 h-3 text-[#87968D]" />
@@ -1531,6 +1859,20 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
                       <span style={{ color: catMeta.color }} className="font-medium">
                         {catMeta.shortLabel}
                       </span>
+                      {(trip.towing || trip.trailerId) && (
+                        <span className="inline-flex items-center gap-0.5 text-[#C96F43] font-medium">
+                          · <Caravan className="w-3 h-3" />
+                          {trip.trailerId && trailerMap.get(trip.trailerId)
+                            ? trailerMap.get(trip.trailerId)!.name
+                            : 'Tow'}
+                        </span>
+                      )}
+                      {trip.isOffRoad && (
+                        <span className="inline-flex items-center gap-0.5 text-[#4E5E55] dark:text-[#B5C4BB] font-medium">
+                          · <Mountain className="w-3 h-3" />
+                          4x4
+                        </span>
+                      )}
                     </div>
 
                     <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">

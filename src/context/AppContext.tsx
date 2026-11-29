@@ -135,6 +135,7 @@ export interface BackupImportResult {
   tireSets: number;
   tireEvents: number;
   maintenancePlans: number;
+  attachments: number;
 }
 
 interface AppContextValue {
@@ -3260,6 +3261,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const rawPlans = Array.isArray(parsed.maintenancePlans)
         ? (parsed.maintenancePlans as Partial<MaintenancePlanItem>[])
         : [];
+      const rawAttachments = Array.isArray(parsed.attachments)
+        ? (parsed.attachments as Partial<Attachment>[])
+        : [];
 
       const migratedVehicles: Vehicle[] = rawVehicles
         .filter((v) => v && typeof v.name === 'string')
@@ -3446,6 +3450,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAt: now,
         }));
 
+      const migratedAttachments: Attachment[] = rawAttachments
+        .filter((a) => a && typeof a.entityId === 'string' && typeof a.r2Key === 'string')
+        .map((a) => ({
+          id: a.id || generateUuid(),
+          householdId: targetHouseholdId,
+          entityType:
+            a.entityType === 'vehicle' || a.entityType === 'trip' ? a.entityType : 'expense',
+          entityId: a.entityId!,
+          r2Key: a.r2Key!,
+          fileName: a.fileName || a.r2Key!.split('/').pop() || 'attachment',
+          mimeType: a.mimeType || 'image/jpeg',
+          byteSize: typeof a.byteSize === 'number' ? a.byteSize : 0,
+          createdAt: a.createdAt || now,
+          syncStatus: targetSyncStatus,
+        }));
+
+      // Migrate legacy v1 flat expense receiptKey / receiptMimeType fields into v2 polymorphic attachments
+      const existingAttKeys = new Set(
+        migratedAttachments.map((a) => `${a.entityType}:${a.entityId}:${a.r2Key}`)
+      );
+      for (let i = 0; i < rawExpenses.length; i += 1) {
+        const rawExp = rawExpenses[i];
+        const legacyKey = typeof rawExp?.receiptKey === 'string' ? rawExp.receiptKey.trim() : '';
+        if (!legacyKey) continue;
+        const matchedExpense = migratedExpenses.find(
+          (e) => (rawExp.id && e.id === rawExp.id) || (e.vehicleId === rawExp.vehicleId && e.date === rawExp.date && e.odometer === (Number(rawExp.odometer) || 0))
+        );
+        if (!matchedExpense) continue;
+        const dedupeKey = `expense:${matchedExpense.id}:${legacyKey}`;
+        if (existingAttKeys.has(dedupeKey)) continue;
+        existingAttKeys.add(dedupeKey);
+        migratedAttachments.push({
+          id: generateUuid(),
+          householdId: targetHouseholdId,
+          entityType: 'expense',
+          entityId: matchedExpense.id,
+          r2Key: legacyKey,
+          fileName: legacyKey.split('/').pop() || 'receipt',
+          mimeType:
+            typeof rawExp.receiptMimeType === 'string' && rawExp.receiptMimeType
+              ? rawExp.receiptMimeType
+              : 'image/jpeg',
+          byteSize: 0,
+          createdAt: matchedExpense.createdAt || now,
+          syncStatus: targetSyncStatus,
+        });
+      }
+
       if (modeRef.current === 'demo') {
         const mergeById = <T extends { id: string }>(prev: T[], incoming: T[]): T[] => {
           const map = new Map(prev.map((x) => [x.id, x]));
@@ -3462,18 +3514,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const nextPlans = sortMaintenancePlans(
           mergeById(maintenancePlansRef.current, migratedPlans)
         );
+        const nextAttachments = mergeById(attachmentsRef.current, migratedAttachments);
         vehiclesRef.current = nextVehicles;
         tripsRef.current = nextTrips;
         expensesRef.current = nextExpenses;
         tireSetsRef.current = nextTireSets;
         tireEventsRef.current = nextTireEvents;
         maintenancePlansRef.current = nextPlans;
+        attachmentsRef.current = nextAttachments;
         setVehicles(nextVehicles);
         setTrips(nextTrips);
         setExpenses(nextExpenses);
         setTireSets(nextTireSets);
         setTireEvents(nextTireEvents);
         setMaintenancePlans(nextPlans);
+        setAttachments(nextAttachments);
         persistDemoBundle({
           vehicles: nextVehicles,
           trips: nextTrips,
@@ -3481,6 +3536,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           tireSets: nextTireSets,
           tireEvents: nextTireEvents,
           maintenancePlans: nextPlans,
+          attachments: nextAttachments,
         });
       } else {
         await putVehiclesBulkLocal(migratedVehicles);
@@ -3489,6 +3545,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await putTireSetsBulkLocal(migratedTireSets);
         await putTireEventsBulkLocal(migratedTireEvents);
         await putMaintenancePlansBulkLocal(migratedPlans);
+        await putAttachmentsBulkLocal(migratedAttachments);
         await refreshFromIndexedDb();
         if (isOnlineRef.current && profileRef.current.householdPin) {
           void runSync({ silent: true });
@@ -3496,7 +3553,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       pushToast(
-        `Restored ${migratedVehicles.length} assets, ${migratedExpenses.length} expenses, ${migratedTrips.length} trips.`
+        `Restored ${migratedVehicles.length} assets, ${migratedExpenses.length} expenses, ${migratedTrips.length} trips${
+          migratedAttachments.length > 0 ? `, ${migratedAttachments.length} attachments` : ''
+        }.`
       );
 
       return {
@@ -3506,6 +3565,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tireSets: migratedTireSets.length,
         tireEvents: migratedTireEvents.length,
         maintenancePlans: migratedPlans.length,
+        attachments: migratedAttachments.length,
       };
     },
     [driverDisplayName, persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
