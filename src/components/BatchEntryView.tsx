@@ -8,6 +8,7 @@ import {
   CURRENCY_CODES,
   INSURANCE_OPERATING_SUBCATEGORIES,
   MAINTENANCE_SUBCATEGORIES,
+  NORTH_AMERICAN_FUEL_BRANDS,
   type CurrencyCode,
   type ExpenseDraft,
   type ExpenseType,
@@ -31,12 +32,13 @@ interface BatchRow {
 }
 
 export const BatchEntryView: React.FC = () => {
-  const { vehicles, driverDisplayName, addExpensesBatch, pushToast } = useApp();
+  const { motorizedVehicles, activeVehicleId, driverDisplayName, addExpensesBatch, pushToast } =
+    useApp();
   const [desktopMode, setDesktopMode] = useState<'single' | 'batch'>('single');
 
   const createEmptyRow = (): BatchRow => ({
     tempId: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    vehicleId: vehicles[0]?.id || '',
+    vehicleId: activeVehicleId || motorizedVehicles[0]?.id || '',
     date: getLocalDateString(),
     time: getLocalTimeString(),
     type: 'maintenance',
@@ -105,7 +107,8 @@ export const BatchEntryView: React.FC = () => {
                   ? Number((cost / litresNum).toFixed(3))
                   : undefined,
               isFullTank: true,
-              fuelGrade: vehicles.find((v) => v.id === row.vehicleId)?.fuelType || 'Regular',
+              fuelGrade:
+                motorizedVehicles.find((v) => v.id === row.vehicleId)?.fuelType || 'Regular',
               towing: false,
             }
           : {
@@ -237,7 +240,7 @@ export const BatchEntryView: React.FC = () => {
                         onChange={(e) => updateRow(row.tempId, { vehicleId: e.target.value })}
                         className={cellInput}
                       >
-                        {vehicles.map((v) => (
+                        {motorizedVehicles.map((v) => (
                           <option key={v.id} value={v.id}>
                             {v.name}
                           </option>
@@ -331,6 +334,7 @@ export const BatchEntryView: React.FC = () => {
                         />
                         <input
                           type="text"
+                          list="batch-fuel-brands"
                           placeholder="Brand"
                           value={row.brand}
                           onChange={(e) => updateRow(row.tempId, { brand: e.target.value })}
@@ -398,6 +402,11 @@ export const BatchEntryView: React.FC = () => {
               {savingBatch ? 'Saving Batch…' : `Save All Valid Rows (${rows.filter((r) => parseFloat(r.totalCost) > 0).length})`}
             </button>
           </div>
+          <datalist id="batch-fuel-brands">
+            {NORTH_AMERICAN_FUEL_BRANDS.map((b) => (
+              <option key={b} value={b} />
+            ))}
+          </datalist>
         </div>
       )}
     </div>

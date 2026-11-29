@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Camera,
+  Caravan,
   Check,
   ChevronDown,
   ChevronUp,
@@ -11,6 +13,7 @@ import {
   Fuel,
   Loader2,
   MapPin,
+  Mountain,
   Paperclip,
   Receipt,
   RefreshCw,
@@ -24,7 +27,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { IsoDateInput } from './IsoDateInput';
 import { ReceiptReviewDrawer } from './ReceiptReviewDrawer';
-import { getLatestOdometer } from '../utils/calculations';
+import { formatPricePerLitre, getLatestOdometer } from '../utils/calculations';
 import { prepareReceiptFile, type PreparedReceiptFile } from '../utils/receiptMedia';
 import {
   findNearestLoggedStation,
@@ -48,12 +51,15 @@ import {
   FUEL_GRADES,
   INSURANCE_OPERATING_SUBCATEGORIES,
   MAINTENANCE_SUBCATEGORIES,
+  NORTH_AMERICAN_FUEL_BRANDS,
+  US_GALLON_TO_LITRES,
   type CurrencyCode,
   type Expense,
   type ExpenseDraft,
   type ExpenseType,
   type FuelGrade,
   type ScannedReceiptData,
+  type VolumeUnit,
 } from '../types';
 
 interface ExpenseFormProps {
@@ -79,10 +85,13 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   onCancel,
 }) => {
   const {
-    vehicles,
+    motorizedVehicles: vehicles,
+    trailers,
+    activeVehicleId,
     expenses,
     trips,
     tireEvents,
+    maintenancePlans,
     mode,
     profile,
     isOnline,
@@ -91,6 +100,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     addExpense,
     editExpense,
     scanReceipt,
+    getEntityAttachments,
+    setHasUnsavedFormChanges,
   } = useApp();
 
   const activeVehicles = useMemo(
@@ -101,6 +112,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const initialVehId =
     initialExpense?.vehicleId ||
     defaultVehicleId ||
+    activeVehicleId ||
     activeVehicles[0]?.id ||
     vehicles[0]?.id ||
     '';
@@ -115,25 +127,53 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [odometer, setOdometer] = useState<string>(
     initialExpense ? String(initialExpense.odometer) : ''
   );
-  const [totalCost, setTotalCost] = useState<string>(
-    initialExpense ? initialExpense.totalCost.toFixed(2) : ''
-  );
   const [currency, setCurrency] = useState<CurrencyCode>(initialExpense?.currency || 'CAD');
-  const [litres, setLitres] = useState<string>(
-    initialExpense?.litres !== undefined ? String(initialExpense.litres) : ''
+  const [exchangeRateToCad, setExchangeRateToCad] = useState<string>(
+    initialExpense?.exchangeRateToCad ? String(initialExpense.exchangeRateToCad) : '1.38'
   );
-  const [pricePerLitre, setPricePerLitre] = useState<string>(
-    initialExpense?.pricePerLitre !== undefined ? String(initialExpense.pricePerLitre) : ''
+  const [totalCost, setTotalCost] = useState<string>(
+    initialExpense
+      ? initialExpense.currency === 'USD' && typeof initialExpense.originalTotalCost === 'number'
+        ? initialExpense.originalTotalCost.toFixed(2)
+        : initialExpense.totalCost.toFixed(2)
+      : ''
+  );
+  const [volumeUnit, setVolumeUnit] = useState<VolumeUnit>(
+    initialExpense?.originalVolumeUnit === 'gal' ? 'gal' : 'L'
+  );
+  const [litres, setLitres] = useState<string>(
+    initialExpense?.originalVolumeUnit === 'gal' && typeof initialExpense.originalVolume === 'number'
+      ? String(initialExpense.originalVolume)
+      : initialExpense?.litres !== undefined
+      ? String(initialExpense.litres)
+      : ''
+  );
+  const [pricePerLitre, setPricePerLitre] = useState<string>(() => {
+    if (!initialExpense?.pricePerLitre) return '';
+    if (initialExpense.originalVolumeUnit === 'gal') {
+      const fx =
+        initialExpense.currency === 'USD' && initialExpense.exchangeRateToCad
+          ? initialExpense.exchangeRateToCad
+          : 1;
+      return ((initialExpense.pricePerLitre * US_GALLON_TO_LITRES) / fx).toFixed(3);
+    }
+    return String(initialExpense.pricePerLitre);
+  });
+  const [pumpDiscountPerLitre, setPumpDiscountPerLitre] = useState<string>(
+    initialExpense?.pumpDiscountPerLitre ? String(initialExpense.pumpDiscountPerLitre) : ''
   );
   const [isFullTank, setIsFullTank] = useState<boolean>(
     initialExpense?.isFullTank !== undefined ? initialExpense.isFullTank : true
   );
+  const [missedFillUp, setMissedFillUp] = useState<boolean>(Boolean(initialExpense?.missedFillUp));
   const [fuelGrade, setFuelGrade] = useState<FuelGrade>(
     initialExpense?.fuelGrade ||
       vehicles.find((v) => v.id === initialVehId)?.fuelType ||
       'Regular'
   );
   const [towing, setTowing] = useState<boolean>(Boolean(initialExpense?.towing));
+  const [trailerId, setTrailerId] = useState<string>(initialExpense?.trailerId || '');
+  const [isOffRoad, setIsOffRoad] = useState<boolean>(Boolean(initialExpense?.isOffRoad));
   const [subCategory, setSubCategory] = useState<string>(
     initialExpense?.subCategory ||
       defaultSubCategory ||
@@ -142,6 +182,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         : resolvedInitialType === 'insurance'
         ? 'Insurance'
         : 'Parking/Tolls')
+  );
+  const [selectedPlanIds, setSelectedPlanIds] = useState<string[]>(
+    initialExpense?.maintenancePlanIds || []
   );
   const [coverageMonths, setCoverageMonths] = useState<string>(
     initialExpense?.coverageMonths ? String(initialExpense.coverageMonths) : ''
@@ -213,7 +256,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const [reviewExtracted, setReviewExtracted] = useState<ScannedReceiptData | null>(null);
   const [reviewScanMode, setReviewScanMode] = useState<'ai' | 'manual'>('ai');
   const [reviewNotice, setReviewNotice] = useState<string | null>(null);
-  const [manualAttachment, setManualAttachment] = useState<PreparedReceiptFile | null>(null);
+  const [manualAttachments, setManualAttachments] = useState<PreparedReceiptFile[]>([]);
 
   const snapInputRef = useRef<HTMLInputElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -227,9 +270,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   useEffect(() => {
     return () => {
       if (reviewFile?.previewUrl) URL.revokeObjectURL(reviewFile.previewUrl);
-      if (manualAttachment?.previewUrl) URL.revokeObjectURL(manualAttachment.previewUrl);
+      for (const att of manualAttachments) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      }
     };
-  }, [reviewFile, manualAttachment]);
+  }, [reviewFile, manualAttachments]);
 
   const closeReviewDrawer = useCallback(() => {
     setReviewOpen(false);
@@ -299,18 +344,18 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const handleManualAttachmentChange = async (
     event: React.ChangeEvent<HTMLInputElement>
   ) => {
-    const rawFile = event.target.files?.[0];
+    const rawFiles = event.target.files ? Array.from(event.target.files) : [];
     event.target.value = '';
-    if (!rawFile) return;
+    if (rawFiles.length === 0) return;
     setErrorMsg(null);
     try {
-      const prepared = await prepareReceiptFile(rawFile);
-      setManualAttachment((prev) => {
-        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-        return prepared;
-      });
+      const preparedList: PreparedReceiptFile[] = [];
+      for (const rawFile of rawFiles) {
+        preparedList.push(await prepareReceiptFile(rawFile));
+      }
+      setManualAttachments((prev) => [...prev, ...preparedList]);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Could not attach receipt.');
+      setErrorMsg(err instanceof Error ? err.message : 'Could not attach file.');
     }
   };
 
@@ -374,11 +419,38 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     requestGpsFix(false);
   }, [initialExpense, autoCaptureGps, requestGpsFix]);
 
+  // Keep new entries locked to the global activeVehicleId
   useEffect(() => {
-    if (!vehicleId && activeVehicles[0]) {
-      setVehicleId(activeVehicles[0].id);
+    if (initialExpense) return;
+    const nextId = defaultVehicleId || activeVehicleId || activeVehicles[0]?.id || '';
+    if (nextId && nextId !== vehicleId) {
+      setVehicleId(nextId);
     }
-  }, [vehicleId, activeVehicles]);
+  }, [initialExpense, defaultVehicleId, activeVehicleId, activeVehicles, vehicleId]);
+
+  // Report unsaved form edits so the global vehicle-switch modal can highlight them
+  useEffect(() => {
+    if (initialExpense) return;
+    const dirty = Boolean(
+      odometer.trim() ||
+        totalCost.trim() ||
+        litres.trim() ||
+        vendor.trim() ||
+        notes.trim() ||
+        manualAttachments.length > 0
+    );
+    setHasUnsavedFormChanges(dirty);
+    return () => setHasUnsavedFormChanges(false);
+  }, [
+    initialExpense,
+    odometer,
+    totalCost,
+    litres,
+    vendor,
+    notes,
+    manualAttachments.length,
+    setHasUnsavedFormChanges,
+  ]);
 
   // Suggest default fuel grade when switching vehicle on a new entry
   useEffect(() => {
@@ -386,6 +458,24 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     const veh = vehicles.find((v) => v.id === vehicleId);
     if (veh) setFuelGrade(veh.fuelType);
   }, [vehicleId, vehicles, initialExpense]);
+
+  const selectedVehicle = useMemo(
+    () => vehicles.find((v) => v.id === vehicleId) || null,
+    [vehicles, vehicleId]
+  );
+
+  const vehiclePlans = useMemo(
+    () =>
+      maintenancePlans
+        .filter((p) => p.vehicleId === vehicleId && p.isEnabled)
+        .sort((a, b) => a.title.localeCompare(b.title)),
+    [maintenancePlans, vehicleId]
+  );
+
+  const existingAttachmentCount = useMemo(
+    () => (initialExpense ? getEntityAttachments('expense', initialExpense.id).length : 0),
+    [initialExpense, getEntityAttachments]
+  );
 
   const vehicleTrips = useMemo(
     () => trips.filter((t) => t.vehicleId === vehicleId),
@@ -411,7 +501,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     }
   }, [initialExpense, type, activeTripForVehicle, tripTouchedByUser, tripId, vehicleTrips]);
 
-  // Historical vendor & brand lists for native autocomplete
+  // Historical vendor & brand lists for native autocomplete (merged with North American chains)
   const knownVendors = useMemo(() => {
     const set = new Set<string>();
     for (const e of expenses) {
@@ -421,11 +511,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   }, [expenses]);
 
   const knownBrands = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(NORTH_AMERICAN_FUEL_BRANDS);
     for (const e of expenses) {
       if (e.brand?.trim()) set.add(e.brand.trim());
     }
-    return Array.from(set).sort().slice(0, 30);
+    return Array.from(set).sort();
   }, [expenses]);
 
   // Offline nearby-station match purely from the user's own historical GPS logs
@@ -614,11 +704,22 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       return;
     }
 
-    const parsedCost = parseFloat(totalCost);
-    if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+    const parsedInputCost = parseFloat(totalCost);
+    if (!Number.isFinite(parsedInputCost) || parsedInputCost < 0) {
       setErrorMsg(`Enter a valid total cost (${currency}).`);
       return;
     }
+
+    const parsedFx = currency === 'USD' ? parseFloat(exchangeRateToCad) : 1;
+    if (currency === 'USD' && (!Number.isFinite(parsedFx) || parsedFx <= 0)) {
+      setErrorMsg('Enter a valid USD → CAD exchange rate (e.g. 1.38).');
+      return;
+    }
+
+    const canonicalCostCad =
+      currency === 'USD'
+        ? Number((parsedInputCost * parsedFx).toFixed(2))
+        : Number(parsedInputCost.toFixed(2));
 
     const parsedOdo = odometer.trim() ? parseFloat(odometer) : 0;
     if (!Number.isFinite(parsedOdo) || parsedOdo < 0) {
@@ -626,10 +727,17 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       return;
     }
 
+    const parsedRawVolume = parseFloat(litres);
+    const canonicalLitres =
+      Number.isFinite(parsedRawVolume) && parsedRawVolume > 0
+        ? volumeUnit === 'gal'
+          ? Number((parsedRawVolume * US_GALLON_TO_LITRES).toFixed(3))
+          : Number(parsedRawVolume.toFixed(3))
+        : NaN;
+
     if (type === 'fuel') {
-      const parsedLitres = parseFloat(litres);
-      if (!Number.isFinite(parsedLitres) || parsedLitres <= 0) {
-        setErrorMsg('Enter fuel volume in litres (L).');
+      if (!Number.isFinite(canonicalLitres) || canonicalLitres <= 0) {
+        setErrorMsg(`Enter fuel volume in ${volumeUnit === 'gal' ? 'US gallons' : 'litres'}.`);
         return;
       }
       if (parsedOdo <= 0) {
@@ -664,8 +772,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       return;
     }
 
-    const parsedLitres = parseFloat(litres);
-    const parsedPrice = parseFloat(pricePerLitre);
+    const parsedRawPrice = parseFloat(pricePerLitre);
+    const canonicalPricePerLitreCad =
+      Number.isFinite(canonicalLitres) && canonicalLitres > 0
+        ? Number.isFinite(parsedRawPrice) && parsedRawPrice > 0
+          ? Number(
+              (
+                (parsedRawPrice * (currency === 'USD' ? parsedFx : 1)) /
+                (volumeUnit === 'gal' ? US_GALLON_TO_LITRES : 1)
+              ).toFixed(4)
+            )
+          : Number((canonicalCostCad / canonicalLitres).toFixed(4))
+        : undefined;
+
+    const parsedDiscount = pumpDiscountPerLitre.trim() ? parseFloat(pumpDiscountPerLitre) : 0;
+    const validDiscount =
+      Number.isFinite(parsedDiscount) && parsedDiscount > 0
+        ? Number(parsedDiscount.toFixed(4))
+        : undefined;
+
     const parsedMonths = parseInt(coverageMonths, 10);
     const trimmedTime = time.trim();
 
@@ -688,8 +813,14 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       ...(trimmedTime && /^[0-2][0-9]:[0-5][0-9]$/.test(trimmedTime) ? { time: trimmedTime } : {}),
       type,
       odometer: Math.round(parsedOdo),
-      totalCost: Number(parsedCost.toFixed(2)),
+      totalCost: canonicalCostCad,
       currency,
+      ...(currency === 'USD'
+        ? {
+            originalTotalCost: Number(parsedInputCost.toFixed(2)),
+            exchangeRateToCad: Number(parsedFx.toFixed(4)),
+          }
+        : {}),
       vendor: vendor.trim(),
       ...(brand.trim() ? { brand: brand.trim().slice(0, 60) } : {}),
       ...(parsedLat !== undefined ? { latitude: Number(parsedLat.toFixed(6)) } : {}),
@@ -699,18 +830,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       ...((type === 'fuel' || type === 'operating') && tripId ? { tripId } : {}),
       ...(type === 'fuel'
         ? {
-            litres: Number.isFinite(parsedLitres) ? Number(parsedLitres.toFixed(3)) : undefined,
-            pricePerLitre: Number.isFinite(parsedPrice)
-              ? Number(parsedPrice.toFixed(4))
-              : Number.isFinite(parsedLitres) && parsedLitres > 0
-              ? Number((parsedCost / parsedLitres).toFixed(3))
-              : undefined,
+            litres: Number.isFinite(canonicalLitres) ? canonicalLitres : undefined,
+            ...(volumeUnit === 'gal' && Number.isFinite(parsedRawVolume)
+              ? { originalVolume: Number(parsedRawVolume.toFixed(3)) }
+              : {}),
+            originalVolumeUnit: volumeUnit,
+            pricePerLitre: canonicalPricePerLitreCad,
+            ...(validDiscount !== undefined ? { pumpDiscountPerLitre: validDiscount } : {}),
             isFullTank,
+            missedFillUp,
             fuelGrade,
             towing,
+            ...(towing && trailerId ? { trailerId } : {}),
+            isOffRoad,
           }
         : {
             subCategory,
+            ...(type === 'maintenance' && selectedPlanIds.length > 0
+              ? { maintenancePlanIds: selectedPlanIds }
+              : {}),
             ...((type === 'insurance' || type === 'operating') &&
             Number.isFinite(parsedMonths) &&
             parsedMonths >= 1
@@ -730,32 +868,40 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
 
     try {
       setSubmitting(true);
-      const attachedFile = manualAttachment?.file ?? null;
+      const attachedFiles = manualAttachments.map((a) => a.file);
       if (initialExpense) {
-        await editExpense(initialExpense.id, draft, attachedFile);
+        await editExpense(initialExpense.id, draft, attachedFiles.length > 0 ? attachedFiles : null);
       } else {
-        await addExpense(draft, attachedFile);
+        await addExpense(draft, attachedFiles.length > 0 ? attachedFiles : null);
         // Reset for rapid next pump entry with fresh local date, time, and GPS readiness
+        setHasUnsavedFormChanges(false);
         setDate(getLocalDateString());
         setTime(getLocalTimeString());
         setOdometer('');
         setTotalCost('');
         setLitres('');
         setPricePerLitre('');
+        setPumpDiscountPerLitre('');
         setVendor('');
         setBrand('');
         setNotes('');
         setTowing(false);
+        setTrailerId('');
+        setIsOffRoad(false);
         setIsFullTank(true);
+        setMissedFillUp(false);
+        setSelectedPlanIds([]);
         setNextDueOdometer('');
         setNextDueDate('');
         setWarrantyExpires('');
         setShowIntervalSection(false);
         setTripTouchedByUser(false);
         setTripId(activeTripForVehicle?.id || '');
-        setManualAttachment((prev) => {
-          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-          return null;
+        setManualAttachments((prev) => {
+          for (const item of prev) {
+            if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          }
+          return [];
         });
         setOverrideCity('');
         setOverrideRegion('');
@@ -871,15 +1017,34 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
           </div>
         )}
 
-        {/* Vehicle Selector */}
+        {/* Active Vehicle Context (Locked to Global Vehicle for New Entries; Editable on Existing) */}
         <div>
           <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
-            Vehicle
+            Active Vehicle
           </label>
           {vehicles.length === 0 ? (
             <div className="rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3.5 py-2.5 text-xs text-[#C96F43]">
-              No vehicles configured for this household yet. Open Settings to add your first
-              vehicle.
+              No vehicles configured for this household yet. Open Fleet to add your first vehicle.
+            </div>
+          ) : !initialExpense && selectedVehicle ? (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#181A18]/60 px-3.5 py-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: selectedVehicle.color }}
+                />
+                <span className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                  {selectedVehicle.name}
+                </span>
+                {selectedVehicle.fuelTankCapacityLitres && (
+                  <span className="text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                    · {selectedVehicle.fuelTankCapacityLitres}L tank
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                Switch in header
+              </span>
             </div>
           ) : (
             <div
@@ -1015,24 +1180,59 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         </div>
       </div>
 
+      {/* Inline Non-Blocking Odometer Sanity Warning */}
+      {!initialExpense &&
+        odometer.trim() !== '' &&
+        latestOdoHint > 0 &&
+        Number.isFinite(parseFloat(odometer)) &&
+        parseFloat(odometer) > 0 &&
+        parseFloat(odometer) < latestOdoHint && (
+          <div className="flex items-start gap-2 rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3 py-2 text-xs text-[#C96F43]">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Entered odometer ({Number(odometer).toLocaleString()} km) is lower than the latest
+              logged reading ({latestOdoHint.toLocaleString()} km). Backdated entries are allowed,
+              just double-check for typos.
+            </span>
+          </div>
+        )}
+
       {/* Fuel-Specific Bi-Directional Math Block */}
       {type === 'fuel' ? (
         <div className="space-y-3 pt-1">
           <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 sm:gap-3">
             <div className="sm:col-span-4">
-              <label
-                htmlFor="exp-litres"
-                className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5 whitespace-nowrap"
-              >
-                Volume (L)
-              </label>
+              <div className="flex items-center justify-between gap-1 mb-1.5">
+                <label
+                  htmlFor="exp-litres"
+                  className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+                >
+                  Volume ({volumeUnit})
+                </label>
+                <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+                  {(['L', 'gal'] as const).map((unit) => (
+                    <button
+                      key={unit}
+                      type="button"
+                      onClick={() => setVolumeUnit(unit)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold transition-colors ${
+                        volumeUnit === unit
+                          ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                          : 'text-[#555B55] dark:text-[#9FA6A0]'
+                      }`}
+                    >
+                      {unit}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <input
                 id="exp-litres"
                 type="number"
                 inputMode="decimal"
                 step="0.001"
                 min="0"
-                placeholder="74.924"
+                placeholder={volumeUnit === 'gal' ? '19.800' : '74.924'}
                 value={litres}
                 onChange={(e) => handleFuelNumberChange('litres', e.target.value)}
                 className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
@@ -1044,7 +1244,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 htmlFor="exp-ppl"
                 className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5 whitespace-nowrap"
               >
-                Price / L ($)
+                Price / {volumeUnit} ($)
               </label>
               <input
                 id="exp-ppl"
@@ -1052,7 +1252,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 inputMode="decimal"
                 step="0.001"
                 min="0"
-                placeholder="1.929"
+                placeholder={volumeUnit === 'gal' ? '3.899' : '1.929'}
                 value={pricePerLitre}
                 onChange={(e) => handleFuelNumberChange('pricePerLitre', e.target.value)}
                 className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
@@ -1099,12 +1299,115 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
             </div>
           </div>
 
+          {/* USD FX Rate + Pump Discount Row */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {currency === 'USD' && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="exp-fx"
+                    className="text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0]"
+                  >
+                    FX Rate (USD → CAD)
+                  </label>
+                  {Number.isFinite(parseFloat(totalCost)) &&
+                    Number.isFinite(parseFloat(exchangeRateToCad)) &&
+                    parseFloat(exchangeRateToCad) > 0 && (
+                      <span className="text-[11px] font-mono tabular-nums text-[#87968D]">
+                        ≈ ${(parseFloat(totalCost) * parseFloat(exchangeRateToCad)).toFixed(2)} CAD
+                      </span>
+                    )}
+                </div>
+                <input
+                  id="exp-fx"
+                  type="number"
+                  inputMode="decimal"
+                  step="0.0001"
+                  min="0.1"
+                  value={exchangeRateToCad}
+                  onChange={(e) => setExchangeRateToCad(e.target.value)}
+                  className={`${inputClass} h-10 text-xs font-mono tabular-nums`}
+                />
+              </div>
+            )}
+
+            <div className={currency === 'USD' ? '' : 'sm:col-span-2'}>
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="exp-discount"
+                  className="text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0]"
+                >
+                  Pump Discount ($/L, optional)
+                </label>
+                {Number.isFinite(parseFloat(pricePerLitre)) &&
+                  parseFloat(pricePerLitre) > 0 &&
+                  Number.isFinite(parseFloat(pumpDiscountPerLitre)) &&
+                  parseFloat(pumpDiscountPerLitre) > 0 && (
+                    <span className="text-[11px] font-mono tabular-nums text-[#87968D]">
+                      Net{' '}
+                      {formatPricePerLitre(
+                        Math.max(
+                          0,
+                          (parseFloat(pricePerLitre) *
+                            (currency === 'USD' ? parseFloat(exchangeRateToCad) || 1.38 : 1)) /
+                            (volumeUnit === 'gal' ? US_GALLON_TO_LITRES : 1) -
+                            parseFloat(pumpDiscountPerLitre)
+                        )
+                      )}
+                    </span>
+                  )}
+              </div>
+              <input
+                id="exp-discount"
+                type="number"
+                inputMode="decimal"
+                step="0.001"
+                min="0"
+                placeholder="e.g. 0.070 for 7¢/L off (Journie, Chevron, Co-op)"
+                value={pumpDiscountPerLitre}
+                onChange={(e) => setPumpDiscountPerLitre(e.target.value)}
+                className={`${inputClass} h-10 text-xs font-mono tabular-nums`}
+              />
+            </div>
+          </div>
+
+          {/* Non-Blocking Tank Capacity Sanity Warning */}
+          {(() => {
+            const rawV = parseFloat(litres);
+            const equivL =
+              Number.isFinite(rawV) && rawV > 0
+                ? volumeUnit === 'gal'
+                  ? rawV * US_GALLON_TO_LITRES
+                  : rawV
+                : 0;
+            if (
+              selectedVehicle?.fuelTankCapacityLitres &&
+              equivL > selectedVehicle.fuelTankCapacityLitres * 1.05
+            ) {
+              return (
+                <div className="flex items-start gap-2 rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3 py-2 text-xs text-[#C96F43]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {equivL.toFixed(1)} L exceeds {selectedVehicle.name}&rsquo;s{' '}
+                    {selectedVehicle.fuelTankCapacityLitres} L tank capacity. Save is still allowed
+                    (e.g., if filling jerry cans).
+                  </span>
+                </div>
+              );
+            }
+            return null;
+          })()}
+
           <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-            Enter any two of Volume, Price/L, or Total — the third calculates automatically.
+            Enter any two of Volume, Price/{volumeUnit}, or Total — the third calculates
+            automatically.
+            {volumeUnit === 'gal' && Number.isFinite(parseFloat(litres)) && parseFloat(litres) > 0
+              ? ` (${(parseFloat(litres) * US_GALLON_TO_LITRES).toFixed(2)} L metric)`
+              : ''}
           </p>
 
           {/* Fuel Grade & Quick Toggles */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-2.5">
             <div>
               <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
                 Fuel Grade
@@ -1127,37 +1430,87 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2 self-end">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button
                 type="button"
                 onClick={() => setIsFullTank((prev) => !prev)}
-                className={`min-h-[48px] flex items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                className={`min-h-[46px] flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
                   isFullTank
                     ? 'border-[#87968D] bg-[#87968D]/15 text-[#1A1D1A] dark:text-[#F2EFE9]'
                     : 'border-[#C96F43] bg-[#C96F43]/10 text-[#C96F43]'
                 }`}
               >
                 <Check
-                  className={`w-4 h-4 ${
+                  className={`w-3.5 h-3.5 ${
                     isFullTank ? 'text-[#87968D] opacity-100' : 'opacity-30'
                   }`}
                 />
-                <span>{isFullTank ? 'Full Tank' : 'Partial Fill'}</span>
+                <span>{isFullTank ? 'Full Tank' : 'Partial'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMissedFillUp((prev) => !prev)}
+                className={`min-h-[46px] flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                  missedFillUp
+                    ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                    : 'border-[#D4CEC2] dark:border-[#343A35] bg-transparent text-[#555B55] dark:text-[#9FA6A0]'
+                }`}
+              >
+                <span>{missedFillUp ? 'Missed Prev' : 'No Missed'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setTowing((prev) => !prev)}
-                className={`min-h-[48px] flex items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                className={`min-h-[46px] flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
                   towing
                     ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
                     : 'border-[#D4CEC2] dark:border-[#343A35] bg-transparent text-[#555B55] dark:text-[#9FA6A0]'
                 }`}
               >
-                <Truck className="w-4 h-4" />
-                <span>{towing ? 'Towing: Yes' : 'Not Towing'}</span>
+                <Truck className="w-3.5 h-3.5" />
+                <span>{towing ? 'Towing' : 'Not Towing'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsOffRoad((prev) => !prev)}
+                className={`min-h-[46px] flex items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                  isOffRoad
+                    ? 'border-[#87968D] bg-[#87968D]/20 text-[#1A1D1A] dark:text-[#F2EFE9]'
+                    : 'border-[#D4CEC2] dark:border-[#343A35] bg-transparent text-[#555B55] dark:text-[#9FA6A0]'
+                }`}
+              >
+                <Mountain className="w-3.5 h-3.5" />
+                <span>{isOffRoad ? 'Off-Road' : 'Paved'}</span>
               </button>
             </div>
+
+            {towing && trailers.length > 0 && (
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-1.5">
+                <label
+                  htmlFor="exp-trailer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]"
+                >
+                  <Caravan className="w-3.5 h-3.5 text-[#C96F43]" />
+                  <span>Trailer Attached (Optional)</span>
+                </label>
+                <select
+                  id="exp-trailer"
+                  value={trailerId}
+                  onChange={(e) => setTrailerId(e.target.value)}
+                  className={`${inputClass} h-10 text-sm`}
+                >
+                  <option value="">Unspecified Trailer</option>
+                  {trailers.map((tr) => (
+                    <option key={tr.id} value={tr.id}>
+                      {tr.name} ({tr.year} {tr.make})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -1265,6 +1618,50 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                     );
                   }
                 )}
+              </div>
+            </div>
+          )}
+
+          {type === 'maintenance' && vehiclePlans.length > 0 && (
+            <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                  Mark Schedule Items Completed (Auto-Sync)
+                </span>
+                {selectedPlanIds.length > 0 && (
+                  <span className="text-[11px] font-mono text-[#C96F43] font-semibold">
+                    {selectedPlanIds.length} selected
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                {vehiclePlans.map((plan) => {
+                  const checked = selectedPlanIds.includes(plan.id);
+                  return (
+                    <label
+                      key={plan.id}
+                      className={`flex items-center gap-2 px-2.5 py-2 rounded-md border text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-[#C96F43] bg-[#C96F43]/12 text-[#1A1D1A] dark:text-[#F2EFE9]'
+                          : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedPlanIds((prev) =>
+                            prev.includes(plan.id)
+                              ? prev.filter((id) => id !== plan.id)
+                              : [...prev, plan.id]
+                          )
+                        }
+                        className="w-4 h-4 accent-[#C96F43] shrink-0"
+                      />
+                      <span className="truncate font-medium">{plan.title}</span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1816,53 +2213,73 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         />
       </div>
 
-        {/* Optional Direct Receipt Attachment (Works Offline Without AI Scan) */}
-        <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/45 px-3 py-2.5 flex items-center justify-between gap-3">
-          <input
-            ref={manualAttachInputRef}
-            type="file"
-            accept="image/*,application/pdf"
-            onChange={handleManualAttachmentChange}
-            className="hidden"
-          />
-          <div className="flex items-center gap-2 min-w-0 text-xs">
-            {manualAttachment?.isPdf ? (
-              <FileText className="w-4 h-4 text-[#C96F43] shrink-0" />
-            ) : (
+        {/* Multi-File Receipt & Invoice Attachments (Works Offline Without AI Scan) */}
+        <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/45 px-3 py-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <input
+              ref={manualAttachInputRef}
+              type="file"
+              accept="image/*,application/pdf"
+              multiple
+              onChange={handleManualAttachmentChange}
+              className="hidden"
+            />
+            <div className="flex items-center gap-2 min-w-0 text-xs">
               <Paperclip className="w-4 h-4 text-[#87968D] shrink-0" />
-            )}
-            <span className="truncate text-[#1A1D1A] dark:text-[#F2EFE9]">
-              {manualAttachment
-                ? manualAttachment.fileName
-                : initialExpense?.receiptKey || initialExpense?.hasLocalReceipt
-                ? 'Receipt attached (choose file to replace)'
-                : 'Attach photo or PDF without AI scan (optional)'}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {manualAttachment && (
-              <button
-                type="button"
-                onClick={() => {
-                  setManualAttachment((prev) => {
-                    if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-                    return null;
-                  });
-                }}
-                aria-label="Remove attached file"
-                className="p-1.5 rounded text-[#555B55] hover:text-[#C96F43]"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+              <span className="truncate text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {manualAttachments.length > 0
+                  ? `${manualAttachments.length} new file${
+                      manualAttachments.length === 1 ? '' : 's'
+                    } queued`
+                  : existingAttachmentCount > 0 ||
+                    initialExpense?.receiptKey ||
+                    initialExpense?.hasLocalReceipt
+                  ? `${Math.max(1, existingAttachmentCount)} file${
+                      existingAttachmentCount > 1 ? 's' : ''
+                    } attached (add more below)`
+                  : 'Attach photos or PDF invoices without AI scan (optional)'}
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => manualAttachInputRef.current?.click()}
-              className="min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[11px] font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]"
+              className="min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[11px] font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] shrink-0"
             >
-              {manualAttachment ? 'Replace' : 'Attach File'}
+              Add Files
             </button>
           </div>
+
+          {manualAttachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+              {manualAttachments.map((att, idx) => (
+                <span
+                  key={`${att.fileName}-${idx}`}
+                  className="inline-flex items-center gap-1.5 max-w-full rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] px-2 py-1 text-[11px] text-[#1A1D1A] dark:text-[#F2EFE9]"
+                >
+                  {att.isPdf ? (
+                    <FileText className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                  ) : (
+                    <Paperclip className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                  )}
+                  <span className="truncate max-w-[180px]">{att.fileName}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualAttachments((prev) => {
+                        const target = prev[idx];
+                        if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+                        return prev.filter((_, i) => i !== idx);
+                      });
+                    }}
+                    aria-label={`Remove ${att.fileName}`}
+                    className="text-[#555B55] hover:text-[#C96F43]"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         {errorMsg && (

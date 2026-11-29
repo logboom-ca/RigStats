@@ -4,11 +4,40 @@ export type FuelGrade = 'Regular' | 'Mid' | 'Premium' | 'Diesel';
 
 export type CurrencyCode = 'CAD' | 'USD';
 
+export type VolumeUnit = 'L' | 'gal' | 'kWh' | 'kg';
+
+export type VehicleType = 'vehicle' | 'trailer';
+
+export type AttachmentEntityType = 'expense' | 'vehicle' | 'trip' | 'tire_set';
+
 export type SyncStatus = 'pending' | 'synced';
+
+export const US_GALLON_TO_LITRES = 3.78541;
 
 export const CURRENCY_CODES: CurrencyCode[] = ['CAD', 'USD'];
 
+export const VOLUME_UNITS: VolumeUnit[] = ['L', 'gal', 'kWh', 'kg'];
+
 export const FUEL_GRADES: FuelGrade[] = ['Regular', 'Mid', 'Premium', 'Diesel'];
+
+export const NORTH_AMERICAN_FUEL_BRANDS = [
+  'Petro-Canada',
+  'Chevron',
+  'Shell',
+  'Esso',
+  'Costco Gas',
+  'Husky / Cenovus',
+  'Co-op',
+  'Mobil',
+  'Love\'s',
+  'Pilot',
+  'Flying J',
+  'Circle K',
+  'Irving',
+  '76',
+  'Sunoco',
+  'Marathon',
+] as const;
 
 export const MAINTENANCE_SUBCATEGORIES = [
   'Oil Change',
@@ -76,11 +105,13 @@ export interface HouseholdProfile {
 export interface Vehicle {
   id: string;
   householdId?: string;
+  vehicleType?: VehicleType; // Defaults to 'vehicle'
   name: string;
   year: number;
   make: string;
   model: string;
   fuelType: FuelGrade;
+  fuelTankCapacityLitres?: number; // e.g., 122 L Tundra, 87 L 4Runner
   color: string;
   initialOdometer: number;
   initialOdometerDate?: string; // YYYY-MM-DD baseline anchor
@@ -91,9 +122,26 @@ export interface Vehicle {
   vin?: string; // Vehicle Identification Number
   licensePlate?: string; // Current plate number
   isActive: boolean;
+  version?: number;
+  deletedAt?: string | null;
   syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface Attachment {
+  id: string;
+  householdId?: string;
+  entityType: AttachmentEntityType;
+  entityId: string;
+  r2Key: string;
+  fileName: string;
+  mimeType: string;
+  byteSize?: number;
+  deletedAt?: string | null;
+  createdAt: string;
+  syncStatus?: SyncStatus;
+  hasLocalBlob?: boolean;
 }
 
 export interface Expense {
@@ -104,20 +152,28 @@ export interface Expense {
   time?: string; // HH:MM (24-hour local time)
   type: ExpenseType;
   odometer: number; // km
-  totalCost: number;
-  currency?: CurrencyCode; // Defaults to 'CAD' when omitted
+  totalCost: number; // Canonical CAD total cost
+  currency?: CurrencyCode; // Entry currency ('CAD' or 'USD')
+  originalTotalCost?: number; // Original amount in entry currency (e.g., USD)
+  exchangeRateToCad?: number; // Conversion multiplier applied (e.g., 1.38)
   vendor: string;
   brand?: string;
   latitude?: number;
   longitude?: number;
   notes: string;
   submittedBy: string;
-  // Fuel-specific
-  litres?: number;
-  pricePerLitre?: number;
+  // Fuel / Energy fill-up extension (1:1 fuel_details table)
+  litres?: number; // Canonical litres
+  pricePerLitre?: number; // Gross posted pump price per litre in CAD
+  pumpDiscountPerLitre?: number; // Per-litre discount (e.g., 0.03 = 3¢/L off)
+  originalVolume?: number; // Raw volume before unit conversion (e.g., US gallons)
+  originalVolumeUnit?: VolumeUnit; // 'L' | 'gal' | 'kWh' | 'kg'
   isFullTank?: boolean;
+  missedFillUp?: boolean; // Skips economy span and resets baseline anchor
   fuelGrade?: FuelGrade;
   towing?: boolean;
+  isOffRoad?: boolean; // Off-road / gravel / 4x4 driving segment
+  trailerId?: string; // Linked trailer asset when towing
   // Maintenance / Insurance / Operating
   subCategory?: string;
   coverageMonths?: number;
@@ -125,12 +181,15 @@ export interface Expense {
   nextDueOdometer?: number; // positive integer km
   nextDueDate?: string; // YYYY-MM-DD
   warrantyExpires?: string; // YYYY-MM-DD
+  maintenancePlanIds?: string[]; // Linked MaintenancePlanItem IDs completed in this service
   // Optional Trip link (fuel & operating)
   tripId?: string;
-  // Receipt archive (R2 key or locally queued blob)
+  // Legacy receipt pointers (retained for UI badges & v1 backup compatibility)
   receiptKey?: string;
   receiptMimeType?: string;
   hasLocalReceipt?: boolean;
+  version?: number;
+  deletedAt?: string | null;
   syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
@@ -163,15 +222,55 @@ export interface PendingReceiptBlob {
   createdAt: string;
 }
 
+export interface PendingAttachmentBlob {
+  attachmentId: string;
+  entityType: AttachmentEntityType;
+  entityId: string;
+  blob: Blob;
+  mimeType: string;
+  fileName: string;
+  date?: string;
+  createdAt: string;
+}
+
 export interface PendingDelete {
   key: string; // `${entityType}:${id}`
-  entityType: 'vehicle' | 'expense' | 'trip' | 'tireSet' | 'tireEvent' | 'maintenancePlan';
+  entityType:
+    | 'vehicle'
+    | 'expense'
+    | 'trip'
+    | 'tireSet'
+    | 'tireEvent'
+    | 'maintenancePlan'
+    | 'attachment';
   id: string;
   createdAt: string;
 }
 
+export type SyncEntityKind = 'vehicle' | 'trip' | 'expense' | 'tireSet' | 'maintenancePlan';
+
+export interface SyncConflict {
+  id: string;
+  entityType: SyncEntityKind;
+  localVersion: number;
+  serverVersion: number;
+  localRecord: Record<string, unknown>;
+  serverRecord: Record<string, unknown>;
+}
+
+export interface RemoteFetchResult<T> {
+  records: T[];
+  deletedIds: string[];
+}
+
+export interface RemoteUpsertResult {
+  syncedIds: string[];
+  updatedVersions: Record<string, number>;
+  conflicts: SyncConflict[];
+}
+
 export type TripCategory = 'road_trip' | 'business' | 'towing' | 'personal';
-export type TripStatus = 'active' | 'completed';
+export type TripStatus = 'planned' | 'active' | 'completed';
 
 export const TRIP_CATEGORY_META: Record<
   TripCategory,
@@ -183,10 +282,21 @@ export const TRIP_CATEGORY_META: Record<
   personal: { label: 'Personal', shortLabel: 'Personal', color: '#A89F91' },
 };
 
+export interface TripWaypoint {
+  id: string;
+  name: string;
+  lat?: number;
+  lng?: number;
+  date?: string;
+  odometer?: number;
+  notes?: string;
+}
+
 export interface Trip {
   id: string;
   householdId?: string;
   vehicleId: string;
+  trailerId?: string;
   name: string;
   category: TripCategory;
   status: TripStatus;
@@ -194,22 +304,30 @@ export interface Trip {
   endDate?: string; // YYYY-MM-DD
   startOdometer?: number; // km
   endOdometer?: number; // km
+  towing?: boolean;
+  isOffRoad?: boolean;
+  waypointsJson?: string; // JSON-encoded TripWaypoint[]
   notes: string;
+  version?: number;
+  deletedAt?: string | null;
   syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
 }
 
-export type TripDraft = Omit<Trip, 'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'>;
+export type TripDraft = Omit<
+  Trip,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
+>;
 
 export type ExpenseDraft = Omit<
   Expense,
-  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
 >;
 
 export type VehicleDraft = Omit<
   Vehicle,
-  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
 >;
 
 export type DateRangePreset = 'ytd' | 'last12' | 'year' | 'all';
@@ -224,7 +342,14 @@ export interface DashboardFilters {
   amortizeCoverage: boolean;
 }
 
-export type AppView = 'dashboard' | 'reports' | 'entry' | 'trips' | 'ledger' | 'settings';
+export type AppView =
+  | 'dashboard'
+  | 'fleet'
+  | 'reports'
+  | 'entry'
+  | 'trips'
+  | 'ledger'
+  | 'settings';
 export type VehicleReportTab = 'overview' | 'tires';
 
 export type DataMode = 'demo' | 'synced';
@@ -273,6 +398,8 @@ export interface MaintenancePlanItem {
   notes: string;
   isEnabled: boolean;
   sortOrder: number;
+  version?: number;
+  deletedAt?: string | null;
   syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
@@ -280,7 +407,7 @@ export interface MaintenancePlanItem {
 
 export type MaintenancePlanItemDraft = Omit<
   MaintenancePlanItem,
-  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
 >;
 
 export interface MaintenancePlanPresetItem {
@@ -319,7 +446,7 @@ export interface MaintenancePlanItemStatus {
   daysRemaining: number | null; // negative = overdue
   estimatedDateByUsage: string | null;
   progressPct: number; // 0..100+
-  status: 'overdue' | 'due_soon' | 'ok';
+  status: 'overdue' | 'due_soon' | 'upcoming' | 'ok';
   hasDueOverride: boolean;
 }
 
@@ -362,8 +489,13 @@ export interface TireSet {
   warrantyKm?: number;
   rotationIntervalKm: number; // e.g., 10000 km
   initialTreadDepthMm?: number;
+  installedDate?: string; // Editable initial/current mount date YYYY-MM-DD
+  installedTime?: string; // Editable mount time HH:MM
+  installedOdometer?: number; // Editable mount odometer km
   status: TireSetStatus;
   notes: string;
+  version?: number;
+  deletedAt?: string | null;
   syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
@@ -371,7 +503,7 @@ export interface TireSet {
 
 export type TireSetDraft = Omit<
   TireSet,
-  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
 >;
 
 export interface TireEvent {
@@ -390,6 +522,7 @@ export interface TireEvent {
   rotationPattern?: string;
   notes: string;
   submittedBy: string;
+  deletedAt?: string | null;
   syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
@@ -397,7 +530,7 @@ export interface TireEvent {
 
 export type TireEventDraft = Omit<
   TireEvent,
-  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt'
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'deletedAt'
 >;
 
 export interface TireSetComputedStats {
@@ -427,9 +560,12 @@ export interface FuelEconomyPoint {
   distanceKm: number;
   litresUsed: number;
   lPer100Km: number;
+  mpgUs: number;
   towing: boolean;
+  isOffRoad: boolean;
   hadPartialFillUps: boolean;
   costPerLitre: number;
+  effectivePricePerLitre: number;
 }
 
 export interface KpiSummary {
@@ -439,6 +575,8 @@ export interface KpiSummary {
   insuranceSpend: number;
   operatingSpend: number;
   avgLPer100Km: number | null;
+  avgMpgUs: number | null;
+  avgEffectivePricePerLitre: number | null;
   unloadedLPer100Km: number | null;
   unloadedMinLPer100Km: number | null;
   unloadedMaxLPer100Km: number | null;
@@ -447,6 +585,10 @@ export interface KpiSummary {
   towingMinLPer100Km: number | null;
   towingMaxLPer100Km: number | null;
   towingSpanCount: number;
+  offRoadLPer100Km: number | null;
+  offRoadMinLPer100Km: number | null;
+  offRoadMaxLPer100Km: number | null;
+  offRoadSpanCount: number;
   fuelCostPerKm: number | null;
   totalCostPerKm: number | null;
   totalDistanceKm: number;
@@ -468,6 +610,16 @@ export interface MonthlyCostPoint {
   insurance: number;
   operating: number;
   total: number;
+}
+
+export interface CumulativeCostPerKmPoint {
+  date: string;
+  label: string;
+  odometer: number;
+  cumulativeSpend: number;
+  cumulativeDistanceKm: number;
+  cumulativeCostPerKm: number;
+  fuelOnlyCostPerKm: number;
 }
 
 export interface CategoryBreakdownItem {
@@ -516,6 +668,10 @@ export interface TripSummaryStats {
   towingMinLPer100Km: number | null;
   towingMaxLPer100Km: number | null;
   towingSpanCount: number;
+  offRoadLPer100Km: number | null;
+  offRoadMinLPer100Km: number | null;
+  offRoadMaxLPer100Km: number | null;
+  offRoadSpanCount: number;
   fuelCostPerKm: number | null;
   totalCostPerKm: number | null;
   avgCostPerFillUp: number | null;
@@ -524,4 +680,28 @@ export interface TripSummaryStats {
   kmPerDay: number | null;
   economyPoints: FuelEconomyPoint[];
   economyByExpenseId: Record<string, FuelEconomyPoint>;
+}
+
+export interface ExpenseReviewFlag {
+  code: 'over_tank_capacity' | 'zero_volume' | 'odometer_regression';
+  label: string;
+  detail: string;
+  severity: 'warning' | 'error';
+}
+
+export interface TrailerMileageSummary {
+  trailerId: string;
+  totalKm: number;
+  tripKm: number;
+  standaloneFuelKm: number;
+  tripCount: number;
+  standaloneFuelCount: number;
+}
+
+export interface VehicleMileageBreakdown {
+  vehicleId: string;
+  totalTrackedKm: number;
+  towingKm: number;
+  offRoadKm: number;
+  pavedUnladenKm: number;
 }

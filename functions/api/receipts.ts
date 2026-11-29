@@ -7,6 +7,45 @@ import {
 } from './_auth';
 import type { PagesContext } from './_types';
 
+interface AttachmentRow {
+  id: string;
+  householdId: string;
+  entityType: string;
+  entityId: string;
+  r2Key: string;
+  fileName: string;
+  mimeType: string;
+  byteSize: number | null;
+  deletedAt: string | null;
+  createdAt: string;
+}
+
+const VALID_ENTITY_TYPES = new Set(['expense', 'vehicle', 'trip', 'tire_set']);
+
+const ENTITY_TABLE_MAP: Record<string, string> = {
+  expense: 'expenses',
+  vehicle: 'vehicles',
+  trip: 'trips',
+  tire_set: 'tire_sets',
+};
+
+function mapAttachmentRow(row: AttachmentRow) {
+  return {
+    id: row.id,
+    householdId: row.householdId,
+    entityType: row.entityType,
+    entityId: row.entityId,
+    r2Key: row.r2Key,
+    fileName: row.fileName,
+    mimeType: row.mimeType,
+    ...(row.byteSize !== null && row.byteSize !== undefined
+      ? { byteSize: Number(row.byteSize) }
+      : {}),
+    createdAt: row.createdAt,
+    syncStatus: 'synced' as const,
+  };
+}
+
 export async function onRequestPost(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
   if ('response' in auth) return auth.response;
@@ -19,49 +58,106 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   }
 
   const file = formData.get('file');
-  const expenseId = formData.get('expenseId');
+  const rawEntityType = String(formData.get('entityType') || 'expense').trim();
+  const entityId = String(formData.get('entityId') || formData.get('expenseId') || '').trim();
   const rawDate = formData.get('date');
+  const rawAttachmentId = formData.get('attachmentId');
 
   if (!file || !(file instanceof File)) {
-    return jsonResponse({ error: 'Receipt file is required.' }, 400);
+    return jsonResponse({ error: 'Attachment file is required.' }, 400);
   }
-  if (!isValidId(expenseId)) {
-    return jsonResponse({ error: 'Valid expenseId is required.' }, 400);
+  if (!VALID_ENTITY_TYPES.has(rawEntityType)) {
+    return jsonResponse(
+      { error: 'entityType must be one of expense, vehicle, trip, or tire_set.' },
+      400
+    );
+  }
+  if (!isValidId(entityId)) {
+    return jsonResponse({ error: 'Valid entityId is required.' }, 400);
   }
   if (file.size === 0 || file.size > MAX_RECEIPT_BYTES) {
-    return jsonResponse({ error: 'Receipt file must be between 1 byte and 15 MB.' }, 400);
+    return jsonResponse({ error: 'Attachment file must be between 1 byte and 15 MB.' }, 400);
   }
 
   const mimeType = (file.type || '').toLowerCase();
   const ext = ALLOWED_RECEIPT_MIME_TYPES[mimeType];
   if (!ext) {
     return jsonResponse(
-      { error: 'Unsupported receipt format. Allowed: JPEG, PNG, WebP, HEIC, PDF.' },
+      { error: 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF.' },
       400
     );
   }
 
+  const householdId = auth.household.householdId;
+  const parentTable = ENTITY_TABLE_MAP[rawEntityType];
+  const parentExists = await context.env.DB.prepare(
+    `SELECT id FROM ${parentTable} WHERE id = ? AND householdId = ? AND deletedAt IS NULL`
+  )
+    .bind(entityId, householdId)
+    .first<{ id: string }>();
+
+  if (!parentExists) {
+    return jsonResponse(
+      { error: 'Parent record not found in this household. Sync the record first.' },
+      404
+    );
+  }
+
+  const attachmentId = isValidId(rawAttachmentId) ? rawAttachmentId : crypto.randomUUID();
   const yearMatch = typeof rawDate === 'string' ? rawDate.match(/^(\d{4})-\d{2}-\d{2}$/) : null;
   const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
-  const householdId = auth.household.householdId;
-  const key = `receipts/${householdId}/${year}/${expenseId}.${ext}`;
+  const r2Key = `receipts/${householdId}/${year}/${entityId}/${attachmentId}.${ext}`;
   const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType;
+  const safeFileName = (file.name || `attachment.${ext}`).replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120);
+  const now = new Date().toISOString();
 
-  await context.env.RECEIPTS_BUCKET.put(key, file.stream(), {
+  await context.env.RECEIPTS_BUCKET.put(r2Key, file.stream(), {
     httpMetadata: {
       contentType: normalizedMime,
     },
   });
 
-  // Update the expense row if it already exists in D1 for this household
   await context.env.DB.prepare(
-    'UPDATE expenses SET receiptKey = ?, receiptMimeType = ? WHERE id = ? AND householdId = ?'
+    `INSERT INTO attachments (
+      id, householdId, entityType, entityId, r2Key, fileName, mimeType, byteSize, deletedAt, createdAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      r2Key = excluded.r2Key,
+      fileName = excluded.fileName,
+      mimeType = excluded.mimeType,
+      byteSize = excluded.byteSize,
+      deletedAt = NULL
+    WHERE attachments.householdId = excluded.householdId`
   )
-    .bind(key, normalizedMime, expenseId, householdId)
+    .bind(
+      attachmentId,
+      householdId,
+      rawEntityType,
+      entityId,
+      r2Key,
+      safeFileName,
+      normalizedMime,
+      file.size,
+      now
+    )
     .run();
 
+  const attachment = {
+    id: attachmentId,
+    householdId,
+    entityType: rawEntityType,
+    entityId,
+    r2Key,
+    fileName: safeFileName,
+    mimeType: normalizedMime,
+    byteSize: file.size,
+    createdAt: now,
+    syncStatus: 'synced' as const,
+  };
+
   return jsonResponse({
-    receiptKey: key,
+    attachment,
+    receiptKey: r2Key,
     receiptMimeType: normalizedMime,
   });
 }
@@ -71,31 +167,72 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   if ('response' in auth) return auth.response;
 
   const url = new URL(context.request.url);
+  const householdId = auth.household.householdId;
+  const isList = url.searchParams.get('list') === '1';
+
+  if (isList) {
+    const entityType = url.searchParams.get('entityType');
+    const entityId = url.searchParams.get('entityId');
+    let query = 'SELECT * FROM attachments WHERE householdId = ?';
+    const bindings: unknown[] = [householdId];
+    if (entityType && VALID_ENTITY_TYPES.has(entityType)) {
+      query += ' AND entityType = ?';
+      bindings.push(entityType);
+    }
+    if (entityId && isValidId(entityId)) {
+      query += ' AND entityId = ?';
+      bindings.push(entityId);
+    }
+    query += ' ORDER BY createdAt DESC';
+
+    const { results } = await context.env.DB.prepare(query)
+      .bind(...bindings)
+      .all<AttachmentRow>();
+
+    const records = [];
+    const deletedIds: string[] = [];
+    for (const row of results || []) {
+      if (row.deletedAt) deletedIds.push(row.id);
+      else records.push(mapAttachmentRow(row));
+    }
+    return jsonResponse({ records, deletedIds });
+  }
+
+  const attachmentId = url.searchParams.get('attachmentId');
   const expenseId = url.searchParams.get('expenseId');
 
-  if (!isValidId(expenseId)) {
-    return jsonResponse({ error: 'Valid expenseId query parameter is required.' }, 400);
+  let row: AttachmentRow | null = null;
+  if (attachmentId && isValidId(attachmentId)) {
+    row = await context.env.DB.prepare(
+      'SELECT * FROM attachments WHERE id = ? AND householdId = ? AND deletedAt IS NULL'
+    )
+      .bind(attachmentId, householdId)
+      .first<AttachmentRow>();
+  } else if (expenseId && isValidId(expenseId)) {
+    row = await context.env.DB.prepare(
+      "SELECT * FROM attachments WHERE entityType = 'expense' AND entityId = ? AND householdId = ? AND deletedAt IS NULL ORDER BY createdAt DESC LIMIT 1"
+    )
+      .bind(expenseId, householdId)
+      .first<AttachmentRow>();
+  } else {
+    return jsonResponse(
+      { error: 'Valid attachmentId, expenseId, or list=1 query parameter is required.' },
+      400
+    );
   }
-
-  const householdId = auth.household.householdId;
-  const row = await context.env.DB.prepare(
-    'SELECT receiptKey, receiptMimeType FROM expenses WHERE id = ? AND householdId = ?'
-  )
-    .bind(expenseId, householdId)
-    .first<{ receiptKey: string | null; receiptMimeType: string | null }>();
 
   const expectedPrefix = `receipts/${householdId}/`;
-  if (!row?.receiptKey || !row.receiptKey.startsWith(expectedPrefix)) {
-    return jsonResponse({ error: 'Receipt not found for this household.' }, 404);
+  if (!row?.r2Key || !row.r2Key.startsWith(expectedPrefix)) {
+    return jsonResponse({ error: 'Attachment not found for this household.' }, 404);
   }
 
-  const object = await context.env.RECEIPTS_BUCKET.get(row.receiptKey);
+  const object = await context.env.RECEIPTS_BUCKET.get(row.r2Key);
   if (!object) {
-    return jsonResponse({ error: 'Receipt file missing from storage.' }, 404);
+    return jsonResponse({ error: 'Attachment file missing from storage.' }, 404);
   }
 
   const contentType =
-    row.receiptMimeType || object.httpMetadata?.contentType || 'application/octet-stream';
+    row.mimeType || object.httpMetadata?.contentType || 'application/octet-stream';
 
   return new Response(object.body, {
     status: 200,
@@ -105,4 +242,35 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       'Cache-Control': 'private, max-age=300',
     },
   });
+}
+
+export async function onRequestDelete(context: PagesContext): Promise<Response> {
+  const auth = await requireHouseholdAuth(context.request, context.env);
+  if ('response' in auth) return auth.response;
+
+  const url = new URL(context.request.url);
+  let id = url.searchParams.get('id');
+  if (!id) {
+    try {
+      const body = (await context.request.json()) as { id?: string };
+      id = body?.id || null;
+    } catch {
+      // ignore empty body
+    }
+  }
+
+  if (!isValidId(id)) {
+    return jsonResponse({ error: 'Valid attachment id is required.' }, 400);
+  }
+
+  const householdId = auth.household.householdId;
+  const now = new Date().toISOString();
+
+  await context.env.DB.prepare(
+    'UPDATE attachments SET deletedAt = ? WHERE id = ? AND householdId = ?'
+  )
+    .bind(now, id, householdId)
+    .run();
+
+  return jsonResponse({ deletedId: id });
 }

@@ -11,12 +11,15 @@ import {
   ApiError,
   checkLocalBootstrapStatus,
   createLocalPreviewHousehold,
+  deleteAttachmentRemote,
   deleteExpenseRemote,
   deleteMaintenancePlanRemote,
   deleteTireEventRemote,
   deleteTireSetRemote,
   deleteTripRemote,
   deleteVehicleRemote,
+  fetchAttachmentBlobRemote,
+  fetchAttachmentsRemote,
   fetchExpensesRemote,
   fetchMaintenancePlansRemote,
   fetchReceiptRemote,
@@ -24,6 +27,7 @@ import {
   fetchTripsRemote,
   fetchVehiclesRemote,
   scanReceiptRemote,
+  uploadAttachmentRemote,
   uploadReceiptRemote,
   upsertExpensesRemote,
   upsertMaintenancePlansRemote,
@@ -34,28 +38,37 @@ import {
 } from '../services/apiClient';
 import {
   clearAllHouseholdIndexedDb,
+  clearTrailerReferencesLocal,
+  clearTripReferencesLocal,
+  deleteAttachmentLocal,
   deleteExpenseLocal,
   deleteMaintenancePlanLocal,
+  deletePendingAttachmentBlobLocal,
   deleteReceiptBlobLocal,
   deleteTireEventLocal,
   deleteTireSetLocal,
   deleteTripLocal,
   deleteVehicleLocal,
+  getAllAttachmentsLocal,
   getAllExpensesLocal,
   getAllMaintenancePlansLocal,
+  getAllPendingAttachmentBlobsLocal,
   getAllPendingDeletesLocal,
   getAllReceiptBlobsLocal,
   getAllTireEventsLocal,
   getAllTireSetsLocal,
   getAllTripsLocal,
   getAllVehiclesLocal,
+  getPendingAttachmentBlobLocal,
   getReceiptBlobLocal,
+  putAttachmentLocal,
+  putAttachmentsBulkLocal,
   putExpenseLocal,
   putExpensesBulkLocal,
   putMaintenancePlanLocal,
   putMaintenancePlansBulkLocal,
+  putPendingAttachmentBlobLocal,
   putPendingDeleteLocal,
-  putReceiptBlobLocal,
   putTireEventLocal,
   putTireEventsBulkLocal,
   putTireSetLocal,
@@ -65,6 +78,7 @@ import {
   putVehicleLocal,
   putVehiclesBulkLocal,
   removePendingDeleteLocal,
+  requestPersistentStorage,
   sortExpensesDesc,
   sortMaintenancePlans,
   sortTireEventsDesc,
@@ -79,6 +93,8 @@ import {
 } from '../data/demoSeed';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import type {
+  Attachment,
+  AttachmentEntityType,
   DataMode,
   Expense,
   ExpenseDraft,
@@ -87,6 +103,7 @@ import type {
   MaintenancePlanItemDraft,
   MaintenancePlanPreset,
   ScannedReceiptData,
+  SyncConflict,
   TireEvent,
   TireEventDraft,
   TireSet,
@@ -111,6 +128,15 @@ export interface LocalBootstrapStatus {
   hasHouseholds: boolean;
 }
 
+export interface BackupImportResult {
+  vehicles: number;
+  trips: number;
+  expenses: number;
+  tireSets: number;
+  tireEvents: number;
+  maintenancePlans: number;
+}
+
 interface AppContextValue {
   // Theme & Telemetry Preferences
   theme: 'light' | 'dark';
@@ -129,13 +155,30 @@ interface AppContextValue {
   setShowOnboardingModal: (open: boolean) => void;
   bootstrapStatus: LocalBootstrapStatus;
 
-  // Connectivity & Sync Engine
+  // Connectivity, Sync Engine & Optimistic Concurrency Conflicts
   isOnline: boolean;
   isSyncing: boolean;
   pendingCount: number;
   lastSyncedAt: string | null;
   dataLoading: boolean;
   syncError: string | null;
+  syncConflicts: SyncConflict[];
+  resolveSyncConflict: (
+    conflict: SyncConflict,
+    resolution: 'keep_local' | 'use_server'
+  ) => Promise<void>;
+
+  // Sticky Single-Vehicle Focus
+  motorizedVehicles: Vehicle[];
+  trailers: Vehicle[];
+  activeVehicleId: string;
+  activeVehicle: Vehicle | null;
+  hasUnsavedFormChanges: boolean;
+  setHasUnsavedFormChanges: (dirty: boolean) => void;
+  pendingVehicleSwitchId: string | null;
+  requestVehicleSwitch: (vehicleId: string) => void;
+  confirmVehicleSwitch: () => void;
+  cancelVehicleSwitch: () => void;
 
   // Entities
   vehicles: Vehicle[];
@@ -144,6 +187,7 @@ interface AppContextValue {
   tireSets: TireSet[];
   tireEvents: TireEvent[];
   maintenancePlans: MaintenancePlanItem[];
+  attachments: Attachment[];
 
   // Household & Sync Actions
   updateDriverName: (name: string) => void;
@@ -160,14 +204,25 @@ interface AppContextValue {
   disconnectHousehold: () => Promise<void>;
   syncNow: (options?: { silent?: boolean }) => Promise<void>;
 
-  // Receipt AI Scan & Viewer
+  // Receipt AI Scan & Polymorphic Attachments
   scanReceipt: (file: File) => Promise<ScannedReceiptData>;
+  getEntityAttachments: (entityType: AttachmentEntityType, entityId: string) => Attachment[];
+  uploadAttachment: (
+    entityType: AttachmentEntityType,
+    entityId: string,
+    file: File,
+    date?: string
+  ) => Promise<Attachment>;
+  deleteAttachment: (attachmentId: string) => Promise<void>;
+  loadAttachmentFile: (
+    attachment: Attachment
+  ) => Promise<{ blob: Blob; contentType: string; fileName: string }>;
   loadReceiptForExpense: (
     expense: Expense
   ) => Promise<{ blob: Blob; contentType: string; fileName: string }>;
 
   // Entity CRUD
-  addExpense: (draft: ExpenseDraft, receiptFile?: File | null) => Promise<string>;
+  addExpense: (draft: ExpenseDraft, receiptFiles?: File | File[] | null) => Promise<string>;
   addExpensesBatch: (
     drafts: ExpenseDraft[],
     onProgress?: (completed: number, total: number) => void
@@ -175,10 +230,10 @@ interface AppContextValue {
   editExpense: (
     expenseId: string,
     draft: ExpenseDraft,
-    receiptFile?: File | null
+    receiptFiles?: File | File[] | null
   ) => Promise<void>;
   removeExpense: (expenseId: string) => Promise<void>;
-  addVehicle: (draft: VehicleDraft) => Promise<void>;
+  addVehicle: (draft: VehicleDraft) => Promise<string>;
   editVehicle: (vehicleId: string, draft: Partial<VehicleDraft>) => Promise<void>;
   removeVehicle: (vehicleId: string) => Promise<void>;
   addTrip: (draft: TripDraft) => Promise<string>;
@@ -216,6 +271,10 @@ interface AppContextValue {
     preset: MaintenancePlanPreset,
     options?: { replaceExisting?: boolean; preserveCustomItems?: boolean }
   ) => Promise<number>;
+
+  // Backup / Restore & Demo Reset
+  exportHouseholdBackupJson: () => string;
+  importHouseholdBackupJson: (rawJson: string) => Promise<BackupImportResult>;
   clearDemoHistory: () => void;
   resetDemoHistory: () => void;
 
@@ -229,6 +288,7 @@ const THEME_STORAGE_KEY = 'rigstats_theme_v1';
 const MODE_STORAGE_KEY = 'rigstats_mode_v2';
 const AUTO_GPS_STORAGE_KEY = 'rigstats_auto_gps_v1';
 const PROFILE_STORAGE_KEY = 'rigstats_household_profile_v1';
+const ACTIVE_VEHICLE_STORAGE_KEY = 'rigstats_active_vehicle_id_v2';
 const BATCH_CHUNK_SIZE = 50;
 
 const DEFAULT_PROFILE: HouseholdProfile = {
@@ -282,6 +342,35 @@ function saveStoredProfile(profile: HouseholdProfile): void {
   }
 }
 
+function loadStoredActiveVehicleId(): string {
+  try {
+    return localStorage.getItem(ACTIVE_VEHICLE_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveStoredActiveVehicleId(id: string): void {
+  try {
+    if (id) {
+      localStorage.setItem(ACTIVE_VEHICLE_STORAGE_KEY, id);
+    } else {
+      localStorage.removeItem(ACTIVE_VEHICLE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function normalizeFilesArg(input?: File | File[] | null): File[] {
+  if (!input) return [];
+  return Array.isArray(input) ? input.filter(Boolean) : [input];
+}
+
+function conflictKey(c: Pick<SyncConflict, 'entityType' | 'id'>): string {
+  return `${c.entityType}:${c.id}`;
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isOnline = useOnlineStatus();
 
@@ -304,6 +393,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSystemPrefersDark(mq.matches);
     mq.addEventListener('change', handleChange);
     return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  // Request persistent storage on mount so offline receipts and IndexedDB resist Safari/browser eviction
+  useEffect(() => {
+    void requestPersistentStorage();
   }, []);
 
   const theme: 'light' | 'dark' =
@@ -347,11 +441,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [tireSets, setTireSets] = useState<TireSet[]>([]);
   const [tireEvents, setTireEvents] = useState<TireEvent[]>([]);
   const [maintenancePlans, setMaintenancePlans] = useState<MaintenancePlanItem[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+
+  const [activeVehicleIdState, setActiveVehicleIdState] = useState<string>(loadStoredActiveVehicleId);
+  const [hasUnsavedFormChanges, setHasUnsavedFormChanges] = useState<boolean>(false);
+  const [pendingVehicleSwitchId, setPendingVehicleSwitchId] = useState<string | null>(null);
+
   const [pendingCount, setPendingCount] = useState<number>(0);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const syncInFlightRef = useRef<boolean>(false);
@@ -360,17 +461,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const modeRef = useRef<DataMode>(mode);
   const isOnlineRef = useRef<boolean>(isOnline);
 
+  // Refs to latest arrays for atomic demo persistence
+  const vehiclesRef = useRef<Vehicle[]>(vehicles);
+  const expensesRef = useRef<Expense[]>(expenses);
+  const tripsRef = useRef<Trip[]>(trips);
+  const tireSetsRef = useRef<TireSet[]>(tireSets);
+  const tireEventsRef = useRef<TireEvent[]>(tireEvents);
+  const maintenancePlansRef = useRef<MaintenancePlanItem[]>(maintenancePlans);
+  const attachmentsRef = useRef<Attachment[]>(attachments);
+
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
-
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
-
   useEffect(() => {
     isOnlineRef.current = isOnline;
   }, [isOnline]);
+  useEffect(() => {
+    vehiclesRef.current = vehicles;
+  }, [vehicles]);
+  useEffect(() => {
+    expensesRef.current = expenses;
+  }, [expenses]);
+  useEffect(() => {
+    tripsRef.current = trips;
+  }, [trips]);
+  useEffect(() => {
+    tireSetsRef.current = tireSets;
+  }, [tireSets]);
+  useEffect(() => {
+    tireEventsRef.current = tireEvents;
+  }, [tireEvents]);
+  useEffect(() => {
+    maintenancePlansRef.current = maintenancePlans;
+  }, [maintenancePlans]);
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+
+  // Derived Fleet partitions (Motorized Vehicles vs Trailers)
+  const motorizedVehicles = useMemo(
+    () => vehicles.filter((v) => (v.vehicleType || 'vehicle') !== 'trailer'),
+    [vehicles]
+  );
+
+  const trailers = useMemo(
+    () => vehicles.filter((v) => v.vehicleType === 'trailer'),
+    [vehicles]
+  );
+
+  // Resolve sticky activeVehicleId (always points to a motorized vehicle when available)
+  const activeVehicle = useMemo(() => {
+    if (motorizedVehicles.length === 0) return null;
+    const found = motorizedVehicles.find((v) => v.id === activeVehicleIdState);
+    if (found) return found;
+    return motorizedVehicles.find((v) => v.isActive) || motorizedVehicles[0];
+  }, [motorizedVehicles, activeVehicleIdState]);
+
+  const activeVehicleId = activeVehicle?.id || '';
+
+  useEffect(() => {
+    if (activeVehicle && activeVehicle.id !== activeVehicleIdState) {
+      setActiveVehicleIdState(activeVehicle.id);
+      saveStoredActiveVehicleId(activeVehicle.id);
+    }
+  }, [activeVehicle, activeVehicleIdState]);
 
   // Check if local preview dev server bootstrap endpoint is available
   useEffect(() => {
@@ -398,6 +555,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const requestVehicleSwitch = useCallback(
+    (vehicleId: string) => {
+      if (!vehicleId || vehicleId === activeVehicleId) return;
+      const target = motorizedVehicles.find((v) => v.id === vehicleId);
+      if (!target) return;
+      setPendingVehicleSwitchId(vehicleId);
+    },
+    [activeVehicleId, motorizedVehicles]
+  );
+
+  const confirmVehicleSwitch = useCallback(() => {
+    if (!pendingVehicleSwitchId) return;
+    const target = motorizedVehicles.find((v) => v.id === pendingVehicleSwitchId);
+    if (target) {
+      setActiveVehicleIdState(target.id);
+      saveStoredActiveVehicleId(target.id);
+      setHasUnsavedFormChanges(false);
+      pushToast(`Switched active vehicle to ${target.name}.`, 'info');
+    }
+    setPendingVehicleSwitchId(null);
+  }, [pendingVehicleSwitchId, motorizedVehicles, pushToast]);
+
+  const cancelVehicleSwitch = useCallback(() => {
+    setPendingVehicleSwitchId(null);
   }, []);
 
   // Apply Tailwind v4 `.dark` class cleanly to documentElement
@@ -432,19 +615,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  const setMode = useCallback(
-    (nextMode: DataMode) => {
-      if (nextMode === 'synced' && !profileRef.current.householdPin) {
-        setShowOnboardingModal(true);
-        return;
-      }
-      setSyncError(null);
-      setModeState(nextMode);
-      try {
-        localStorage.setItem(MODE_STORAGE_KEY, nextMode);
-      } catch {
-        // ignore
-      }
+  const setMode = useCallback((nextMode: DataMode) => {
+    if (nextMode === 'synced' && !profileRef.current.householdPin) {
+      setShowOnboardingModal(true);
+      return;
+    }
+    setSyncError(null);
+    setModeState(nextMode);
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const persistDemoBundle = useCallback(
+    (overrides?: {
+      vehicles?: Vehicle[];
+      expenses?: Expense[];
+      trips?: Trip[];
+      tireSets?: TireSet[];
+      tireEvents?: TireEvent[];
+      maintenancePlans?: MaintenancePlanItem[];
+      attachments?: Attachment[];
+    }) => {
+      saveDemoState(
+        overrides?.vehicles ?? vehiclesRef.current,
+        overrides?.expenses ?? expensesRef.current,
+        overrides?.trips ?? tripsRef.current,
+        overrides?.tireSets ?? tireSetsRef.current,
+        overrides?.tireEvents ?? tireEventsRef.current,
+        overrides?.maintenancePlans ?? maintenancePlansRef.current,
+        overrides?.attachments ?? attachmentsRef.current
+      );
     },
     []
   );
@@ -458,7 +661,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localTireSets,
       localTireEvents,
       localPlans,
+      localAttachments,
       localBlobs,
+      localPendingAttBlobs,
       localDeletes,
     ] = await Promise.all([
       getAllVehiclesLocal(),
@@ -467,19 +672,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       getAllTireSetsLocal(),
       getAllTireEventsLocal(),
       getAllMaintenancePlansLocal(),
+      getAllAttachmentsLocal(),
       getAllReceiptBlobsLocal(),
+      getAllPendingAttachmentBlobsLocal(),
       getAllPendingDeletesLocal(),
     ]);
 
     const blobExpenseIds = new Set(localBlobs.map((b) => b.expenseId));
+    const pendingAttIds = new Set(localPendingAttBlobs.map((b) => b.attachmentId));
+
+    const hydratedAttachments = [...localAttachments]
+      .map((a) => ({ ...a, hasLocalBlob: pendingAttIds.has(a.id) }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const expenseAttCounts = new Set(
+      hydratedAttachments.filter((a) => a.entityType === 'expense').map((a) => a.entityId)
+    );
+
     const hydratedExpenses = sortExpensesDesc(
       localExpenses.map((e) => ({
         ...e,
-        hasLocalReceipt: blobExpenseIds.has(e.id),
+        hasLocalReceipt: blobExpenseIds.has(e.id) || expenseAttCounts.has(e.id),
       }))
     );
 
-    const pendingVehCount = localVehicles.filter((v) => v.syncStatus === 'pending').length;
+    const normalizedVehicles = localVehicles.map((v) => ({
+      ...v,
+      vehicleType: v.vehicleType || ('vehicle' as const),
+    }));
+
+    const pendingVehCount = normalizedVehicles.filter((v) => v.syncStatus === 'pending').length;
     const pendingTripCount = localTrips.filter((t) => t.syncStatus === 'pending').length;
     const pendingTireSetCount = localTireSets.filter((s) => s.syncStatus === 'pending').length;
     const pendingTireEventCount = localTireEvents.filter((ev) => ev.syncStatus === 'pending').length;
@@ -496,18 +718,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pendingPlanCount +
       pendingExpIds.size +
       extraBlobCount +
+      localPendingAttBlobs.length +
       localDeletes.length;
 
-    setVehicles(localVehicles);
+    setVehicles(normalizedVehicles);
     setExpenses(hydratedExpenses);
     setTrips(sortTripsDesc(localTrips));
     setTireSets(localTireSets);
     setTireEvents(sortTireEventsDesc(localTireEvents));
     setMaintenancePlans(sortMaintenancePlans(localPlans));
+    setAttachments(hydratedAttachments);
     setPendingCount(totalPending);
   }, []);
 
-  // Core Push-Before-Pull Sync Engine
+  // Core Push-Before-Pull Sync Engine with Optimistic Concurrency & Tombstones
   const runSync = useCallback(
     async (options?: { silent?: boolean; overridePin?: string; overrideHouseholdId?: string }) => {
       const pin = (options?.overridePin ?? profileRef.current.householdPin).trim();
@@ -527,6 +751,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       syncInFlightRef.current = true;
       setIsSyncing(true);
       setSyncError(null);
+
+      const detectedConflicts: SyncConflict[] = [];
 
       try {
         // Verify PIN & ensure active household name is fresh
@@ -561,6 +787,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               await deleteTireEventRemote(pin, item.id);
             } else if (item.entityType === 'maintenancePlan') {
               await deleteMaintenancePlanRemote(pin, item.id);
+            } else if (item.entityType === 'attachment') {
+              await deleteAttachmentRemote(pin, item.id);
             }
             await removePendingDeleteLocal(item.key);
           } catch (err) {
@@ -572,141 +800,240 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
-        // 2. Upload pending receipt blobs to R2 & attach receiptKey to local expenses
-        const pendingBlobs = await getAllReceiptBlobsLocal();
-        if (pendingBlobs.length > 0) {
-          const currentExpenses = await getAllExpensesLocal();
-          const expById = new Map(currentExpenses.map((e) => [e.id, e]));
-
-          for (const rec of pendingBlobs) {
-            const linkedExp = expById.get(rec.expenseId);
-            if (!linkedExp) {
-              // Expense was deleted before upload; clean up orphaned blob
-              await deleteReceiptBlobLocal(rec.expenseId);
-              continue;
-            }
-            const uploaded = await uploadReceiptRemote(
-              pin,
-              rec.expenseId,
-              rec.blob,
-              rec.fileName,
-              linkedExp.date
-            );
-            const updatedExp: Expense = {
-              ...linkedExp,
-              receiptKey: uploaded.receiptKey,
-              receiptMimeType: uploaded.receiptMimeType,
-              hasLocalReceipt: false,
-              syncStatus: 'pending',
-              updatedAt: new Date().toISOString(),
-            };
-            await putExpenseLocal(updatedExp);
-            await deleteReceiptBlobLocal(rec.expenseId);
-            expById.set(updatedExp.id, updatedExp);
-          }
-        }
-
-        // 3. Push pending vehicles (50/batch)
+        // 2. Push pending vehicles (50/batch)
         const localVehicles = await getAllVehiclesLocal();
         const pendingVehicles = localVehicles.filter((v) => v.syncStatus === 'pending');
         for (let i = 0; i < pendingVehicles.length; i += BATCH_CHUNK_SIZE) {
           const chunk = pendingVehicles.slice(i, i + BATCH_CHUNK_SIZE);
-          await upsertVehiclesRemote(pin, chunk);
-          await putVehiclesBulkLocal(
-            chunk.map((v) => ({
+          const res = await upsertVehiclesRemote(pin, chunk);
+          const syncedSet = new Set(res.syncedIds);
+          const syncedChunk = chunk
+            .filter((v) => syncedSet.has(v.id))
+            .map((v) => ({
               ...v,
               householdId: verified.householdId,
+              version: res.updatedVersions[v.id] ?? v.version ?? 1,
               syncStatus: 'synced' as const,
-            }))
-          );
+            }));
+          if (syncedChunk.length > 0) await putVehiclesBulkLocal(syncedChunk);
+          for (const c of res.conflicts) {
+            const localRec = chunk.find((v) => v.id === c.id);
+            detectedConflicts.push({
+              ...c,
+              localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+            });
+          }
         }
 
-        // 4. Push pending trips (50/batch)
+        // 3. Push pending trips (50/batch)
         const localTrips = await getAllTripsLocal();
         const pendingTrips = localTrips.filter((t) => t.syncStatus === 'pending');
         for (let i = 0; i < pendingTrips.length; i += BATCH_CHUNK_SIZE) {
           const chunk = pendingTrips.slice(i, i + BATCH_CHUNK_SIZE);
-          await upsertTripsRemote(pin, chunk);
-          await putTripsBulkLocal(
-            chunk.map((t) => ({
+          const res = await upsertTripsRemote(pin, chunk);
+          const syncedSet = new Set(res.syncedIds);
+          const syncedChunk = chunk
+            .filter((t) => syncedSet.has(t.id))
+            .map((t) => ({
               ...t,
               householdId: verified.householdId,
+              version: res.updatedVersions[t.id] ?? t.version ?? 1,
               syncStatus: 'synced' as const,
-            }))
-          );
+            }));
+          if (syncedChunk.length > 0) await putTripsBulkLocal(syncedChunk);
+          for (const c of res.conflicts) {
+            const localRec = chunk.find((t) => t.id === c.id);
+            detectedConflicts.push({
+              ...c,
+              localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+            });
+          }
         }
 
-        // 5. Push pending expenses (50/batch)
+        // 4. Push pending expenses (50/batch)
         const localExpenses = await getAllExpensesLocal();
         const pendingExpenses = localExpenses.filter((e) => e.syncStatus === 'pending');
         for (let i = 0; i < pendingExpenses.length; i += BATCH_CHUNK_SIZE) {
           const chunk = pendingExpenses.slice(i, i + BATCH_CHUNK_SIZE);
-          await upsertExpensesRemote(pin, chunk);
-          await putExpensesBulkLocal(
-            chunk.map((e) => ({
+          const res = await upsertExpensesRemote(pin, chunk);
+          const syncedSet = new Set(res.syncedIds);
+          const syncedChunk = chunk
+            .filter((e) => syncedSet.has(e.id))
+            .map((e) => ({
               ...e,
               householdId: verified.householdId,
+              version: res.updatedVersions[e.id] ?? e.version ?? 1,
               syncStatus: 'synced' as const,
-            }))
-          );
+            }));
+          if (syncedChunk.length > 0) await putExpensesBulkLocal(syncedChunk);
+          for (const c of res.conflicts) {
+            const localRec = chunk.find((e) => e.id === c.id);
+            detectedConflicts.push({
+              ...c,
+              localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+            });
+          }
         }
 
-        // 5b. Push pending tire sets & tire events (50/batch)
+        // 5. Push pending tire sets & tire events (50/batch)
         const localTireSets = await getAllTireSetsLocal();
         const pendingTireSets = localTireSets.filter((s) => s.syncStatus === 'pending');
         for (let i = 0; i < pendingTireSets.length; i += BATCH_CHUNK_SIZE) {
           const chunk = pendingTireSets.slice(i, i + BATCH_CHUNK_SIZE);
-          await upsertTiresRemote(pin, { tireSets: chunk });
-          await putTireSetsBulkLocal(
-            chunk.map((s) => ({
+          const res = await upsertTiresRemote(pin, { tireSets: chunk });
+          const syncedSet = new Set(res.syncedSetIds);
+          const syncedChunk = chunk
+            .filter((s) => syncedSet.has(s.id))
+            .map((s) => ({
               ...s,
               householdId: verified.householdId,
+              version: res.updatedSetVersions[s.id] ?? s.version ?? 1,
               syncStatus: 'synced' as const,
-            }))
-          );
+            }));
+          if (syncedChunk.length > 0) await putTireSetsBulkLocal(syncedChunk);
+          for (const c of res.conflicts) {
+            const localRec = chunk.find((s) => s.id === c.id);
+            detectedConflicts.push({
+              ...c,
+              localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+            });
+          }
         }
 
         const localTireEvents = await getAllTireEventsLocal();
         const pendingTireEvents = localTireEvents.filter((ev) => ev.syncStatus === 'pending');
         for (let i = 0; i < pendingTireEvents.length; i += BATCH_CHUNK_SIZE) {
           const chunk = pendingTireEvents.slice(i, i + BATCH_CHUNK_SIZE);
-          await upsertTiresRemote(pin, { tireEvents: chunk });
-          await putTireEventsBulkLocal(
-            chunk.map((ev) => ({
+          const res = await upsertTiresRemote(pin, { tireEvents: chunk });
+          const syncedSet = new Set(res.syncedEventIds);
+          const syncedChunk = chunk
+            .filter((ev) => syncedSet.has(ev.id))
+            .map((ev) => ({
               ...ev,
               householdId: verified.householdId,
               syncStatus: 'synced' as const,
-            }))
-          );
+            }));
+          if (syncedChunk.length > 0) await putTireEventsBulkLocal(syncedChunk);
         }
 
-        // 5c. Push pending manufacturer maintenance plans (50/batch)
+        // 6. Push pending manufacturer maintenance plans (50/batch)
         const localPlans = await getAllMaintenancePlansLocal();
         const pendingPlans = localPlans.filter((p) => p.syncStatus === 'pending');
         for (let i = 0; i < pendingPlans.length; i += BATCH_CHUNK_SIZE) {
           const chunk = pendingPlans.slice(i, i + BATCH_CHUNK_SIZE);
-          await upsertMaintenancePlansRemote(pin, chunk);
-          await putMaintenancePlansBulkLocal(
-            chunk.map((p) => ({
+          const res = await upsertMaintenancePlansRemote(pin, chunk);
+          const syncedSet = new Set(res.syncedIds);
+          const syncedChunk = chunk
+            .filter((p) => syncedSet.has(p.id))
+            .map((p) => ({
               ...p,
               householdId: verified.householdId,
+              version: res.updatedVersions[p.id] ?? p.version ?? 1,
               syncStatus: 'synced' as const,
-            }))
-          );
+            }));
+          if (syncedChunk.length > 0) await putMaintenancePlansBulkLocal(syncedChunk);
+          for (const c of res.conflicts) {
+            const localRec = chunk.find((p) => p.id === c.id);
+            detectedConflicts.push({
+              ...c,
+              localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+            });
+          }
         }
 
-        // 6. Pull fresh canonical state from D1 and merge with any mid-sync local pending items
-        const [remoteVehicles, remoteTrips, remoteExpenses, remoteTires, remotePlans] =
-          await Promise.all([
-            fetchVehiclesRemote(pin),
-            fetchTripsRemote(pin),
-            fetchExpensesRemote(pin),
-            fetchTiresRemote(pin).catch(() => ({
-              tireSets: [] as TireSet[],
-              tireEvents: [] as TireEvent[],
-            })),
-            fetchMaintenancePlansRemote(pin).catch(() => [] as MaintenancePlanItem[]),
-          ]);
+        // 7. Upload pending polymorphic attachment blobs (parents now exist on server)
+        const pendingAttBlobs = await getAllPendingAttachmentBlobsLocal();
+        for (const rec of pendingAttBlobs) {
+          try {
+            const uploaded = await uploadAttachmentRemote(
+              pin,
+              rec.entityType,
+              rec.entityId,
+              rec.blob,
+              rec.fileName,
+              rec.date,
+              rec.attachmentId
+            );
+            await putAttachmentLocal({
+              ...uploaded,
+              hasLocalBlob: false,
+              syncStatus: 'synced',
+            });
+            await deletePendingAttachmentBlobLocal(rec.attachmentId);
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 404) {
+              // Parent record was deleted before attachment uploaded
+              await deleteAttachmentLocal(rec.attachmentId);
+            } else {
+              throw err;
+            }
+          }
+        }
+
+        // 7b. Upload any legacy receiptBlobs queued from v1
+        const legacyBlobs = await getAllReceiptBlobsLocal();
+        if (legacyBlobs.length > 0) {
+          const currentExpenses = await getAllExpensesLocal();
+          const expById = new Map(currentExpenses.map((e) => [e.id, e]));
+          for (const rec of legacyBlobs) {
+            const linkedExp = expById.get(rec.expenseId);
+            if (!linkedExp) {
+              await deleteReceiptBlobLocal(rec.expenseId);
+              continue;
+            }
+            try {
+              const uploaded = await uploadReceiptRemote(
+                pin,
+                rec.expenseId,
+                rec.blob,
+                rec.fileName,
+                linkedExp.date
+              );
+              if (uploaded.attachment) {
+                await putAttachmentLocal({
+                  ...uploaded.attachment,
+                  hasLocalBlob: false,
+                  syncStatus: 'synced',
+                });
+              }
+              await deleteReceiptBlobLocal(rec.expenseId);
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 404) {
+                await deleteReceiptBlobLocal(rec.expenseId);
+              } else {
+                throw err;
+              }
+            }
+          }
+        }
+
+        // 8. Pull fresh canonical state & tombstones from D1
+        const [
+          remoteVehiclesRes,
+          remoteTripsRes,
+          remoteExpensesRes,
+          remoteTiresRes,
+          remotePlansRes,
+          remoteAttachmentsRes,
+        ] = await Promise.all([
+          fetchVehiclesRemote(pin),
+          fetchTripsRemote(pin),
+          fetchExpensesRemote(pin),
+          fetchTiresRemote(pin).catch(() => ({
+            tireSets: [] as TireSet[],
+            tireEvents: [] as TireEvent[],
+            deletedTireSetIds: [] as string[],
+            deletedTireEventIds: [] as string[],
+          })),
+          fetchMaintenancePlansRemote(pin).catch(() => ({
+            records: [] as MaintenancePlanItem[],
+            deletedIds: [] as string[],
+          })),
+          fetchAttachmentsRemote(pin).catch(() => ({
+            records: [] as Attachment[],
+            deletedIds: [] as string[],
+          })),
+        ]);
 
         const [
           afterVehicles,
@@ -715,8 +1042,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           afterTireSets,
           afterTireEvents,
           afterPlans,
+          afterAttachments,
           remainingDeletes,
           remainingBlobs,
+          remainingAttBlobs,
         ] = await Promise.all([
           getAllVehiclesLocal(),
           getAllTripsLocal(),
@@ -724,35 +1053,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           getAllTireSetsLocal(),
           getAllTireEventsLocal(),
           getAllMaintenancePlansLocal(),
+          getAllAttachmentsLocal(),
           getAllPendingDeletesLocal(),
           getAllReceiptBlobsLocal(),
+          getAllPendingAttachmentBlobsLocal(),
         ]);
 
         const deleteKeys = new Set(remainingDeletes.map((d) => d.key));
         const blobSet = new Set(remainingBlobs.map((b) => b.expenseId));
+        const pendingAttBlobIds = new Set(remainingAttBlobs.map((b) => b.attachmentId));
+
+        // Honor remote tombstones + cascade local trailer/trip references
+        const deletedVehicleIds = new Set(remoteVehiclesRes.deletedIds);
+        for (const vid of deletedVehicleIds) {
+          const localMatch = afterVehicles.find((v) => v.id === vid);
+          if (localMatch?.vehicleType === 'trailer') {
+            await clearTrailerReferencesLocal(vid);
+          }
+          await deleteVehicleLocal(vid);
+        }
+
+        const deletedTripIds = new Set(remoteTripsRes.deletedIds);
+        for (const tid of deletedTripIds) {
+          await clearTripReferencesLocal(tid);
+          await deleteTripLocal(tid);
+        }
+
+        for (const eid of remoteExpensesRes.deletedIds) {
+          await deleteExpenseLocal(eid);
+        }
+        for (const sid of remoteTiresRes.deletedTireSetIds) {
+          await deleteTireSetLocal(sid);
+        }
+        for (const evId of remoteTiresRes.deletedTireEventIds) {
+          await deleteTireEventLocal(evId);
+        }
+        for (const pid of remotePlansRes.deletedIds) {
+          await deleteMaintenancePlanLocal(pid);
+        }
+        for (const aid of remoteAttachmentsRes.deletedIds) {
+          await deleteAttachmentLocal(aid);
+        }
 
         // Merge vehicles
+        const remoteVehicles = remoteVehiclesRes.records;
         const remoteVehicleIds = new Set(remoteVehicles.map((v) => v.id));
         const pendingVehicleIds = new Set(
           afterVehicles.filter((v) => v.syncStatus === 'pending').map((v) => v.id)
         );
         for (const lv of afterVehicles) {
           if (lv.syncStatus === 'synced' && !remoteVehicleIds.has(lv.id)) {
+            if (lv.vehicleType === 'trailer') await clearTrailerReferencesLocal(lv.id);
             await deleteVehicleLocal(lv.id);
           }
         }
         const vehiclesToWrite = remoteVehicles
           .filter((rv) => !pendingVehicleIds.has(rv.id) && !deleteKeys.has(`vehicle:${rv.id}`))
-          .map((rv) => ({ ...rv, syncStatus: 'synced' as const }));
+          .map((rv) => ({
+            ...rv,
+            vehicleType: rv.vehicleType || ('vehicle' as const),
+            syncStatus: 'synced' as const,
+          }));
         await putVehiclesBulkLocal(vehiclesToWrite);
 
         // Merge trips
+        const remoteTrips = remoteTripsRes.records;
         const remoteTripIds = new Set(remoteTrips.map((t) => t.id));
         const pendingTripIds = new Set(
           afterTrips.filter((t) => t.syncStatus === 'pending').map((t) => t.id)
         );
         for (const lt of afterTrips) {
           if (lt.syncStatus === 'synced' && !remoteTripIds.has(lt.id)) {
+            await clearTripReferencesLocal(lt.id);
             await deleteTripLocal(lt.id);
           }
         }
@@ -762,6 +1134,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await putTripsBulkLocal(tripsToWrite);
 
         // Merge expenses
+        const remoteExpenses = remoteExpensesRes.records;
         const remoteExpenseIds = new Set(remoteExpenses.map((e) => e.id));
         const pendingExpenseIds = new Set(
           afterExpenses.filter((e) => e.syncStatus === 'pending').map((e) => e.id)
@@ -781,7 +1154,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await putExpensesBulkLocal(expensesToWrite);
 
         // Merge tire sets
-        const remoteTireSetIds = new Set(remoteTires.tireSets.map((s) => s.id));
+        const remoteTireSetIds = new Set(remoteTiresRes.tireSets.map((s) => s.id));
         const pendingTireSetIds = new Set(
           afterTireSets.filter((s) => s.syncStatus === 'pending').map((s) => s.id)
         );
@@ -790,13 +1163,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             await deleteTireSetLocal(ls.id);
           }
         }
-        const tireSetsToWrite = remoteTires.tireSets
+        const tireSetsToWrite = remoteTiresRes.tireSets
           .filter((rs) => !pendingTireSetIds.has(rs.id) && !deleteKeys.has(`tireSet:${rs.id}`))
           .map((rs) => ({ ...rs, syncStatus: 'synced' as const }));
         await putTireSetsBulkLocal(tireSetsToWrite);
 
         // Merge tire events
-        const remoteTireEventIds = new Set(remoteTires.tireEvents.map((ev) => ev.id));
+        const remoteTireEventIds = new Set(remoteTiresRes.tireEvents.map((ev) => ev.id));
         const pendingTireEventIds = new Set(
           afterTireEvents.filter((ev) => ev.syncStatus === 'pending').map((ev) => ev.id)
         );
@@ -805,12 +1178,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             await deleteTireEventLocal(le.id);
           }
         }
-        const tireEventsToWrite = remoteTires.tireEvents
+        const tireEventsToWrite = remoteTiresRes.tireEvents
           .filter((re) => !pendingTireEventIds.has(re.id) && !deleteKeys.has(`tireEvent:${re.id}`))
           .map((re) => ({ ...re, syncStatus: 'synced' as const }));
         await putTireEventsBulkLocal(tireEventsToWrite);
 
         // Merge manufacturer maintenance plans
+        const remotePlans = remotePlansRes.records;
         const remotePlanIds = new Set(remotePlans.map((p) => p.id));
         const pendingPlanIds = new Set(
           afterPlans.filter((p) => p.syncStatus === 'pending').map((p) => p.id)
@@ -825,10 +1199,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .map((rp) => ({ ...rp, syncStatus: 'synced' as const }));
         await putMaintenancePlansBulkLocal(plansToWrite);
 
+        // Merge polymorphic attachments
+        const remoteAttachments = remoteAttachmentsRes.records;
+        const remoteAttIds = new Set(remoteAttachments.map((a) => a.id));
+        for (const la of afterAttachments) {
+          if (la.syncStatus === 'synced' && !pendingAttBlobIds.has(la.id) && !remoteAttIds.has(la.id)) {
+            await deleteAttachmentLocal(la.id);
+          }
+        }
+        const attachmentsToWrite = remoteAttachments
+          .filter((ra) => !pendingAttBlobIds.has(ra.id) && !deleteKeys.has(`attachment:${ra.id}`))
+          .map((ra) => ({
+            ...ra,
+            hasLocalBlob: false,
+            syncStatus: 'synced' as const,
+          }));
+        await putAttachmentsBulkLocal(attachmentsToWrite);
+
         await refreshFromIndexedDb();
         setLastSyncedAt(new Date().toISOString());
 
-        if (!options?.silent) {
+        if (detectedConflicts.length > 0) {
+          setSyncConflicts((prev) => {
+            const map = new Map(prev.map((c) => [conflictKey(c), c]));
+            for (const c of detectedConflicts) map.set(conflictKey(c), c);
+            return Array.from(map.values());
+          });
+          pushToast(
+            `${detectedConflicts.length} version conflict${detectedConflicts.length === 1 ? '' : 's'} detected — review required.`,
+            'info'
+          );
+        } else if (!options?.silent) {
           pushToast(`Synced with ${verified.householdName}.`);
         }
       } catch (err) {
@@ -858,10 +1259,106 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [runSync]
   );
 
+  const resolveSyncConflict = useCallback(
+    async (conflict: SyncConflict, resolution: 'keep_local' | 'use_server') => {
+      const pin = profileRef.current.householdPin.trim();
+      const key = conflictKey(conflict);
+
+      if (resolution === 'use_server') {
+        const serverRec = conflict.serverRecord;
+        if (conflict.entityType === 'vehicle') {
+          await putVehicleLocal({ ...(serverRec as unknown as Vehicle), syncStatus: 'synced' });
+        } else if (conflict.entityType === 'trip') {
+          await putTripLocal({ ...(serverRec as unknown as Trip), syncStatus: 'synced' });
+        } else if (conflict.entityType === 'expense') {
+          await putExpenseLocal({ ...(serverRec as unknown as Expense), syncStatus: 'synced' });
+        } else if (conflict.entityType === 'tireSet') {
+          await putTireSetLocal({ ...(serverRec as unknown as TireSet), syncStatus: 'synced' });
+        } else if (conflict.entityType === 'maintenancePlan') {
+          await putMaintenancePlanLocal({
+            ...(serverRec as unknown as MaintenancePlanItem),
+            syncStatus: 'synced',
+          });
+        }
+        setSyncConflicts((prev) => prev.filter((c) => conflictKey(c) !== key));
+        await refreshFromIndexedDb();
+        pushToast('Kept latest server version.', 'info');
+        return;
+      }
+
+      // keep_local: force overwrite with server's latest version acknowledged
+      if (!pin) {
+        pushToast('Connect Household PIN before overwriting server version.', 'error');
+        return;
+      }
+
+      if (conflict.entityType === 'vehicle') {
+        const local = vehiclesRef.current.find((v) => v.id === conflict.id);
+        if (local) {
+          const res = await upsertVehiclesRemote(pin, [local], [conflict.id]);
+          await putVehicleLocal({
+            ...local,
+            version: res.updatedVersions[local.id] ?? conflict.serverVersion + 1,
+            syncStatus: 'synced',
+          });
+        }
+      } else if (conflict.entityType === 'trip') {
+        const local = tripsRef.current.find((t) => t.id === conflict.id);
+        if (local) {
+          const res = await upsertTripsRemote(pin, [local], [conflict.id]);
+          await putTripLocal({
+            ...local,
+            version: res.updatedVersions[local.id] ?? conflict.serverVersion + 1,
+            syncStatus: 'synced',
+          });
+        }
+      } else if (conflict.entityType === 'expense') {
+        const local = expensesRef.current.find((e) => e.id === conflict.id);
+        if (local) {
+          const res = await upsertExpensesRemote(pin, [local], [conflict.id]);
+          await putExpenseLocal({
+            ...local,
+            version: res.updatedVersions[local.id] ?? conflict.serverVersion + 1,
+            syncStatus: 'synced',
+          });
+        }
+      } else if (conflict.entityType === 'tireSet') {
+        const local = tireSetsRef.current.find((s) => s.id === conflict.id);
+        if (local) {
+          const res = await upsertTiresRemote(pin, {
+            tireSets: [local],
+            forceOverwriteIds: [conflict.id],
+          });
+          await putTireSetLocal({
+            ...local,
+            version: res.updatedSetVersions[local.id] ?? conflict.serverVersion + 1,
+            syncStatus: 'synced',
+          });
+        }
+      } else if (conflict.entityType === 'maintenancePlan') {
+        const local = maintenancePlansRef.current.find((p) => p.id === conflict.id);
+        if (local) {
+          const res = await upsertMaintenancePlansRemote(pin, [local], [conflict.id]);
+          await putMaintenancePlanLocal({
+            ...local,
+            version: res.updatedVersions[local.id] ?? conflict.serverVersion + 1,
+            syncStatus: 'synced',
+          });
+        }
+      }
+
+      setSyncConflicts((prev) => prev.filter((c) => conflictKey(c) !== key));
+      await refreshFromIndexedDb();
+      pushToast('Saved your local version to the server.');
+    },
+    [pushToast, refreshFromIndexedDb]
+  );
+
   // Load Demo Mode or IndexedDB state whenever mode changes
   useEffect(() => {
     if (mode === 'demo') {
       setSyncError(null);
+      setSyncConflicts([]);
       setPendingCount(0);
       setDataLoading(false);
       const {
@@ -871,6 +1368,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tireSets: demoTireSets,
         tireEvents: demoTireEvents,
         maintenancePlans: demoPlans,
+        attachments: demoAttachments,
       } = loadDemoState();
       setVehicles(demoVehicles);
       setExpenses(sortExpensesDesc(demoExpenses));
@@ -878,6 +1376,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setTireSets(demoTireSets);
       setTireEvents(sortTireEventsDesc(demoTireEvents));
       setMaintenancePlans(sortMaintenancePlans(demoPlans));
+      setAttachments(demoAttachments || []);
       return;
     }
 
@@ -941,7 +1440,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw new Error('Enter your Household PIN.');
       }
 
-      // Verify PIN with server first before wiping current local cache
       const verified = await verifyHouseholdPin(trimmedPin);
 
       const previousPin = profileRef.current.householdPin.trim();
@@ -950,7 +1448,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         Boolean(profileRef.current.householdId) &&
         profileRef.current.householdId !== verified.householdId;
 
-      // CRITICAL: Clear local IndexedDB before pulling new household's data so records never leak
       if (pinChanged || householdChanged) {
         await clearAllHouseholdIndexedDb();
         setVehicles([]);
@@ -959,6 +1456,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setTireSets([]);
         setTireEvents([]);
         setMaintenancePlans([]);
+        setAttachments([]);
+        setSyncConflicts([]);
         setPendingCount(0);
       }
 
@@ -1006,7 +1505,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const created = await createLocalPreviewHousehold(trimmedName, trimmedPin);
       setBootstrapStatus({ checked: true, supported: true, hasHouseholds: true });
 
-      // Clear IndexedDB before switching into the newly created household
       await clearAllHouseholdIndexedDb();
       setVehicles([]);
       setExpenses([]);
@@ -1014,6 +1512,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setTireSets([]);
       setTireEvents([]);
       setMaintenancePlans([]);
+      setAttachments([]);
+      setSyncConflicts([]);
       setPendingCount(0);
 
       const nextProfile: HouseholdProfile = {
@@ -1087,13 +1587,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore
     }
+    setSyncConflicts([]);
     setPendingCount(0);
     setLastSyncedAt(null);
     setSyncError(null);
     pushToast('Disconnected household & cleared local cache. Switched to Demo Mode.', 'info');
   }, [pushToast]);
 
-  // --- Receipt AI Scan & Viewer ---
+  // --- Receipt AI Scan & Polymorphic Attachments ---
   const scanReceipt = useCallback(async (file: File): Promise<ScannedReceiptData> => {
     if (!isOnlineRef.current) {
       throw new Error('Offline — AI scanning requires an internet connection.');
@@ -1105,11 +1606,133 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return scanReceiptRemote(pin, file);
   }, []);
 
+  const getEntityAttachments = useCallback(
+    (entityType: AttachmentEntityType, entityId: string): Attachment[] =>
+      attachments.filter((a) => a.entityType === entityType && a.entityId === entityId),
+    [attachments]
+  );
+
+  const uploadAttachment = useCallback(
+    async (
+      entityType: AttachmentEntityType,
+      entityId: string,
+      file: File,
+      date?: string
+    ): Promise<Attachment> => {
+      const now = new Date().toISOString();
+      const id = generateUuid();
+      const householdId =
+        modeRef.current === 'demo'
+          ? DEMO_HOUSEHOLD_ID
+          : profileRef.current.householdId || 'pending-household';
+
+      const nextAtt: Attachment = {
+        id,
+        householdId,
+        entityType,
+        entityId,
+        r2Key: '',
+        fileName: file.name || `attachment-${id.slice(0, 6)}`,
+        mimeType: file.type || 'application/octet-stream',
+        byteSize: file.size,
+        hasLocalBlob: true,
+        syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+        createdAt: now,
+      };
+
+      await putPendingAttachmentBlobLocal({
+        attachmentId: id,
+        entityType,
+        entityId,
+        fileName: nextAtt.fileName,
+        mimeType: nextAtt.mimeType,
+        date: date || now.slice(0, 10),
+        blob: file,
+        createdAt: now,
+      });
+
+      if (modeRef.current === 'demo') {
+        const nextList = [nextAtt, ...attachmentsRef.current];
+        attachmentsRef.current = nextList;
+        setAttachments(nextList);
+        persistDemoBundle({ attachments: nextList });
+        pushToast(`Attached "${nextAtt.fileName}".`);
+        return nextAtt;
+      }
+
+      await putAttachmentLocal(nextAtt);
+      await refreshFromIndexedDb();
+
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        void runSync({ silent: true });
+      }
+      return nextAtt;
+    },
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
+  );
+
+  const deleteAttachment = useCallback(
+    async (attachmentId: string) => {
+      await deletePendingAttachmentBlobLocal(attachmentId).catch(() => undefined);
+
+      if (modeRef.current === 'demo') {
+        const nextList = attachmentsRef.current.filter((a) => a.id !== attachmentId);
+        attachmentsRef.current = nextList;
+        setAttachments(nextList);
+        persistDemoBundle({ attachments: nextList });
+        pushToast('Attachment removed.', 'info');
+        return;
+      }
+
+      await deleteAttachmentLocal(attachmentId);
+      await putPendingDeleteLocal('attachment', attachmentId);
+      await refreshFromIndexedDb();
+
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        void runSync({ silent: true });
+      }
+      pushToast('Attachment removed.', 'info');
+    },
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
+  );
+
+  const loadAttachmentFile = useCallback(
+    async (
+      attachment: Attachment
+    ): Promise<{ blob: Blob; contentType: string; fileName: string }> => {
+      const local = await getPendingAttachmentBlobLocal(attachment.id);
+      if (local) {
+        return {
+          blob: local.blob,
+          contentType: local.mimeType || local.blob.type || 'application/octet-stream',
+          fileName: local.fileName || attachment.fileName,
+        };
+      }
+      const pin = profileRef.current.householdPin.trim();
+      if (!pin) {
+        throw new Error('Attachment file is not available locally.');
+      }
+      const remote = await fetchAttachmentBlobRemote(pin, attachment.id);
+      return {
+        blob: remote.blob,
+        contentType: remote.contentType,
+        fileName: attachment.fileName || `attachment-${attachment.id.slice(0, 6)}`,
+      };
+    },
+    []
+  );
+
   const loadReceiptForExpense = useCallback(
     async (
       expense: Expense
     ): Promise<{ blob: Blob; contentType: string; fileName: string }> => {
-      // 1. Check local IndexedDB receiptBlobs first (offline queue or Demo Mode attachment)
+      const linked = attachmentsRef.current.find(
+        (a) => a.entityType === 'expense' && a.entityId === expense.id
+      );
+      if (linked) {
+        return loadAttachmentFile(linked);
+      }
+
       const localBlob = await getReceiptBlobLocal(expense.id);
       if (localBlob) {
         return {
@@ -1119,9 +1742,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
 
-      // 2. Fetch from R2 via authenticated /api/receipts?expenseId=<id>
       const pin = profileRef.current.householdPin.trim();
-      if (!pin || !expense.receiptKey) {
+      if (!pin) {
         throw new Error('Receipt file is not available locally.');
       }
       const remote = await fetchReceiptRemote(pin, expense.id);
@@ -1132,16 +1754,64 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fileName: `rigstats-receipt-${expense.date}-${expense.id.slice(0, 6)}.${ext}`,
       };
     },
+    [loadAttachmentFile]
+  );
+
+  // --- Maintenance Expense -> Plan Auto-Sync helper ---
+  const syncMaintenancePlansForExpense = useCallback(
+    async (expense: Expense): Promise<MaintenancePlanItem[]> => {
+      if (
+        expense.type !== 'maintenance' ||
+        !expense.maintenancePlanIds ||
+        expense.maintenancePlanIds.length === 0
+      ) {
+        return maintenancePlansRef.current;
+      }
+
+      const now = new Date().toISOString();
+      const targetIds = new Set(expense.maintenancePlanIds);
+      const toUpdate: MaintenancePlanItem[] = [];
+
+      const nextPlans = maintenancePlansRef.current.map((item) => {
+        if (!targetIds.has(item.id) || item.vehicleId !== expense.vehicleId) return item;
+        const updated: MaintenancePlanItem = {
+          ...item,
+          lastDoneOdometer:
+            expense.odometer > 0
+              ? Math.max(expense.odometer, item.lastDoneOdometer || 0)
+              : item.lastDoneOdometer,
+          lastDoneDate: expense.date || item.lastDoneDate,
+          overrideNextDueOdometer: undefined,
+          overrideNextDueDate: undefined,
+          updatedAt: now,
+          syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+        };
+        toUpdate.push(updated);
+        return updated;
+      });
+
+      if (toUpdate.length === 0) return maintenancePlansRef.current;
+
+      if (modeRef.current === 'demo') {
+        maintenancePlansRef.current = nextPlans;
+        setMaintenancePlans(sortMaintenancePlans(nextPlans));
+      } else {
+        await putMaintenancePlansBulkLocal(toUpdate);
+      }
+
+      return nextPlans;
+    },
     []
   );
 
   // --- Expense CRUD ---
-  const sanitizeDraftMaintenanceFields = (draft: ExpenseDraft): ExpenseDraft => {
+  const sanitizeExpenseDraft = (draft: ExpenseDraft): ExpenseDraft => {
     const clean: ExpenseDraft = { ...draft };
     if (clean.type !== 'maintenance') {
       delete clean.nextDueOdometer;
       delete clean.nextDueDate;
       delete clean.warrantyExpires;
+      delete clean.maintenancePlanIds;
     } else {
       if (
         typeof clean.nextDueOdometer !== 'number' ||
@@ -1154,44 +1824,114 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       if (!clean.nextDueDate?.trim()) delete clean.nextDueDate;
       if (!clean.warrantyExpires?.trim()) delete clean.warrantyExpires;
+      if (clean.maintenancePlanIds && clean.maintenancePlanIds.length === 0) {
+        delete clean.maintenancePlanIds;
+      }
     }
+
+    if (clean.type !== 'fuel') {
+      delete clean.litres;
+      delete clean.pricePerLitre;
+      delete clean.pumpDiscountPerLitre;
+      delete clean.originalVolume;
+      delete clean.originalVolumeUnit;
+      delete clean.fuelGrade;
+      delete clean.isFullTank;
+      delete clean.missedFillUp;
+      delete clean.towing;
+      delete clean.isOffRoad;
+      delete clean.trailerId;
+    } else {
+      if (!clean.towing) {
+        delete clean.trailerId;
+      }
+      if (
+        typeof clean.pumpDiscountPerLitre !== 'number' ||
+        !Number.isFinite(clean.pumpDiscountPerLitre) ||
+        clean.pumpDiscountPerLitre <= 0
+      ) {
+        clean.pumpDiscountPerLitre = 0;
+      }
+      if (!clean.originalVolumeUnit) {
+        clean.originalVolumeUnit = 'L';
+      }
+    }
+
+    if (clean.currency === 'CAD') {
+      delete clean.originalTotalCost;
+      delete clean.exchangeRateToCad;
+    }
+
     return clean;
   };
 
   const addExpense = useCallback(
-    async (draft: ExpenseDraft, receiptFile?: File | null): Promise<string> => {
+    async (draft: ExpenseDraft, receiptFiles?: File | File[] | null): Promise<string> => {
       const now = new Date().toISOString();
       const id = generateUuid();
-      const cleanDraft = sanitizeDraftMaintenanceFields(draft);
+      const cleanDraft = sanitizeExpenseDraft(draft);
+      const files = normalizeFilesArg(receiptFiles);
 
       if (modeRef.current === 'demo') {
-        if (receiptFile) {
-          await putReceiptBlobLocal({
-            expenseId: id,
-            fileName: receiptFile.name,
-            mimeType: receiptFile.type || 'application/octet-stream',
-            year: cleanDraft.date.slice(0, 4) || String(new Date().getFullYear()),
-            blob: receiptFile,
-            createdAt: now,
-          });
-        }
         const next: Expense = {
           ...cleanDraft,
           id,
           householdId: DEMO_HOUSEHOLD_ID,
           submittedBy: cleanDraft.submittedBy || driverDisplayName,
-          hasLocalReceipt: Boolean(receiptFile),
-          receiptMimeType: receiptFile?.type || cleanDraft.receiptMimeType,
+          hasLocalReceipt: files.length > 0,
+          receiptMimeType: files[0]?.type || cleanDraft.receiptMimeType,
+          version: 1,
           syncStatus: 'synced',
           createdAt: now,
           updatedAt: now,
         };
-        setExpenses((prev) => {
-          const updated = sortExpensesDesc([next, ...prev]);
-          saveDemoState(vehicles, updated, trips, tireSets, tireEvents);
-          return updated;
+
+        const newAttachments: Attachment[] = [];
+        for (const f of files) {
+          const attId = generateUuid();
+          const att: Attachment = {
+            id: attId,
+            householdId: DEMO_HOUSEHOLD_ID,
+            entityType: 'expense',
+            entityId: id,
+            r2Key: '',
+            fileName: f.name || `receipt-${cleanDraft.date}`,
+            mimeType: f.type || 'application/octet-stream',
+            byteSize: f.size,
+            hasLocalBlob: true,
+            syncStatus: 'synced',
+            createdAt: now,
+          };
+          await putPendingAttachmentBlobLocal({
+            attachmentId: attId,
+            entityType: 'expense',
+            entityId: id,
+            fileName: att.fileName,
+            mimeType: att.mimeType,
+            date: cleanDraft.date,
+            blob: f,
+            createdAt: now,
+          });
+          newAttachments.push(att);
+        }
+
+        const nextPlans = await syncMaintenancePlansForExpense(next);
+        const nextExpenses = sortExpensesDesc([next, ...expensesRef.current]);
+        const nextAttachments = [...newAttachments, ...attachmentsRef.current];
+        expensesRef.current = nextExpenses;
+        attachmentsRef.current = nextAttachments;
+        setExpenses(nextExpenses);
+        setAttachments(nextAttachments);
+        persistDemoBundle({
+          expenses: nextExpenses,
+          maintenancePlans: nextPlans,
+          attachments: nextAttachments,
         });
-        pushToast(receiptFile ? 'Expense & receipt saved locally.' : 'Expense saved locally.');
+        pushToast(
+          files.length > 0
+            ? `Expense & ${files.length} attachment${files.length === 1 ? '' : 's'} saved locally.`
+            : 'Expense saved locally.'
+        );
         return id;
       }
 
@@ -1200,35 +1940,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id,
         householdId: profileRef.current.householdId || 'pending-household',
         submittedBy: cleanDraft.submittedBy || driverDisplayName,
-        hasLocalReceipt: Boolean(receiptFile),
-        receiptMimeType: receiptFile?.type || cleanDraft.receiptMimeType,
+        hasLocalReceipt: files.length > 0,
+        receiptMimeType: files[0]?.type || cleanDraft.receiptMimeType,
+        version: 1,
         syncStatus: 'pending',
         createdAt: now,
         updatedAt: now,
       };
 
       await putExpenseLocal(next);
-      if (receiptFile) {
-        await putReceiptBlobLocal({
-          expenseId: id,
-          fileName: receiptFile.name,
-          mimeType: receiptFile.type || 'application/octet-stream',
-          year: cleanDraft.date.slice(0, 4) || String(new Date().getFullYear()),
-          blob: receiptFile,
+      await syncMaintenancePlansForExpense(next);
+
+      for (const f of files) {
+        const attId = generateUuid();
+        const att: Attachment = {
+          id: attId,
+          householdId: next.householdId,
+          entityType: 'expense',
+          entityId: id,
+          r2Key: '',
+          fileName: f.name || `receipt-${cleanDraft.date}`,
+          mimeType: f.type || 'application/octet-stream',
+          byteSize: f.size,
+          hasLocalBlob: true,
+          syncStatus: 'pending',
+          createdAt: now,
+        };
+        await putAttachmentLocal(att);
+        await putPendingAttachmentBlobLocal({
+          attachmentId: attId,
+          entityType: 'expense',
+          entityId: id,
+          fileName: att.fileName,
+          mimeType: att.mimeType,
+          date: cleanDraft.date,
+          blob: f,
           createdAt: now,
         });
       }
+
       await refreshFromIndexedDb();
 
       if (isOnlineRef.current && profileRef.current.householdPin) {
-        pushToast(receiptFile ? 'Saved — uploading receipt & syncing…' : 'Saved — syncing…');
+        pushToast(files.length > 0 ? 'Saved — uploading attachments & syncing…' : 'Saved — syncing…');
         void runSync({ silent: true });
       } else {
         pushToast('Saved offline — queued in IndexedDB for sync.', 'info');
       }
       return id;
     },
-    [vehicles, trips, tireSets, tireEvents, driverDisplayName, pushToast, refreshFromIndexedDb, runSync]
+    [
+      driverDisplayName,
+      persistDemoBundle,
+      pushToast,
+      refreshFromIndexedDb,
+      runSync,
+      syncMaintenancePlansForExpense,
+    ]
   );
 
   const addExpensesBatch = useCallback(
@@ -1241,29 +2009,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (modeRef.current === 'demo') {
         const created: Expense[] = drafts.map((d) => ({
-          ...sanitizeDraftMaintenanceFields(d),
+          ...sanitizeExpenseDraft(d),
           id: generateUuid(),
           householdId: DEMO_HOUSEHOLD_ID,
           submittedBy: d.submittedBy || driverDisplayName,
+          version: 1,
           syncStatus: 'synced',
           createdAt: now,
           updatedAt: now,
         }));
         onProgress?.(created.length, created.length);
-        setExpenses((prev) => {
-          const merged = sortExpensesDesc([...created, ...prev]);
-          saveDemoState(vehicles, merged, trips, tireSets, tireEvents);
-          return merged;
-        });
+        const merged = sortExpensesDesc([...created, ...expensesRef.current]);
+        expensesRef.current = merged;
+        setExpenses(merged);
+        persistDemoBundle({ expenses: merged });
         pushToast(`Imported ${created.length} entries locally.`);
         return created.length;
       }
 
       const created: Expense[] = drafts.map((d) => ({
-        ...sanitizeDraftMaintenanceFields(d),
+        ...sanitizeExpenseDraft(d),
         id: generateUuid(),
         householdId: profileRef.current.householdId || 'pending-household',
         submittedBy: d.submittedBy || driverDisplayName,
+        version: 1,
         syncStatus: 'pending',
         createdAt: now,
         updatedAt: now,
@@ -1277,9 +2046,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let completed = 0;
         for (let i = 0; i < created.length; i += BATCH_CHUNK_SIZE) {
           const chunk = created.slice(i, i + BATCH_CHUNK_SIZE);
-          await upsertExpensesRemote(pin, chunk);
+          const res = await upsertExpensesRemote(pin, chunk);
+          const syncedSet = new Set(res.syncedIds);
           await putExpensesBulkLocal(
-            chunk.map((e) => ({ ...e, syncStatus: 'synced' as const }))
+            chunk
+              .filter((e) => syncedSet.has(e.id))
+              .map((e) => ({
+                ...e,
+                version: res.updatedVersions[e.id] ?? 1,
+                syncStatus: 'synced' as const,
+              }))
           );
           completed += chunk.length;
           onProgress?.(completed, created.length);
@@ -1294,21 +2070,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return created.length;
     },
-    [vehicles, trips, tireSets, tireEvents, driverDisplayName, pushToast, refreshFromIndexedDb]
+    [driverDisplayName, persistDemoBundle, pushToast, refreshFromIndexedDb]
   );
 
   const editExpense = useCallback(
-    async (expenseId: string, draft: ExpenseDraft, receiptFile?: File | null) => {
+    async (expenseId: string, draft: ExpenseDraft, receiptFiles?: File | File[] | null) => {
       const now = new Date().toISOString();
-      const cleanDraft = sanitizeDraftMaintenanceFields(draft);
+      const cleanDraft = sanitizeExpenseDraft(draft);
+      const files = normalizeFilesArg(receiptFiles);
 
       const applyEditedExpense = (base: Expense): Expense => {
         const next: Expense = {
           ...base,
           ...cleanDraft,
-          hasLocalReceipt: receiptFile ? true : base.hasLocalReceipt,
+          hasLocalReceipt: files.length > 0 ? true : base.hasLocalReceipt,
           receiptKey: base.receiptKey,
-          receiptMimeType: receiptFile?.type || cleanDraft.receiptMimeType || base.receiptMimeType,
+          receiptMimeType: files[0]?.type || cleanDraft.receiptMimeType || base.receiptMimeType,
           updatedAt: now,
         };
         if (!cleanDraft.tripId || (cleanDraft.type !== 'fuel' && cleanDraft.type !== 'operating')) {
@@ -1318,55 +2095,124 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           delete next.nextDueOdometer;
           delete next.nextDueDate;
           delete next.warrantyExpires;
+          delete next.maintenancePlanIds;
         } else {
           if (cleanDraft.nextDueOdometer === undefined) delete next.nextDueOdometer;
           if (!cleanDraft.nextDueDate) delete next.nextDueDate;
           if (!cleanDraft.warrantyExpires) delete next.warrantyExpires;
+          if (!cleanDraft.maintenancePlanIds || cleanDraft.maintenancePlanIds.length === 0) {
+            delete next.maintenancePlanIds;
+          }
+        }
+        if (cleanDraft.type !== 'fuel') {
+          delete next.litres;
+          delete next.pricePerLitre;
+          delete next.pumpDiscountPerLitre;
+          delete next.originalVolume;
+          delete next.originalVolumeUnit;
+          delete next.fuelGrade;
+          delete next.isFullTank;
+          delete next.missedFillUp;
+          delete next.towing;
+          delete next.isOffRoad;
+          delete next.trailerId;
+        } else if (!cleanDraft.towing) {
+          delete next.trailerId;
+        }
+        if (cleanDraft.currency === 'CAD') {
+          delete next.originalTotalCost;
+          delete next.exchangeRateToCad;
         }
         return next;
       };
 
+      const existing = expensesRef.current.find((e) => e.id === expenseId);
+      if (!existing) return;
+
+      const updatedExpense: Expense = {
+        ...applyEditedExpense(existing),
+        syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+      };
+
       if (modeRef.current === 'demo') {
-        if (receiptFile) {
-          await putReceiptBlobLocal({
-            expenseId,
-            fileName: receiptFile.name,
-            mimeType: receiptFile.type || 'application/octet-stream',
-            year: cleanDraft.date.slice(0, 4) || String(new Date().getFullYear()),
-            blob: receiptFile,
+        const newAttachments: Attachment[] = [];
+        for (const f of files) {
+          const attId = generateUuid();
+          const att: Attachment = {
+            id: attId,
+            householdId: DEMO_HOUSEHOLD_ID,
+            entityType: 'expense',
+            entityId: expenseId,
+            r2Key: '',
+            fileName: f.name || `receipt-${cleanDraft.date}`,
+            mimeType: f.type || 'application/octet-stream',
+            byteSize: f.size,
+            hasLocalBlob: true,
+            syncStatus: 'synced',
+            createdAt: now,
+          };
+          await putPendingAttachmentBlobLocal({
+            attachmentId: attId,
+            entityType: 'expense',
+            entityId: expenseId,
+            fileName: att.fileName,
+            mimeType: att.mimeType,
+            date: cleanDraft.date,
+            blob: f,
             createdAt: now,
           });
+          newAttachments.push(att);
         }
-        setExpenses((prev) => {
-          const updated = sortExpensesDesc(
-            prev.map((e) => (e.id !== expenseId ? e : applyEditedExpense(e)))
-          );
-          saveDemoState(vehicles, updated, trips, tireSets, tireEvents);
-          return updated;
+
+        const nextPlans = await syncMaintenancePlansForExpense(updatedExpense);
+        const nextExpenses = sortExpensesDesc(
+          expensesRef.current.map((e) => (e.id === expenseId ? updatedExpense : e))
+        );
+        const nextAttachments = [...newAttachments, ...attachmentsRef.current];
+        expensesRef.current = nextExpenses;
+        attachmentsRef.current = nextAttachments;
+        setExpenses(nextExpenses);
+        setAttachments(nextAttachments);
+        persistDemoBundle({
+          expenses: nextExpenses,
+          maintenancePlans: nextPlans,
+          attachments: nextAttachments,
         });
         pushToast('Expense updated.');
         return;
       }
 
-      const existing = expenses.find((e) => e.id === expenseId);
-      if (!existing) return;
+      await putExpenseLocal(updatedExpense);
+      await syncMaintenancePlansForExpense(updatedExpense);
 
-      const updated: Expense = {
-        ...applyEditedExpense(existing),
-        syncStatus: 'pending',
-      };
-
-      await putExpenseLocal(updated);
-      if (receiptFile) {
-        await putReceiptBlobLocal({
-          expenseId,
-          fileName: receiptFile.name,
-          mimeType: receiptFile.type || 'application/octet-stream',
-          year: cleanDraft.date.slice(0, 4) || String(new Date().getFullYear()),
-          blob: receiptFile,
+      for (const f of files) {
+        const attId = generateUuid();
+        const att: Attachment = {
+          id: attId,
+          householdId: updatedExpense.householdId,
+          entityType: 'expense',
+          entityId: expenseId,
+          r2Key: '',
+          fileName: f.name || `receipt-${cleanDraft.date}`,
+          mimeType: f.type || 'application/octet-stream',
+          byteSize: f.size,
+          hasLocalBlob: true,
+          syncStatus: 'pending',
+          createdAt: now,
+        };
+        await putAttachmentLocal(att);
+        await putPendingAttachmentBlobLocal({
+          attachmentId: attId,
+          entityType: 'expense',
+          entityId: expenseId,
+          fileName: att.fileName,
+          mimeType: att.mimeType,
+          date: cleanDraft.date,
+          blob: f,
           createdAt: now,
         });
       }
+
       await refreshFromIndexedDb();
 
       if (isOnlineRef.current && profileRef.current.householdPin) {
@@ -1376,22 +2222,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Updated offline — queued for sync.', 'info');
       }
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [
+      persistDemoBundle,
+      pushToast,
+      refreshFromIndexedDb,
+      runSync,
+      syncMaintenancePlansForExpense,
+    ]
   );
 
   const removeExpense = useCallback(
     async (expenseId: string) => {
+      const linkedAtts = attachmentsRef.current.filter(
+        (a) => a.entityType === 'expense' && a.entityId === expenseId
+      );
+
       if (modeRef.current === 'demo') {
         await deleteReceiptBlobLocal(expenseId).catch(() => undefined);
-        setExpenses((prev) => {
-          const updated = prev.filter((e) => e.id !== expenseId);
-          saveDemoState(vehicles, updated, trips, tireSets, tireEvents);
-          return updated;
-        });
+        for (const a of linkedAtts) {
+          await deletePendingAttachmentBlobLocal(a.id).catch(() => undefined);
+        }
+        const nextExpenses = expensesRef.current.filter((e) => e.id !== expenseId);
+        const nextAttachments = attachmentsRef.current.filter(
+          (a) => !(a.entityType === 'expense' && a.entityId === expenseId)
+        );
+        expensesRef.current = nextExpenses;
+        attachmentsRef.current = nextAttachments;
+        setExpenses(nextExpenses);
+        setAttachments(nextAttachments);
+        persistDemoBundle({ expenses: nextExpenses, attachments: nextAttachments });
         pushToast('Expense deleted.', 'info');
         return;
       }
 
+      for (const a of linkedAtts) {
+        await deleteAttachmentLocal(a.id);
+      }
       await deleteExpenseLocal(expenseId);
       await putPendingDeleteLocal('expense', expenseId);
       await refreshFromIndexedDb();
@@ -1403,37 +2269,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Deleted locally — will sync removal when online.', 'info');
       }
     },
-    [vehicles, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
-  // --- Vehicle CRUD ---
+  // --- Vehicle & Trailer CRUD ---
   const addVehicle = useCallback(
-    async (draft: VehicleDraft) => {
+    async (draft: VehicleDraft): Promise<string> => {
       const now = new Date().toISOString();
       const id = generateUuid();
+      const normalizedDraft: VehicleDraft = {
+        ...draft,
+        vehicleType: draft.vehicleType || 'vehicle',
+      };
 
       if (modeRef.current === 'demo') {
         const next: Vehicle = {
-          ...draft,
+          ...normalizedDraft,
           id,
           householdId: DEMO_HOUSEHOLD_ID,
+          version: 1,
           syncStatus: 'synced',
           createdAt: now,
           updatedAt: now,
         };
-        setVehicles((prev) => {
-          const updated = [...prev, next];
-          saveDemoState(updated, expenses, trips, tireSets, tireEvents);
-          return updated;
-        });
+        const updated = [...vehiclesRef.current, next];
+        vehiclesRef.current = updated;
+        setVehicles(updated);
+        persistDemoBundle({ vehicles: updated });
         pushToast(`Added ${draft.name}.`);
-        return;
+        return id;
       }
 
       const next: Vehicle = {
-        ...draft,
+        ...normalizedDraft,
         id,
         householdId: profileRef.current.householdId || 'pending-household',
+        version: 1,
         syncStatus: 'pending',
         createdAt: now,
         updatedAt: now,
@@ -1447,8 +2318,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         pushToast(`Added ${draft.name} offline — queued for sync.`, 'info');
       }
+      return id;
     },
-    [expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const editVehicle = useCallback(
@@ -1456,18 +2328,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const now = new Date().toISOString();
 
       if (modeRef.current === 'demo') {
-        setVehicles((prev) => {
-          const updated = prev.map((v) =>
-            v.id === vehicleId ? { ...v, ...draft, updatedAt: now } : v
-          );
-          saveDemoState(updated, expenses, trips, tireSets, tireEvents);
-          return updated;
-        });
-        pushToast('Vehicle updated.');
+        const updated = vehiclesRef.current.map((v) =>
+          v.id === vehicleId ? { ...v, ...draft, updatedAt: now } : v
+        );
+        vehiclesRef.current = updated;
+        setVehicles(updated);
+        persistDemoBundle({ vehicles: updated });
+        pushToast('Fleet asset updated.');
         return;
       }
 
-      const existing = vehicles.find((v) => v.id === vehicleId);
+      const existing = vehiclesRef.current.find((v) => v.id === vehicleId);
       if (!existing) return;
 
       const updated: Vehicle = {
@@ -1480,39 +2351,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await refreshFromIndexedDb();
 
       if (isOnlineRef.current && profileRef.current.householdPin) {
-        pushToast('Vehicle updated — syncing…');
+        pushToast('Fleet asset updated — syncing…');
         void runSync({ silent: true });
       } else {
-        pushToast('Vehicle updated offline — queued for sync.', 'info');
+        pushToast('Fleet asset updated offline — queued for sync.', 'info');
       }
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const removeVehicle = useCallback(
     async (vehicleId: string) => {
+      const target = vehiclesRef.current.find((v) => v.id === vehicleId);
+      const isTrailer = target?.vehicleType === 'trailer';
+      const linkedAtts = attachmentsRef.current.filter(
+        (a) => a.entityType === 'vehicle' && a.entityId === vehicleId
+      );
+
       if (modeRef.current === 'demo') {
-        setVehicles((prev) => {
-          const updated = prev.filter((v) => v.id !== vehicleId);
-          saveDemoState(updated, expenses, trips, tireSets, tireEvents);
-          return updated;
+        for (const a of linkedAtts) {
+          await deletePendingAttachmentBlobLocal(a.id).catch(() => undefined);
+        }
+        const nextVehicles = vehiclesRef.current.filter((v) => v.id !== vehicleId);
+        const nextAttachments = attachmentsRef.current.filter(
+          (a) => !(a.entityType === 'vehicle' && a.entityId === vehicleId)
+        );
+        let nextTrips = tripsRef.current;
+        let nextExpenses = expensesRef.current;
+        if (isTrailer) {
+          nextTrips = tripsRef.current.map((t) =>
+            t.trailerId === vehicleId ? { ...t, trailerId: undefined } : t
+          );
+          nextExpenses = expensesRef.current.map((e) =>
+            e.trailerId === vehicleId ? { ...e, trailerId: undefined } : e
+          );
+        }
+        vehiclesRef.current = nextVehicles;
+        tripsRef.current = nextTrips;
+        expensesRef.current = nextExpenses;
+        attachmentsRef.current = nextAttachments;
+        setVehicles(nextVehicles);
+        setTrips(nextTrips);
+        setExpenses(nextExpenses);
+        setAttachments(nextAttachments);
+        persistDemoBundle({
+          vehicles: nextVehicles,
+          trips: nextTrips,
+          expenses: nextExpenses,
+          attachments: nextAttachments,
         });
-        pushToast('Vehicle removed.', 'info');
+        pushToast(isTrailer ? 'Trailer removed.' : 'Vehicle removed.', 'info');
         return;
       }
 
+      if (isTrailer) {
+        await clearTrailerReferencesLocal(vehicleId);
+      }
+      for (const a of linkedAtts) {
+        await deleteAttachmentLocal(a.id);
+      }
       await deleteVehicleLocal(vehicleId);
       await putPendingDeleteLocal('vehicle', vehicleId);
       await refreshFromIndexedDb();
 
       if (isOnlineRef.current && profileRef.current.householdPin) {
-        pushToast('Vehicle removed.', 'info');
+        pushToast(isTrailer ? 'Trailer removed.' : 'Vehicle removed.', 'info');
         void runSync({ silent: true });
       } else {
-        pushToast('Vehicle removed locally — queued for sync.', 'info');
+        pushToast('Removed locally — queued for sync.', 'info');
       }
     },
-    [expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   // --- Trip CRUD & Batch Assignment ---
@@ -1526,15 +2435,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...draft,
           id,
           householdId: DEMO_HOUSEHOLD_ID,
+          version: 1,
           syncStatus: 'synced',
           createdAt: now,
           updatedAt: now,
         };
-        setTrips((prev) => {
-          const updated = sortTripsDesc([next, ...prev]);
-          saveDemoState(vehicles, expenses, updated, tireSets, tireEvents);
-          return updated;
-        });
+        const updated = sortTripsDesc([next, ...tripsRef.current]);
+        tripsRef.current = updated;
+        setTrips(updated);
+        persistDemoBundle({ trips: updated });
         pushToast(`Created trip "${draft.name}".`);
         return id;
       }
@@ -1543,6 +2452,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...draft,
         id,
         householdId: profileRef.current.householdId || 'pending-household',
+        version: 1,
         syncStatus: 'pending',
         createdAt: now,
         updatedAt: now,
@@ -1558,54 +2468,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return id;
     },
-    [vehicles, expenses, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const editTrip = useCallback(
     async (tripId: string, draft: Partial<TripDraft>) => {
       const now = new Date().toISOString();
 
+      const mergeTrip = (t: Trip, syncStatus: 'synced' | 'pending'): Trip => {
+        const merged: Trip = { ...t, ...draft, syncStatus, updatedAt: now };
+        if ('endDate' in draft && !draft.endDate) delete merged.endDate;
+        if ('startOdometer' in draft && draft.startOdometer === undefined) {
+          delete merged.startOdometer;
+        }
+        if ('endOdometer' in draft && draft.endOdometer === undefined) {
+          delete merged.endOdometer;
+        }
+        if ('trailerId' in draft && !draft.trailerId) {
+          delete merged.trailerId;
+        }
+        if ('waypointsJson' in draft && !draft.waypointsJson) {
+          delete merged.waypointsJson;
+        }
+        return merged;
+      };
+
       if (modeRef.current === 'demo') {
-        setTrips((prev) => {
-          const updated = sortTripsDesc(
-            prev.map((t) => {
-              if (t.id !== tripId) return t;
-              const merged: Trip = { ...t, ...draft, updatedAt: now };
-              if ('endDate' in draft && !draft.endDate) delete merged.endDate;
-              if ('startOdometer' in draft && draft.startOdometer === undefined) {
-                delete merged.startOdometer;
-              }
-              if ('endOdometer' in draft && draft.endOdometer === undefined) {
-                delete merged.endOdometer;
-              }
-              return merged;
-            })
-          );
-          saveDemoState(vehicles, expenses, updated, tireSets, tireEvents);
-          return updated;
-        });
+        const updated = sortTripsDesc(
+          tripsRef.current.map((t) => (t.id === tripId ? mergeTrip(t, 'synced') : t))
+        );
+        tripsRef.current = updated;
+        setTrips(updated);
+        persistDemoBundle({ trips: updated });
         pushToast('Trip updated.');
         return;
       }
 
-      const existing = trips.find((t) => t.id === tripId);
+      const existing = tripsRef.current.find((t) => t.id === tripId);
       if (!existing) return;
 
-      const merged: Trip = {
-        ...existing,
-        ...draft,
-        syncStatus: 'pending',
-        updatedAt: now,
-      };
-      if ('endDate' in draft && !draft.endDate) delete merged.endDate;
-      if ('startOdometer' in draft && draft.startOdometer === undefined) {
-        delete merged.startOdometer;
-      }
-      if ('endOdometer' in draft && draft.endOdometer === undefined) {
-        delete merged.endOdometer;
-      }
-
-      await putTripLocal(merged);
+      await putTripLocal(mergeTrip(existing, 'pending'));
       await refreshFromIndexedDb();
 
       if (isOnlineRef.current && profileRef.current.householdPin) {
@@ -1615,37 +2517,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Trip updated offline — queued for sync.', 'info');
       }
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const removeTrip = useCallback(
     async (tripId: string) => {
-      const now = new Date().toISOString();
+      const linkedAtts = attachmentsRef.current.filter(
+        (a) => a.entityType === 'trip' && a.entityId === tripId
+      );
 
       if (modeRef.current === 'demo') {
-        const nextTrips = trips.filter((t) => t.id !== tripId);
-        const nextExpenses = expenses.map((e) => {
+        for (const a of linkedAtts) {
+          await deletePendingAttachmentBlobLocal(a.id).catch(() => undefined);
+        }
+        const nextTrips = tripsRef.current.filter((t) => t.id !== tripId);
+        const nextExpenses = expensesRef.current.map((e) => {
           if (e.tripId !== tripId) return e;
           const copy = { ...e };
           delete copy.tripId;
           return copy;
         });
+        const nextAttachments = attachmentsRef.current.filter(
+          (a) => !(a.entityType === 'trip' && a.entityId === tripId)
+        );
+        tripsRef.current = nextTrips;
+        expensesRef.current = nextExpenses;
+        attachmentsRef.current = nextAttachments;
         setTrips(nextTrips);
         setExpenses(nextExpenses);
-        saveDemoState(vehicles, nextExpenses, nextTrips, tireSets, tireEvents);
+        setAttachments(nextAttachments);
+        persistDemoBundle({
+          trips: nextTrips,
+          expenses: nextExpenses,
+          attachments: nextAttachments,
+        });
         pushToast('Trip deleted. Linked expenses kept in ledger.', 'info');
         return;
       }
 
-      const linked = expenses.filter((e) => e.tripId === tripId);
-      if (linked.length > 0) {
-        await putExpensesBulkLocal(
-          linked.map((e) => {
-            const copy: Expense = { ...e, syncStatus: 'pending', updatedAt: now };
-            delete copy.tripId;
-            return copy;
-          })
-        );
+      await clearTripReferencesLocal(tripId);
+      for (const a of linkedAtts) {
+        await deleteAttachmentLocal(a.id);
       }
       await deleteTripLocal(tripId);
       await putPendingDeleteLocal('trip', tripId);
@@ -1658,7 +2570,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Trip deleted offline — queued for sync.', 'info');
       }
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const assignExpensesToTrip = useCallback(
@@ -1668,20 +2580,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const idSet = new Set(expenseIds);
 
       if (modeRef.current === 'demo') {
-        setExpenses((prev) => {
-          const updated = prev.map((e) =>
-            idSet.has(e.id) ? { ...e, tripId, updatedAt: now } : e
-          );
-          saveDemoState(vehicles, updated, trips, tireSets, tireEvents);
-          return updated;
-        });
+        const updated = expensesRef.current.map((e) =>
+          idSet.has(e.id) ? { ...e, tripId, updatedAt: now } : e
+        );
+        expensesRef.current = updated;
+        setExpenses(updated);
+        persistDemoBundle({ expenses: updated });
         pushToast(
           `Assigned ${expenseIds.length} record${expenseIds.length === 1 ? '' : 's'} to trip.`
         );
         return expenseIds.length;
       }
 
-      const targets = expenses.filter((e) => idSet.has(e.id));
+      const targets = expensesRef.current.filter((e) => idSet.has(e.id));
       await putExpensesBulkLocal(
         targets.map((e) => ({ ...e, tripId, syncStatus: 'pending', updatedAt: now }))
       );
@@ -1693,7 +2604,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pushToast(`Assigned ${targets.length} record${targets.length === 1 ? '' : 's'} to trip.`);
       return targets.length;
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const unassignExpenseFromTrip = useCallback(
@@ -1701,21 +2612,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const now = new Date().toISOString();
 
       if (modeRef.current === 'demo') {
-        setExpenses((prev) => {
-          const updated = prev.map((e) => {
-            if (e.id !== expenseId) return e;
-            const copy: Expense = { ...e, updatedAt: now };
-            delete copy.tripId;
-            return copy;
-          });
-          saveDemoState(vehicles, updated, trips, tireSets, tireEvents);
-          return updated;
+        const updated = expensesRef.current.map((e) => {
+          if (e.id !== expenseId) return e;
+          const copy: Expense = { ...e, updatedAt: now };
+          delete copy.tripId;
+          return copy;
         });
+        expensesRef.current = updated;
+        setExpenses(updated);
+        persistDemoBundle({ expenses: updated });
         pushToast('Removed stop from trip.', 'info');
         return;
       }
 
-      const target = expenses.find((e) => e.id === expenseId);
+      const target = expensesRef.current.find((e) => e.id === expenseId);
       if (!target) return;
 
       const copy: Expense = { ...target, syncStatus: 'pending', updatedAt: now };
@@ -1728,7 +2638,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       pushToast('Removed stop from trip.', 'info');
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   // --- Seasonal Tire Sets & Changeover / Rotation Events CRUD ---
@@ -1742,15 +2652,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...draft,
           id,
           householdId: DEMO_HOUSEHOLD_ID,
+          version: 1,
           syncStatus: 'synced',
           createdAt: now,
           updatedAt: now,
         };
-        setTireSets((prev) => {
-          const updated = [...prev, next];
-          saveDemoState(vehicles, expenses, trips, updated, tireEvents);
-          return updated;
-        });
+        const updated = [...tireSetsRef.current, next];
+        tireSetsRef.current = updated;
+        setTireSets(updated);
+        persistDemoBundle({ tireSets: updated });
         pushToast(`Added tire set "${draft.name}".`);
         return id;
       }
@@ -1759,6 +2669,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...draft,
         id,
         householdId: profileRef.current.householdId || 'pending-household',
+        version: 1,
         syncStatus: 'pending',
         createdAt: now,
         updatedAt: now,
@@ -1774,35 +2685,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return id;
     },
-    [vehicles, expenses, trips, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const editTireSet = useCallback(
     async (tireSetId: string, draft: Partial<TireSetDraft>) => {
       const now = new Date().toISOString();
+      const existing = tireSetsRef.current.find((s) => s.id === tireSetId);
+      if (!existing) return;
+
+      const updatedSet: TireSet = {
+        ...existing,
+        ...draft,
+        syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+        updatedAt: now,
+      };
+
+      // If user edited installedDate / installedTime / installedOdometer, sync latest mount event too
+      const installChanged =
+        'installedOdometer' in draft || 'installedDate' in draft || 'installedTime' in draft;
+      let updatedMountEvent: TireEvent | null = null;
+      if (installChanged) {
+        const latestMount = sortTireEventsDesc(
+          tireEventsRef.current.filter(
+            (ev) => ev.tireSetId === tireSetId && ev.eventType === 'mount'
+          )
+        )[0];
+        if (latestMount) {
+          updatedMountEvent = {
+            ...latestMount,
+            date: updatedSet.installedDate || latestMount.date,
+            time: updatedSet.installedTime ?? latestMount.time,
+            odometer:
+              typeof updatedSet.installedOdometer === 'number' && updatedSet.installedOdometer >= 0
+                ? Math.round(updatedSet.installedOdometer)
+                : latestMount.odometer,
+            syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+            updatedAt: now,
+          };
+        }
+      }
 
       if (modeRef.current === 'demo') {
-        setTireSets((prev) => {
-          const updated = prev.map((s) =>
-            s.id === tireSetId ? { ...s, ...draft, updatedAt: now } : s
-          );
-          saveDemoState(vehicles, expenses, trips, updated, tireEvents);
-          return updated;
-        });
+        const nextSets = tireSetsRef.current.map((s) => (s.id === tireSetId ? updatedSet : s));
+        const nextEvents = updatedMountEvent
+          ? sortTireEventsDesc(
+              tireEventsRef.current.map((ev) =>
+                ev.id === updatedMountEvent!.id ? updatedMountEvent! : ev
+              )
+            )
+          : tireEventsRef.current;
+        tireSetsRef.current = nextSets;
+        tireEventsRef.current = nextEvents;
+        setTireSets(nextSets);
+        setTireEvents(nextEvents);
+        persistDemoBundle({ tireSets: nextSets, tireEvents: nextEvents });
         pushToast('Tire set updated.');
         return;
       }
 
-      const existing = tireSets.find((s) => s.id === tireSetId);
-      if (!existing) return;
-
-      const updated: TireSet = {
-        ...existing,
-        ...draft,
-        syncStatus: 'pending',
-        updatedAt: now,
-      };
-      await putTireSetLocal(updated);
+      await putTireSetLocal(updatedSet);
+      if (updatedMountEvent) {
+        await putTireEventLocal(updatedMountEvent);
+      }
       await refreshFromIndexedDb();
 
       if (isOnlineRef.current && profileRef.current.householdPin) {
@@ -1812,22 +2757,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Tire set updated offline — queued for sync.', 'info');
       }
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const removeTireSet = useCallback(
     async (tireSetId: string) => {
+      const linkedAtts = attachmentsRef.current.filter(
+        (a) => a.entityType === 'tire_set' && a.entityId === tireSetId
+      );
+
       if (modeRef.current === 'demo') {
-        const nextSets = tireSets.filter((s) => s.id !== tireSetId);
-        const nextEvents = tireEvents.filter((ev) => ev.tireSetId !== tireSetId);
+        for (const a of linkedAtts) {
+          await deletePendingAttachmentBlobLocal(a.id).catch(() => undefined);
+        }
+        const nextSets = tireSetsRef.current.filter((s) => s.id !== tireSetId);
+        const nextEvents = tireEventsRef.current.filter((ev) => ev.tireSetId !== tireSetId);
+        const nextAttachments = attachmentsRef.current.filter(
+          (a) => !(a.entityType === 'tire_set' && a.entityId === tireSetId)
+        );
+        tireSetsRef.current = nextSets;
+        tireEventsRef.current = nextEvents;
+        attachmentsRef.current = nextAttachments;
         setTireSets(nextSets);
         setTireEvents(nextEvents);
-        saveDemoState(vehicles, expenses, trips, nextSets, nextEvents);
+        setAttachments(nextAttachments);
+        persistDemoBundle({
+          tireSets: nextSets,
+          tireEvents: nextEvents,
+          attachments: nextAttachments,
+        });
         pushToast('Tire set removed.', 'info');
         return;
       }
 
-      const linkedEvents = tireEvents.filter((ev) => ev.tireSetId === tireSetId);
+      for (const a of linkedAtts) {
+        await deleteAttachmentLocal(a.id);
+      }
+      const linkedEvents = tireEventsRef.current.filter((ev) => ev.tireSetId === tireSetId);
       for (const ev of linkedEvents) {
         await deleteTireEventLocal(ev.id);
       }
@@ -1842,7 +2808,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Tire set removed offline — queued for sync.', 'info');
       }
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const addTireEvent = useCallback(
@@ -1860,6 +2826,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? 'stored'
           : undefined);
 
+      const updateSetFields = (s: TireSet, syncStatus: 'synced' | 'pending'): TireSet => {
+        if (s.id !== draft.tireSetId) return s;
+        const next: TireSet = { ...s, syncStatus, updatedAt: now };
+        if (nextStatus) next.status = nextStatus;
+        if (draft.eventType === 'mount') {
+          next.installedDate = draft.date;
+          if (draft.time) next.installedTime = draft.time;
+          next.installedOdometer = Math.round(draft.odometer);
+        }
+        return next;
+      };
+
       if (modeRef.current === 'demo') {
         const nextEvent: TireEvent = {
           ...draft,
@@ -1870,15 +2848,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           createdAt: now,
           updatedAt: now,
         };
-        const updatedEvents = sortTireEventsDesc([nextEvent, ...tireEvents]);
-        const updatedSets = nextStatus
-          ? tireSets.map((s) =>
-              s.id === draft.tireSetId ? { ...s, status: nextStatus, updatedAt: now } : s
-            )
-          : tireSets;
+        const updatedEvents = sortTireEventsDesc([nextEvent, ...tireEventsRef.current]);
+        const updatedSets =
+          nextStatus || draft.eventType === 'mount'
+            ? tireSetsRef.current.map((s) => updateSetFields(s, 'synced'))
+            : tireSetsRef.current;
+        tireEventsRef.current = updatedEvents;
+        tireSetsRef.current = updatedSets;
         setTireEvents(updatedEvents);
-        if (nextStatus) setTireSets(updatedSets);
-        saveDemoState(vehicles, expenses, trips, updatedSets, updatedEvents);
+        setTireSets(updatedSets);
+        persistDemoBundle({ tireSets: updatedSets, tireEvents: updatedEvents });
         pushToast('Tire event logged.');
         return id;
       }
@@ -1894,15 +2873,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       await putTireEventLocal(nextEvent);
 
-      if (nextStatus) {
-        const existingSet = tireSets.find((s) => s.id === draft.tireSetId);
-        if (existingSet && existingSet.status !== nextStatus) {
-          await putTireSetLocal({
-            ...existingSet,
-            status: nextStatus,
-            syncStatus: 'pending',
-            updatedAt: now,
-          });
+      if (nextStatus || draft.eventType === 'mount') {
+        const existingSet = tireSetsRef.current.find((s) => s.id === draft.tireSetId);
+        if (existingSet) {
+          await putTireSetLocal(updateSetFields(existingSet, 'pending'));
         }
       }
 
@@ -1916,25 +2890,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return id;
     },
-    [
-      vehicles,
-      expenses,
-      trips,
-      tireSets,
-      tireEvents,
-      driverDisplayName,
-      pushToast,
-      refreshFromIndexedDb,
-      runSync,
-    ]
+    [driverDisplayName, persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const removeTireEvent = useCallback(
     async (eventId: string) => {
       if (modeRef.current === 'demo') {
-        const nextEvents = tireEvents.filter((ev) => ev.id !== eventId);
+        const nextEvents = tireEventsRef.current.filter((ev) => ev.id !== eventId);
+        tireEventsRef.current = nextEvents;
         setTireEvents(nextEvents);
-        saveDemoState(vehicles, expenses, trips, tireSets, nextEvents);
+        persistDemoBundle({ tireEvents: nextEvents });
         pushToast('Tire log entry deleted.', 'info');
         return;
       }
@@ -1950,7 +2915,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Tire log entry deleted offline — queued for sync.', 'info');
       }
     },
-    [vehicles, expenses, trips, tireSets, tireEvents, pushToast, refreshFromIndexedDb, runSync]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const performSeasonalTireSwap = useCallback(
@@ -1976,7 +2941,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const syncStatus = modeRef.current === 'demo' ? ('synced' as const) : ('pending' as const);
 
       if (input.removeSetId) {
-        const outgoing = tireSets.find((s) => s.id === input.removeSetId);
+        const outgoing = tireSetsRef.current.find((s) => s.id === input.removeSetId);
         if (outgoing) {
           setsToUpdate.push({
             ...outgoing,
@@ -2008,11 +2973,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      const incoming = tireSets.find((s) => s.id === input.mountSetId);
+      const incoming = tireSetsRef.current.find((s) => s.id === input.mountSetId);
       if (incoming) {
         setsToUpdate.push({
           ...incoming,
           status: 'mounted',
+          installedDate: input.date,
+          installedTime: baseTime,
+          installedOdometer: Math.round(input.odometer),
           syncStatus,
           updatedAt: now,
         });
@@ -2036,11 +3004,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (modeRef.current === 'demo') {
         const updatedMap = new Map(setsToUpdate.map((s) => [s.id, s]));
-        const nextSets = tireSets.map((s) => updatedMap.get(s.id) ?? s);
-        const nextEvents = sortTireEventsDesc([...eventsToCreate, ...tireEvents]);
+        const nextSets = tireSetsRef.current.map((s) => updatedMap.get(s.id) ?? s);
+        const nextEvents = sortTireEventsDesc([...eventsToCreate, ...tireEventsRef.current]);
+        tireSetsRef.current = nextSets;
+        tireEventsRef.current = nextEvents;
         setTireSets(nextSets);
         setTireEvents(nextEvents);
-        saveDemoState(vehicles, expenses, trips, nextSets, nextEvents);
+        persistDemoBundle({ tireSets: nextSets, tireEvents: nextEvents });
         pushToast('Seasonal tire changeover recorded.');
         return;
       }
@@ -2056,17 +3026,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Seasonal tire swap saved offline — queued for sync.', 'info');
       }
     },
-    [
-      vehicles,
-      expenses,
-      trips,
-      tireSets,
-      tireEvents,
-      driverDisplayName,
-      pushToast,
-      refreshFromIndexedDb,
-      runSync,
-    ]
+    [driverDisplayName, persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   // --- Manufacturer Maintenance Plans CRUD ---
@@ -2080,13 +3040,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...draft,
           id,
           householdId: DEMO_HOUSEHOLD_ID,
+          version: 1,
           syncStatus: 'synced',
           createdAt: now,
           updatedAt: now,
         };
-        const nextPlans = sortMaintenancePlans([...maintenancePlans, nextItem]);
+        const nextPlans = sortMaintenancePlans([...maintenancePlansRef.current, nextItem]);
+        maintenancePlansRef.current = nextPlans;
         setMaintenancePlans(nextPlans);
-        saveDemoState(vehicles, expenses, trips, tireSets, tireEvents, nextPlans);
+        persistDemoBundle({ maintenancePlans: nextPlans });
         pushToast(`Added "${draft.title}" to maintenance plan.`);
         return id;
       }
@@ -2095,6 +3057,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...draft,
         id,
         householdId: profileRef.current.householdId || 'pending-household',
+        version: 1,
         syncStatus: 'pending',
         createdAt: now,
         updatedAt: now,
@@ -2110,23 +3073,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return id;
     },
-    [
-      vehicles,
-      expenses,
-      trips,
-      tireSets,
-      tireEvents,
-      maintenancePlans,
-      pushToast,
-      refreshFromIndexedDb,
-      runSync,
-    ]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const editMaintenancePlanItem = useCallback(
     async (itemId: string, draft: Partial<MaintenancePlanItemDraft>) => {
       const now = new Date().toISOString();
-      const existing = maintenancePlans.find((p) => p.id === itemId);
+      const existing = maintenancePlansRef.current.find((p) => p.id === itemId);
       if (!existing) return;
 
       const updated: MaintenancePlanItem = {
@@ -2138,10 +3091,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (modeRef.current === 'demo') {
         const nextPlans = sortMaintenancePlans(
-          maintenancePlans.map((p) => (p.id === itemId ? updated : p))
+          maintenancePlansRef.current.map((p) => (p.id === itemId ? updated : p))
         );
+        maintenancePlansRef.current = nextPlans;
         setMaintenancePlans(nextPlans);
-        saveDemoState(vehicles, expenses, trips, tireSets, tireEvents, nextPlans);
+        persistDemoBundle({ maintenancePlans: nextPlans });
         pushToast('Maintenance plan item updated.');
         return;
       }
@@ -2156,25 +3110,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Plan update saved offline — queued for sync.', 'info');
       }
     },
-    [
-      vehicles,
-      expenses,
-      trips,
-      tireSets,
-      tireEvents,
-      maintenancePlans,
-      pushToast,
-      refreshFromIndexedDb,
-      runSync,
-    ]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const removeMaintenancePlanItem = useCallback(
     async (itemId: string) => {
       if (modeRef.current === 'demo') {
-        const nextPlans = maintenancePlans.filter((p) => p.id !== itemId);
+        const nextPlans = maintenancePlansRef.current.filter((p) => p.id !== itemId);
+        maintenancePlansRef.current = nextPlans;
         setMaintenancePlans(nextPlans);
-        saveDemoState(vehicles, expenses, trips, tireSets, tireEvents, nextPlans);
+        persistDemoBundle({ maintenancePlans: nextPlans });
         pushToast('Maintenance item removed.', 'info');
         return;
       }
@@ -2190,17 +3135,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushToast('Maintenance item removed offline — queued for sync.', 'info');
       }
     },
-    [
-      vehicles,
-      expenses,
-      trips,
-      tireSets,
-      tireEvents,
-      maintenancePlans,
-      pushToast,
-      refreshFromIndexedDb,
-      runSync,
-    ]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const applyMaintenancePreset = useCallback(
@@ -2212,7 +3147,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const now = new Date().toISOString();
       const replaceExisting = options?.replaceExisting !== false;
       const preserveCustomItems = options?.preserveCustomItems === true;
-      const existingForVehicle = maintenancePlans.filter((p) => p.vehicleId === vehicleId);
+      const existingForVehicle = maintenancePlansRef.current.filter(
+        (p) => p.vehicleId === vehicleId
+      );
       const toRemove = replaceExisting
         ? existingForVehicle.filter((p) => (preserveCustomItems ? Boolean(p.presetId) : true))
         : [];
@@ -2238,16 +3175,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notes: tpl.notes,
         isEnabled: true,
         sortOrder: startOrder + idx,
+        version: 1,
         syncStatus,
         createdAt: now,
         updatedAt: now,
       }));
 
       if (modeRef.current === 'demo') {
-        const remaining = maintenancePlans.filter((p) => !toRemoveIds.has(p.id));
+        const remaining = maintenancePlansRef.current.filter((p) => !toRemoveIds.has(p.id));
         const nextPlans = sortMaintenancePlans([...remaining, ...created]);
+        maintenancePlansRef.current = nextPlans;
         setMaintenancePlans(nextPlans);
-        saveDemoState(vehicles, expenses, trips, tireSets, tireEvents, nextPlans);
+        persistDemoBundle({ maintenancePlans: nextPlans });
         pushToast(
           preserveCustomItems && keptForVehicle.length > 0
             ? `Switched to ${preset.name} (${created.length} intervals; kept ${keptForVehicle.length} custom).`
@@ -2273,35 +3212,337 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return created.length;
     },
-    [
-      vehicles,
-      expenses,
-      trips,
-      tireSets,
-      tireEvents,
-      maintenancePlans,
-      pushToast,
-      refreshFromIndexedDb,
-      runSync,
-    ]
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
+  );
+
+  // --- Backup JSON Export & Legacy v1 -> v2 Restore ---
+  const exportHouseholdBackupJson = useCallback((): string => {
+    const payload = {
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      mode: modeRef.current,
+      householdName: profileRef.current.householdName || 'RigStats Demo',
+      vehicles: vehiclesRef.current,
+      trips: tripsRef.current,
+      expenses: expensesRef.current,
+      tireSets: tireSetsRef.current,
+      tireEvents: tireEventsRef.current,
+      maintenancePlans: maintenancePlansRef.current,
+      attachments: attachmentsRef.current,
+    };
+    return JSON.stringify(payload, null, 2);
+  }, []);
+
+  const importHouseholdBackupJson = useCallback(
+    async (rawJson: string): Promise<BackupImportResult> => {
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      } catch {
+        throw new Error('Invalid JSON file. Please choose a valid RigStats backup file.');
+      }
+
+      const now = new Date().toISOString();
+      const targetHouseholdId =
+        modeRef.current === 'demo'
+          ? DEMO_HOUSEHOLD_ID
+          : profileRef.current.householdId || 'pending-household';
+      const targetSyncStatus =
+        modeRef.current === 'demo' ? ('synced' as const) : ('pending' as const);
+
+      const rawVehicles = Array.isArray(parsed.vehicles) ? (parsed.vehicles as Partial<Vehicle>[]) : [];
+      const rawTrips = Array.isArray(parsed.trips) ? (parsed.trips as Partial<Trip>[]) : [];
+      const rawExpenses = Array.isArray(parsed.expenses) ? (parsed.expenses as Partial<Expense>[]) : [];
+      const rawTireSets = Array.isArray(parsed.tireSets) ? (parsed.tireSets as Partial<TireSet>[]) : [];
+      const rawTireEvents = Array.isArray(parsed.tireEvents)
+        ? (parsed.tireEvents as Partial<TireEvent>[])
+        : [];
+      const rawPlans = Array.isArray(parsed.maintenancePlans)
+        ? (parsed.maintenancePlans as Partial<MaintenancePlanItem>[])
+        : [];
+
+      const migratedVehicles: Vehicle[] = rawVehicles
+        .filter((v) => v && typeof v.name === 'string')
+        .map((v) => ({
+          id: v.id || generateUuid(),
+          householdId: targetHouseholdId,
+          vehicleType: v.vehicleType === 'trailer' ? 'trailer' : 'vehicle',
+          name: v.name!,
+          year: Number(v.year) || new Date().getFullYear(),
+          make: v.make || '',
+          model: v.model || '',
+          fuelType: v.fuelType || 'Regular',
+          fuelTankCapacityLitres:
+            typeof v.fuelTankCapacityLitres === 'number' ? v.fuelTankCapacityLitres : undefined,
+          color: v.color || '#87968D',
+          initialOdometer: Number(v.initialOdometer) || 0,
+          initialOdometerDate: v.initialOdometerDate,
+          purchaseDate: v.purchaseDate,
+          purchasePrice: typeof v.purchasePrice === 'number' ? v.purchasePrice : undefined,
+          purchaseCurrency: v.purchaseCurrency === 'USD' ? 'USD' : 'CAD',
+          purchaseDealer: v.purchaseDealer,
+          vin: v.vin,
+          licensePlate: v.licensePlate,
+          isActive: v.isActive !== false,
+          version: Number(v.version) || 1,
+          syncStatus: targetSyncStatus,
+          createdAt: v.createdAt || now,
+          updatedAt: now,
+        }));
+
+      const migratedTrips: Trip[] = rawTrips
+        .filter((t) => t && typeof t.name === 'string' && typeof t.vehicleId === 'string')
+        .map((t) => ({
+          id: t.id || generateUuid(),
+          householdId: targetHouseholdId,
+          vehicleId: t.vehicleId!,
+          trailerId: t.trailerId,
+          name: t.name!,
+          category: t.category || 'road_trip',
+          status:
+            t.status === 'planned' || t.status === 'completed' ? t.status : 'active',
+          startDate: t.startDate || now.slice(0, 10),
+          endDate: t.endDate,
+          startOdometer: typeof t.startOdometer === 'number' ? t.startOdometer : undefined,
+          endOdometer: typeof t.endOdometer === 'number' ? t.endOdometer : undefined,
+          towing: Boolean(t.towing),
+          isOffRoad: Boolean(t.isOffRoad),
+          waypointsJson: t.waypointsJson,
+          notes: t.notes || '',
+          version: Number(t.version) || 1,
+          syncStatus: targetSyncStatus,
+          createdAt: t.createdAt || now,
+          updatedAt: now,
+        }));
+
+      const migratedExpenses: Expense[] = rawExpenses
+        .filter((e) => e && typeof e.vehicleId === 'string' && typeof e.date === 'string')
+        .map((e) => ({
+          id: e.id || generateUuid(),
+          householdId: targetHouseholdId,
+          vehicleId: e.vehicleId!,
+          tripId: e.tripId,
+          date: e.date!,
+          time: e.time,
+          type:
+            e.type === 'maintenance' || e.type === 'insurance' || e.type === 'operating'
+              ? e.type
+              : 'fuel',
+          subCategory: e.subCategory,
+          odometer: Number(e.odometer) || 0,
+          totalCost: Number(e.totalCost) || 0,
+          currency: e.currency === 'USD' ? 'USD' : 'CAD',
+          originalTotalCost:
+            typeof e.originalTotalCost === 'number' ? e.originalTotalCost : undefined,
+          exchangeRateToCad:
+            typeof e.exchangeRateToCad === 'number' ? e.exchangeRateToCad : undefined,
+          vendor: e.vendor || '',
+          brand: e.brand,
+          latitude: typeof e.latitude === 'number' ? e.latitude : undefined,
+          longitude: typeof e.longitude === 'number' ? e.longitude : undefined,
+          coverageMonths: typeof e.coverageMonths === 'number' ? e.coverageMonths : undefined,
+          nextDueOdometer: typeof e.nextDueOdometer === 'number' ? e.nextDueOdometer : undefined,
+          nextDueDate: e.nextDueDate,
+          warrantyExpires: e.warrantyExpires,
+          maintenancePlanIds: Array.isArray(e.maintenancePlanIds)
+            ? e.maintenancePlanIds
+            : undefined,
+          litres: typeof e.litres === 'number' ? e.litres : undefined,
+          pricePerLitre: typeof e.pricePerLitre === 'number' ? e.pricePerLitre : undefined,
+          pumpDiscountPerLitre:
+            typeof e.pumpDiscountPerLitre === 'number' ? e.pumpDiscountPerLitre : 0,
+          originalVolume: typeof e.originalVolume === 'number' ? e.originalVolume : undefined,
+          originalVolumeUnit: e.originalVolumeUnit || 'L',
+          fuelGrade: e.fuelGrade,
+          isFullTank: e.isFullTank !== false,
+          missedFillUp: Boolean(e.missedFillUp),
+          towing: Boolean(e.towing),
+          isOffRoad: Boolean(e.isOffRoad),
+          trailerId: e.trailerId,
+          notes: e.notes || '',
+          submittedBy: e.submittedBy || driverDisplayName,
+          version: Number(e.version) || 1,
+          syncStatus: targetSyncStatus,
+          createdAt: e.createdAt || now,
+          updatedAt: now,
+        }));
+
+      const migratedTireSets: TireSet[] = rawTireSets
+        .filter((s) => s && typeof s.vehicleId === 'string' && typeof s.name === 'string')
+        .map((s) => ({
+          id: s.id || generateUuid(),
+          householdId: targetHouseholdId,
+          vehicleId: s.vehicleId!,
+          name: s.name!,
+          season: s.season || 'all_season',
+          brand: s.brand || '',
+          model: s.model || '',
+          size: s.size || '',
+          dotCode: s.dotCode,
+          purchaseDate: s.purchaseDate,
+          purchaseCost: typeof s.purchaseCost === 'number' ? s.purchaseCost : undefined,
+          warrantyKm: typeof s.warrantyKm === 'number' ? s.warrantyKm : undefined,
+          rotationIntervalKm: Number(s.rotationIntervalKm) || 10000,
+          initialTreadDepthMm:
+            typeof s.initialTreadDepthMm === 'number' ? s.initialTreadDepthMm : undefined,
+          installedDate: s.installedDate,
+          installedTime: s.installedTime,
+          installedOdometer:
+            typeof s.installedOdometer === 'number' ? s.installedOdometer : undefined,
+          status: s.status === 'mounted' || s.status === 'retired' ? s.status : 'stored',
+          notes: s.notes || '',
+          version: Number(s.version) || 1,
+          syncStatus: targetSyncStatus,
+          createdAt: s.createdAt || now,
+          updatedAt: now,
+        }));
+
+      const migratedTireEvents: TireEvent[] = rawTireEvents
+        .filter((ev) => ev && typeof ev.vehicleId === 'string' && typeof ev.tireSetId === 'string')
+        .map((ev) => ({
+          id: ev.id || generateUuid(),
+          householdId: targetHouseholdId,
+          vehicleId: ev.vehicleId!,
+          tireSetId: ev.tireSetId!,
+          eventType: ev.eventType || 'inspect',
+          date: ev.date || now.slice(0, 10),
+          time: ev.time,
+          odometer: Number(ev.odometer) || 0,
+          treadDepthFL: typeof ev.treadDepthFL === 'number' ? ev.treadDepthFL : undefined,
+          treadDepthFR: typeof ev.treadDepthFR === 'number' ? ev.treadDepthFR : undefined,
+          treadDepthRL: typeof ev.treadDepthRL === 'number' ? ev.treadDepthRL : undefined,
+          treadDepthRR: typeof ev.treadDepthRR === 'number' ? ev.treadDepthRR : undefined,
+          rotationPattern: ev.rotationPattern,
+          notes: ev.notes || '',
+          submittedBy: ev.submittedBy || driverDisplayName,
+          syncStatus: targetSyncStatus,
+          createdAt: ev.createdAt || now,
+          updatedAt: now,
+        }));
+
+      const migratedPlans: MaintenancePlanItem[] = rawPlans
+        .filter((p) => p && typeof p.vehicleId === 'string' && typeof p.title === 'string')
+        .map((p, idx) => ({
+          id: p.id || generateUuid(),
+          householdId: targetHouseholdId,
+          vehicleId: p.vehicleId!,
+          presetId: p.presetId,
+          title: p.title!,
+          subCategory: p.subCategory || 'General Service',
+          intervalKm: typeof p.intervalKm === 'number' ? p.intervalKm : undefined,
+          intervalMonths: typeof p.intervalMonths === 'number' ? p.intervalMonths : undefined,
+          matchKeywords: p.matchKeywords || '',
+          notes: p.notes || '',
+          isEnabled: p.isEnabled !== false,
+          lastDoneOdometer: typeof p.lastDoneOdometer === 'number' ? p.lastDoneOdometer : undefined,
+          lastDoneDate: p.lastDoneDate,
+          overrideNextDueOdometer:
+            typeof p.overrideNextDueOdometer === 'number' ? p.overrideNextDueOdometer : undefined,
+          overrideNextDueDate: p.overrideNextDueDate,
+          sortOrder: typeof p.sortOrder === 'number' ? p.sortOrder : idx,
+          version: Number(p.version) || 1,
+          syncStatus: targetSyncStatus,
+          createdAt: p.createdAt || now,
+          updatedAt: now,
+        }));
+
+      if (modeRef.current === 'demo') {
+        const mergeById = <T extends { id: string }>(prev: T[], incoming: T[]): T[] => {
+          const map = new Map(prev.map((x) => [x.id, x]));
+          for (const item of incoming) map.set(item.id, item);
+          return Array.from(map.values());
+        };
+        const nextVehicles = mergeById(vehiclesRef.current, migratedVehicles);
+        const nextTrips = sortTripsDesc(mergeById(tripsRef.current, migratedTrips));
+        const nextExpenses = sortExpensesDesc(mergeById(expensesRef.current, migratedExpenses));
+        const nextTireSets = mergeById(tireSetsRef.current, migratedTireSets);
+        const nextTireEvents = sortTireEventsDesc(
+          mergeById(tireEventsRef.current, migratedTireEvents)
+        );
+        const nextPlans = sortMaintenancePlans(
+          mergeById(maintenancePlansRef.current, migratedPlans)
+        );
+        vehiclesRef.current = nextVehicles;
+        tripsRef.current = nextTrips;
+        expensesRef.current = nextExpenses;
+        tireSetsRef.current = nextTireSets;
+        tireEventsRef.current = nextTireEvents;
+        maintenancePlansRef.current = nextPlans;
+        setVehicles(nextVehicles);
+        setTrips(nextTrips);
+        setExpenses(nextExpenses);
+        setTireSets(nextTireSets);
+        setTireEvents(nextTireEvents);
+        setMaintenancePlans(nextPlans);
+        persistDemoBundle({
+          vehicles: nextVehicles,
+          trips: nextTrips,
+          expenses: nextExpenses,
+          tireSets: nextTireSets,
+          tireEvents: nextTireEvents,
+          maintenancePlans: nextPlans,
+        });
+      } else {
+        await putVehiclesBulkLocal(migratedVehicles);
+        await putTripsBulkLocal(migratedTrips);
+        await putExpensesBulkLocal(migratedExpenses);
+        await putTireSetsBulkLocal(migratedTireSets);
+        await putTireEventsBulkLocal(migratedTireEvents);
+        await putMaintenancePlansBulkLocal(migratedPlans);
+        await refreshFromIndexedDb();
+        if (isOnlineRef.current && profileRef.current.householdPin) {
+          void runSync({ silent: true });
+        }
+      }
+
+      pushToast(
+        `Restored ${migratedVehicles.length} assets, ${migratedExpenses.length} expenses, ${migratedTrips.length} trips.`
+      );
+
+      return {
+        vehicles: migratedVehicles.length,
+        trips: migratedTrips.length,
+        expenses: migratedExpenses.length,
+        tireSets: migratedTireSets.length,
+        tireEvents: migratedTireEvents.length,
+        maintenancePlans: migratedPlans.length,
+      };
+    },
+    [driverDisplayName, persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
   const clearDemoHistory = useCallback(() => {
-    const empty = clearDemoExpensesOnly(vehicles, tireSets, tireEvents, maintenancePlans);
+    const empty = clearDemoExpensesOnly(
+      vehiclesRef.current,
+      tireSetsRef.current,
+      tireEventsRef.current,
+      maintenancePlansRef.current,
+      attachmentsRef.current
+    );
+    expensesRef.current = empty.expenses;
+    tripsRef.current = empty.trips;
     setExpenses(empty.expenses);
     setTrips(empty.trips);
     pushToast('Cleared sample expense & trip history.', 'info');
-  }, [vehicles, tireSets, tireEvents, maintenancePlans, pushToast]);
+  }, [pushToast]);
 
   const resetDemoHistory = useCallback(() => {
     const fresh = resetDemoToSampleData();
+    vehiclesRef.current = fresh.vehicles;
+    expensesRef.current = sortExpensesDesc(fresh.expenses);
+    tripsRef.current = sortTripsDesc(fresh.trips);
+    tireSetsRef.current = fresh.tireSets;
+    tireEventsRef.current = sortTireEventsDesc(fresh.tireEvents);
+    maintenancePlansRef.current = sortMaintenancePlans(fresh.maintenancePlans);
+    attachmentsRef.current = fresh.attachments;
     setVehicles(fresh.vehicles);
-    setExpenses(sortExpensesDesc(fresh.expenses));
-    setTrips(sortTripsDesc(fresh.trips));
+    setExpenses(expensesRef.current);
+    setTrips(tripsRef.current);
     setTireSets(fresh.tireSets);
-    setTireEvents(sortTireEventsDesc(fresh.tireEvents));
-    setMaintenancePlans(sortMaintenancePlans(fresh.maintenancePlans));
-    pushToast('Restored 12-month sample history, trips, tire sets, and maintenance plans.');
+    setTireEvents(tireEventsRef.current);
+    setMaintenancePlans(maintenancePlansRef.current);
+    setAttachments(fresh.attachments);
+    pushToast('Restored 12-month sample history, trailer, trips, tire sets, and maintenance plans.');
   }, [pushToast]);
 
   const value: AppContextValue = {
@@ -2324,12 +3565,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lastSyncedAt,
     dataLoading,
     syncError,
+    syncConflicts,
+    resolveSyncConflict,
+    motorizedVehicles,
+    trailers,
+    activeVehicleId,
+    activeVehicle,
+    hasUnsavedFormChanges,
+    setHasUnsavedFormChanges,
+    pendingVehicleSwitchId,
+    requestVehicleSwitch,
+    confirmVehicleSwitch,
+    cancelVehicleSwitch,
     vehicles,
     expenses,
     trips,
     tireSets,
     tireEvents,
     maintenancePlans,
+    attachments,
     updateDriverName,
     configureHousehold,
     createLocalHousehold,
@@ -2337,6 +3591,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     disconnectHousehold,
     syncNow,
     scanReceipt,
+    getEntityAttachments,
+    uploadAttachment,
+    deleteAttachment,
+    loadAttachmentFile,
     loadReceiptForExpense,
     addExpense,
     addExpensesBatch,
@@ -2360,6 +3618,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     editMaintenancePlanItem,
     removeMaintenancePlanItem,
     applyMaintenancePreset,
+    exportHouseholdBackupJson,
+    importHouseholdBackupJson,
     clearDemoHistory,
     resetDemoHistory,
     toasts,

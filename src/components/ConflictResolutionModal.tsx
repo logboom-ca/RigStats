@@ -1,0 +1,169 @@
+import React, { useState } from 'react';
+import { AlertTriangle, Check, CloudDownload, Upload } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import type { SyncConflict } from '../types';
+
+const ENTITY_LABELS: Record<SyncConflict['entityType'], string> = {
+  vehicle: 'Fleet Asset',
+  trip: 'Trip',
+  expense: 'Expense Entry',
+  tireSet: 'Tire Set',
+  maintenancePlan: 'Maintenance Plan Item',
+};
+
+const IGNORED_DIFF_KEYS = new Set([
+  'id',
+  'householdId',
+  'syncStatus',
+  'createdAt',
+  'updatedAt',
+  'version',
+  'deletedAt',
+  'hasLocalReceipt',
+]);
+
+function summarizeRecordTitle(rec: Record<string, unknown>, entityType: SyncConflict['entityType']): string {
+  if (typeof rec.name === 'string' && rec.name.trim()) return rec.name;
+  if (typeof rec.title === 'string' && rec.title.trim()) return rec.title;
+  if (entityType === 'expense') {
+    const date = typeof rec.date === 'string' ? rec.date : '';
+    const vendor = typeof rec.vendor === 'string' && rec.vendor ? rec.vendor : String(rec.type || 'Expense');
+    return `${date} · ${vendor}`;
+  }
+  return String(rec.id || '').slice(0, 8);
+}
+
+function getDiffFields(
+  localRec: Record<string, unknown>,
+  serverRec: Record<string, unknown>
+): Array<{ key: string; localVal: string; serverVal: string }> {
+  const keys = Array.from(new Set([...Object.keys(localRec), ...Object.keys(serverRec)]));
+  const diffs: Array<{ key: string; localVal: string; serverVal: string }> = [];
+
+  for (const key of keys) {
+    if (IGNORED_DIFF_KEYS.has(key)) continue;
+    const lv = localRec[key];
+    const sv = serverRec[key];
+    const lStr = lv === undefined || lv === null ? '—' : typeof lv === 'object' ? JSON.stringify(lv) : String(lv);
+    const sStr = sv === undefined || sv === null ? '—' : typeof sv === 'object' ? JSON.stringify(sv) : String(sv);
+    if (lStr !== sStr) {
+      diffs.push({ key, localVal: lStr, serverVal: sStr });
+    }
+  }
+  return diffs.slice(0, 8);
+}
+
+export const ConflictResolutionModal: React.FC = () => {
+  const { syncConflicts, resolveSyncConflict } = useApp();
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  if (syncConflicts.length === 0) return null;
+
+  const active = syncConflicts[0];
+  const activeKey = `${active.entityType}:${active.id}`;
+  const title = summarizeRecordTitle(active.localRecord || active.serverRecord, active.entityType);
+  const diffs = getDiffFields(active.localRecord || {}, active.serverRecord || {});
+
+  const handleResolve = async (choice: 'keep_local' | 'use_server') => {
+    setBusyKey(activeKey);
+    try {
+      await resolveSyncConflict(active, choice);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sync-conflict-title"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#181A18]/65 backdrop-blur-xs"
+    >
+      <div className="w-full max-w-xl rounded-xl border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] shadow-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#D4CEC2] dark:border-[#343A35] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[#C96F43] shrink-0" />
+            <div className="min-w-0">
+              <h2
+                id="sync-conflict-title"
+                className="font-display text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate"
+              >
+                Sync Version Conflict
+              </h2>
+              <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                {ENTITY_LABELS[active.entityType]} · {title}
+              </p>
+            </div>
+          </div>
+          <span className="font-mono tabular-nums text-[11px] font-semibold text-[#C96F43] shrink-0">
+            1 of {syncConflicts.length}
+          </span>
+        </div>
+
+        <div className="p-5 space-y-4">
+          <p className="text-xs leading-relaxed text-[#555B55] dark:text-[#9FA6A0]">
+            Another household device saved a newer revision (<span className="font-mono font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">v{active.serverVersion}</span>) while this device edited <span className="font-mono font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">v{active.localVersion}</span>. Choose which version to keep so no edits are silently lost.
+          </p>
+
+          <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] overflow-hidden">
+            <div className="grid grid-cols-3 bg-[#EBE7DF] dark:bg-[#181A18] px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+              <span>Field</span>
+              <span>This Device (v{active.localVersion})</span>
+              <span>Server (v{active.serverVersion})</span>
+            </div>
+            <div className="divide-y divide-[#D4CEC2] dark:divide-[#343A35] max-h-56 overflow-y-auto">
+              {diffs.length === 0 ? (
+                <div className="px-3 py-3 text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                  Only timestamps or metadata changed between versions.
+                </div>
+              ) : (
+                diffs.map((d) => (
+                  <div
+                    key={d.key}
+                    className="grid grid-cols-3 gap-2 px-3 py-2 text-xs items-start"
+                  >
+                    <span className="font-mono text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+                      {d.key}
+                    </span>
+                    <span className="font-mono tabular-nums text-[#C96F43] break-all">
+                      {d.localVal}
+                    </span>
+                    <span className="font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] break-all">
+                      {d.serverVal}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={busyKey === activeKey}
+              onClick={() => void handleResolve('use_server')}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18] disabled:opacity-50 transition-colors"
+            >
+              <CloudDownload className="w-4 h-4 text-[#87968D]" />
+              Use Latest Server (v{active.serverVersion})
+            </button>
+            <button
+              type="button"
+              disabled={busyKey === activeKey}
+              onClick={() => void handleResolve('keep_local')}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+            >
+              {busyKey === activeKey ? (
+                <Check className="w-4 h-4 animate-pulse" />
+              ) : (
+                <Upload className="w-4 h-4" />
+              )}
+              Keep My Changes
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

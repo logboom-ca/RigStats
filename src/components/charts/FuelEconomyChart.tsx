@@ -9,6 +9,7 @@ import {
   YAxis,
 } from 'recharts';
 import { useApp } from '../../context/AppContext';
+import { formatPricePerLitre } from '../../utils/calculations';
 import type { FuelEconomyPoint, Vehicle } from '../../types';
 
 interface FuelEconomyChartProps {
@@ -35,16 +36,19 @@ export const FuelEconomyChart: React.FC<FuelEconomyChartProps> = ({
     return vehicles.filter((v) => ids.has(v.id));
   }, [points, vehicles]);
 
+  const hasOffRoad = useMemo(() => points.some((p) => p.isOffRoad), [points]);
+
   const chartData = useMemo<ChartDatum[]>(() => {
     const byDate = new Map<string, ChartDatum>();
     for (const pt of points) {
-      const existing = byDate.get(pt.date) || {
+      const key = `${pt.date}_${pt.odometer}`;
+      const existing = byDate.get(key) || {
         date: pt.date,
         label: pt.date,
       };
       existing[pt.vehicleId] = pt.lPer100Km;
       existing[`meta_${pt.vehicleId}`] = pt;
-      byDate.set(pt.date, existing);
+      byDate.set(key, existing);
     }
     return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
   }, [points]);
@@ -81,15 +85,21 @@ export const FuelEconomyChart: React.FC<FuelEconomyChartProps> = ({
             </span>
           ))}
         </div>
-        <div className="flex items-center gap-3 text-[11px]">
+        <div className="flex flex-wrap items-center gap-3 text-[11px]">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-[#87968D]" />
             Unloaded
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rotate-45 border-2 border-[#C96F43] bg-[#F7F5F0] dark:bg-[#242825]" />
-            Towing fill-up
+            Towing
           </span>
+          {hasOffRoad && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-[2px] border-2 border-[#4B6B7A] bg-[#F7F5F0] dark:bg-[#242825]" />
+              Off-Road
+            </span>
+          )}
         </div>
       </div>
 
@@ -136,8 +146,13 @@ export const FuelEconomyChart: React.FC<FuelEconomyChartProps> = ({
                             </span>
                           </div>
                           <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
-                            {pt.distanceKm.toLocaleString()} km · {pt.litresUsed.toFixed(1)} L
+                            {pt.mpgUs.toFixed(1)} MPG (US) · {pt.distanceKm.toLocaleString()} km ·{' '}
+                            {pt.litresUsed.toFixed(1)} L
+                          </p>
+                          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
+                            Net {formatPricePerLitre(pt.effectivePricePerLitre)}
                             {pt.towing ? ' · Towing' : ''}
+                            {pt.isOffRoad ? ' · Off-Road' : ''}
                             {pt.hadPartialFillUps ? ' · Incl. partial' : ''}
                           </p>
                         </div>
@@ -159,7 +174,9 @@ export const FuelEconomyChart: React.FC<FuelEconomyChartProps> = ({
                 connectNulls
                 dot={(dotProps) => {
                   const { cx, cy, payload } = dotProps;
-                  if (typeof cx !== 'number' || typeof cy !== 'number') return <g key={`empty-${v.id}`} />;
+                  if (typeof cx !== 'number' || typeof cy !== 'number') {
+                    return <g key={`empty-${v.id}`} />;
+                  }
                   const pt = (payload as ChartDatum)[`meta_${v.id}`] as
                     | FuelEconomyPoint
                     | undefined;
@@ -173,6 +190,23 @@ export const FuelEconomyChart: React.FC<FuelEconomyChartProps> = ({
                           fill={theme === 'dark' ? '#242825' : '#F7F5F0'}
                           stroke="#C96F43"
                           strokeWidth={2.2}
+                        />
+                      </g>
+                    );
+                  }
+
+                  if (pt.isOffRoad) {
+                    return (
+                      <g key={pt.expenseId} transform={`translate(${cx},${cy})`}>
+                        <rect
+                          x={-4.5}
+                          y={-4.5}
+                          width={9}
+                          height={9}
+                          rx={1.5}
+                          fill={theme === 'dark' ? '#242825' : '#F7F5F0'}
+                          stroke="#4B6B7A"
+                          strokeWidth={2}
                         />
                       </g>
                     );

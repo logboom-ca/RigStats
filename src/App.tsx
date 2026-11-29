@@ -1,13 +1,16 @@
 import React, { Suspense, lazy, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
+  ChevronDown,
   ClipboardCheck,
   History,
   Plus,
   PlusCircle,
   Route,
   Settings,
+  Truck,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -16,6 +19,9 @@ import { QuickAddDrawer, type QuickAddDefaults } from './components/QuickAddDraw
 
 const DashboardView = lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const FleetView = lazy(() =>
+  import('./components/FleetView').then((m) => ({ default: m.FleetView }))
 );
 const VehicleReportView = lazy(() =>
   import('./components/VehicleReportView').then((m) => ({ default: m.VehicleReportView }))
@@ -33,8 +39,10 @@ const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
 import { ChangelogModal } from './components/ChangelogModal';
+import { ConflictResolutionModal } from './components/ConflictResolutionModal';
 import { HouseholdSetupModal } from './components/HouseholdSetupModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
+import { VehicleSwitchModal } from './components/VehicleSwitchModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
@@ -44,9 +52,9 @@ import type { AppView, Expense, VehicleReportTab } from './types';
 
 function getInitialAdaptiveView(): AppView {
   if (typeof window !== 'undefined' && window.innerWidth < 768) {
-    return 'entry'; // Mobile defaults to thumb-friendly Quick Entry at the gas pump
+    return 'entry';
   }
-  return 'dashboard'; // Desktop & Tablet default to Analytics & Reports Dashboard
+  return 'dashboard';
 }
 
 const RigStatsMark: React.FC = () => (
@@ -80,7 +88,19 @@ const RigStatsMark: React.FC = () => (
 );
 
 export default function App() {
-  const { isOnline, driverDisplayName, profile, mode, toasts, dismissToast } = useApp();
+  const {
+    isOnline,
+    driverDisplayName,
+    profile,
+    mode,
+    motorizedVehicles,
+    activeVehicle,
+    activeVehicleId,
+    requestVehicleSwitch,
+    syncConflicts,
+    toasts,
+    dismissToast,
+  } = useApp();
 
   const [activeView, setActiveView] = useState<AppView>(getInitialAdaptiveView);
   const [reportNav, setReportNav] = useState<{
@@ -103,7 +123,7 @@ export default function App() {
 
   const openVehicleReport = (vehicleId?: string, tab: VehicleReportTab = 'overview') => {
     setReportNav((prev) => ({
-      vehicleId: vehicleId || prev.vehicleId,
+      vehicleId: vehicleId || activeVehicleId || prev.vehicleId,
       tab,
       seq: prev.seq + 1,
     }));
@@ -145,6 +165,7 @@ export default function App() {
     Icon: React.FC<{ className?: string }>;
   }[] = [
     { id: 'dashboard', label: 'Dashboard', shortLabel: 'Stats', Icon: BarChart3 },
+    { id: 'fleet', label: 'Fleet & Trailers', shortLabel: 'Fleet', Icon: Truck },
     { id: 'reports', label: 'Vehicle Report', shortLabel: 'Report', Icon: ClipboardCheck },
     { id: 'entry', label: 'Entry & Batch', shortLabel: 'Entry', Icon: PlusCircle },
     { id: 'trips', label: 'Trips', shortLabel: 'Trips', Icon: Route },
@@ -161,6 +182,7 @@ export default function App() {
 
   const pageTitle: Record<AppView, string> = {
     dashboard: 'Analytics & Reports',
+    fleet: 'Fleet & Trailers',
     reports: 'Vehicle Report & Maintenance',
     entry: 'Entry & Batch Logging',
     trips: 'Trips & Road Logs',
@@ -179,6 +201,37 @@ export default function App() {
             RigStats
           </span>
         </div>
+
+        {/* Sticky Active Vehicle Switcher (Desktop Sidebar >= 1024px) */}
+        {motorizedVehicles.length > 0 && (
+          <div className="hidden lg:block px-3 pt-3 pb-2 border-b border-[#D4CEC2] dark:border-[#343A35]">
+            <label
+              htmlFor="sidebar-active-vehicle"
+              className="block text-[10px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0] mb-1 px-0.5"
+            >
+              Active Vehicle
+            </label>
+            <div className="relative flex items-center">
+              <span
+                className="w-2.5 h-2.5 rounded-full absolute left-2.5 pointer-events-none"
+                style={{ backgroundColor: activeVehicle?.color || '#87968D' }}
+              />
+              <select
+                id="sidebar-active-vehicle"
+                value={activeVehicleId}
+                onChange={(e) => requestVehicleSwitch(e.target.value)}
+                className="w-full h-9 pl-7 pr-7 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] appearance-none focus:outline-none focus:border-[#C96F43] cursor-pointer truncate"
+              >
+                {motorizedVehicles.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute right-2.5 pointer-events-none" />
+            </div>
+          </div>
+        )}
 
         {/* Navigation Links */}
         <nav aria-label="Primary navigation" className="flex-1 px-2 lg:px-3 py-4 space-y-1.5 lg:space-y-1">
@@ -252,27 +305,69 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0 md:pl-20 lg:pl-64 print:pl-0">
         {/* Top Header Bar (Desktop, Tablet & Compact Mobile) */}
-        <header className="print:hidden sticky top-0 z-20 h-14 md:h-16 px-4 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-3">
+        <header className="print:hidden sticky top-0 z-20 h-14 md:h-16 px-3.5 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-2.5">
           {/* Mobile Brand / Tablet & Desktop Page Title */}
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="md:hidden flex items-center gap-2">
+            <div className="md:hidden flex items-center gap-2 shrink-0">
               <RigStatsMark />
-              <span className="font-display text-base font-bold tracking-tight whitespace-nowrap">
-                RigStats
-              </span>
             </div>
-            <span className="hidden md:inline font-display text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+            <span className="hidden lg:inline font-display text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
               {pageTitle[activeView]}
             </span>
+
+            {/* Global Active Vehicle Picker on Mobile & Tablet Header */}
+            {motorizedVehicles.length > 0 && (
+              <div className="relative flex items-center lg:hidden min-w-0 max-w-[175px] sm:max-w-[230px]">
+                <span
+                  className="w-2.5 h-2.5 rounded-full absolute left-2.5 pointer-events-none"
+                  style={{ backgroundColor: activeVehicle?.color || '#87968D' }}
+                />
+                <select
+                  aria-label="Active vehicle"
+                  value={activeVehicleId}
+                  onChange={(e) => requestVehicleSwitch(e.target.value)}
+                  className="w-full h-9 pl-7 pr-6 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/80 dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] appearance-none focus:outline-none focus:border-[#C96F43] truncate"
+                >
+                  {motorizedVehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute right-2 pointer-events-none" />
+              </div>
+            )}
           </div>
 
-          {/* Right Utilities: Subtle Sync Status + Mobile/Tablet Install + Settings + Primary Quick Add */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {/* Right Utilities: Sync Status + Fleet (mobile) + Settings + Primary Quick Add */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            {syncConflicts.length > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#C96F43]/15 text-[#C96F43] text-[11px] font-semibold">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {syncConflicts.length}
+              </span>
+            )}
+
             <SyncStatusBadge onClick={() => setActiveView('settings')} />
 
-            <div className="lg:hidden">
+            <div className="hidden sm:block lg:hidden">
               <PWAInstallButton compact />
             </div>
+
+            {/* Dedicated Fleet Shortcut in Top Bar (Mobile & Tablet) */}
+            <button
+              type="button"
+              onClick={() => setActiveView('fleet')}
+              aria-label="Fleet and Trailers"
+              title="Fleet & Trailers"
+              className={`md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border transition-colors ${
+                activeView === 'fleet'
+                  ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                  : 'border-transparent text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
+              }`}
+            >
+              <Truck className="w-5 h-5" />
+            </button>
 
             {/* Upper-Bar Settings Button (All Viewports) */}
             <button
@@ -280,7 +375,7 @@ export default function App() {
               onClick={() => setActiveView('settings')}
               aria-label="Settings and Garage"
               title="Settings & Garage"
-              className={`min-h-[44px] min-w-[44px] md:min-h-[38px] md:min-w-[38px] lg:h-9 lg:w-9 flex items-center justify-center rounded-lg border transition-colors ${
+              className={`min-h-[40px] min-w-[40px] md:min-h-[38px] md:min-w-[38px] lg:h-9 lg:w-9 flex items-center justify-center rounded-lg border transition-colors ${
                 activeView === 'settings'
                   ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
                   : 'border-transparent md:border-[#D4CEC2] md:dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
@@ -325,9 +420,10 @@ export default function App() {
                 onOpenReport={openVehicleReport}
               />
             )}
+            {activeView === 'fleet' && <FleetView />}
             {activeView === 'reports' && (
               <VehicleReportView
-                initialVehicleId={reportNav.vehicleId}
+                initialVehicleId={reportNav.vehicleId || activeVehicleId}
                 initialTab={reportNav.tab}
                 navigationSeq={reportNav.seq}
                 onEditExpense={openEditExpense}
@@ -376,6 +472,12 @@ export default function App() {
         editingExpense={editingExpense}
         defaults={quickAddDefaults}
       />
+
+      {/* Active Vehicle Switch Confirmation Modal */}
+      <VehicleSwitchModal />
+
+      {/* Optimistic Concurrency Version Conflict Modal */}
+      <ConflictResolutionModal />
 
       {/* Version History & Changelog Modal */}
       <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />

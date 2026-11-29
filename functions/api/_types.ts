@@ -47,3 +47,14 @@ export interface PagesContext {
   params: Record<string, string | string[]>;
   waitUntil(promise: Promise<unknown>): void;
 }
+
+export type SyncEntityKind = 'vehicle' | 'trip' | 'expense' | 'tireSet' | 'maintenancePlan';
+
+export interface SyncConflictRecord {
+  id: string;
+  entityType: SyncEntityKind;
+  localVersion: number;
+  serverVersion: number;
+  localRecord: Record<string, unknown>;
+  serverRecord: Record<string, unknown>;
+}

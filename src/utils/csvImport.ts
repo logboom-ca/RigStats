@@ -1,5 +1,14 @@
 import Papa from 'papaparse';
-import type { CurrencyCode, ExpenseDraft, ExpenseType, FuelGrade, Vehicle } from '../types';
+import {
+  US_GALLON_TO_LITRES,
+  type CurrencyCode,
+  type Expense,
+  type ExpenseDraft,
+  type ExpenseType,
+  type FuelGrade,
+  type Vehicle,
+  type VolumeUnit,
+} from '../types';
 
 export type CsvMappableField =
   | 'date'
@@ -10,11 +19,16 @@ export type CsvMappableField =
   | 'odometer'
   | 'totalCost'
   | 'currency'
+  | 'exchangeRateToCad'
   | 'litres'
+  | 'volumeUnit'
   | 'pricePerLitre'
+  | 'pumpDiscountPerLitre'
   | 'isFullTank'
+  | 'missedFillUp'
   | 'fuelGrade'
   | 'towing'
+  | 'isOffRoad'
   | 'coverageMonths'
   | 'nextDueOdometer'
   | 'nextDueDate'
@@ -31,17 +45,25 @@ export type ColumnMapping = Record<CsvMappableField, string>;
 export interface DetectedBaselineAnchor {
   date: string;
   odometer: number;
-  sourceRowNumber: number; // 1-indexed line in original CSV
+  sourceRowNumber: number;
 }
 
 export interface ParsedCsvResult {
   headers: string[];
   rows: Record<string, string>[];
   fileName: string;
-  headerRowNumber: number; // 1-indexed row where table headers were detected
+  headerRowNumber: number;
   detectedVehicleHint: string | null;
   detectedBaseline: DetectedBaselineAnchor | null;
   skippedEmptyRows: number;
+  ignoredComputedHeaders: string[];
+}
+
+export interface DuplicateMatchInfo {
+  source: 'existing' | 'csv';
+  reason: string;
+  existingExpense?: Expense;
+  csvRowIndex?: number;
 }
 
 export interface ValidatedCsvRow {
@@ -51,6 +73,30 @@ export interface ValidatedCsvRow {
   status: 'valid' | 'warning' | 'error';
   messages: string[];
   include: boolean;
+  duplicateMatch?: DuplicateMatchInfo;
+}
+
+/**
+ * Columns representing pre-calculated / derived spreadsheet metrics that RigStats
+ * intentionally ignores in favor of dynamic runtime calculations from raw odometer,
+ * volume, and total cost.
+ */
+const IGNORED_COMPUTED_COLUMN_PATTERNS: RegExp[] = [
+  /^distance$/i,
+  /^trip.*km$/i,
+  /^interval.*km$/i,
+  /l\/100\s*km/i,
+  /l_per_100/i,
+  /^mpg$/i,
+  /km\/l/i,
+  /cost.*\/.*km/i,
+  /cost.*per.*km/i,
+  /fuel.*economy/i,
+  /^efficiency$/i,
+];
+
+export function isIgnoredComputedColumn(header: string): boolean {
+  return IGNORED_COMPUTED_COLUMN_PATTERNS.some((p) => p.test(header.trim()));
 }
 
 const FIELD_HEADER_PATTERNS: Record<CsvMappableField, RegExp[]> = {
@@ -62,19 +108,23 @@ const FIELD_HEADER_PATTERNS: Record<CsvMappableField, RegExp[]> = {
   odometer: [/odo/i, /^km$/i, /kilomet/i, /mileage/i, /miles/i, /reading/i],
   totalCost: [/fill.*cost/i, /total.*cost/i, /^cost$/i, /^amount$/i, /^total$/i, /^price$/i, /spent/i],
   currency: [/^cur$/i, /currency/i, /^ccy$/i],
-  litres: [/litre/i, /liter/i, /^vol/i, /^qty$/i, /fuel.*amt/i, /gallons/i],
+  exchangeRateToCad: [/exchange.*rate/i, /^fx$/i, /cad.*rate/i, /rate.*to.*cad/i],
+  litres: [/litre/i, /liter/i, /^vol/i, /^qty$/i, /fuel.*amt/i, /gallon/i, /^gal$/i],
+  volumeUnit: [/vol.*unit/i, /volume.*unit/i, /^unit$/i],
   pricePerLitre: [
     /price.*per.*l/i,
     /price.*\/.*l/i,
     /price.*litre/i,
     /price.*liter/i,
     /unit.*price/i,
-    /rate/i,
     /ppl/i,
   ],
+  pumpDiscountPerLitre: [/discount/i, /rebate/i, /cents.*off/i, /savings.*\/.*l/i],
   isFullTank: [/full.*tank/i, /^full$/i, /partial/i, /fill.*type/i],
+  missedFillUp: [/missed/i, /skip.*calc/i, /reset.*econ/i],
   fuelGrade: [/grade/i, /octane/i, /fuel.*type/i],
   towing: [/tow/i, /trailer/i, /haul/i],
+  isOffRoad: [/off[\s_-]?road/i, /gravel/i, /4x4/i, /trail/i],
   coverageMonths: [/month/i, /coverage/i, /term/i, /amort/i],
   nextDueOdometer: [/next.*due.*odo/i, /next.*service.*odo/i, /due.*km/i, /next.*km/i],
   nextDueDate: [/next.*due.*date/i, /next.*service.*date/i, /service.*due/i],
@@ -92,10 +142,6 @@ const SEQUENCE_COLUMN_PATTERN = /^(#|no\.?|row|idx|index|seq)$/i;
 const SUMMARY_LABEL_IGNORE_PATTERN =
   /^(average|minimum|maximum|total|avg|not towing|towing|cost per|fuel cost|km per|litres|fill ups|days|summary|l\/100km|l\/km)/i;
 
-/**
- * Returns true when a mapped column header uses inverted "Partial" polarity
- * (e.g., `Partial = No` means Full Tank, `Partial = Yes` means Partial Fill-Up).
- */
 export function isPartialColumnHeader(headerName: string | undefined): boolean {
   return Boolean(headerName && /partial/i.test(headerName));
 }
@@ -110,11 +156,16 @@ export function autoDetectColumnMapping(headers: string[]): ColumnMapping {
     odometer: '',
     totalCost: '',
     currency: '',
+    exchangeRateToCad: '',
     litres: '',
+    volumeUnit: '',
     pricePerLitre: '',
+    pumpDiscountPerLitre: '',
     isFullTank: '',
+    missedFillUp: '',
     fuelGrade: '',
     towing: '',
+    isOffRoad: '',
     coverageMonths: '',
     nextDueOdometer: '',
     nextDueDate: '',
@@ -128,11 +179,12 @@ export function autoDetectColumnMapping(headers: string[]): ColumnMapping {
   };
 
   const usedHeaders = new Set<string>();
+  const candidateHeaders = headers.filter((h) => !isIgnoredComputedColumn(h));
 
   for (const field of Object.keys(FIELD_HEADER_PATTERNS) as CsvMappableField[]) {
     const patterns = FIELD_HEADER_PATTERNS[field];
     for (const pattern of patterns) {
-      const match = headers.find((h) => !usedHeaders.has(h) && pattern.test(h));
+      const match = candidateHeaders.find((h) => !usedHeaders.has(h) && pattern.test(h));
       if (match) {
         mapping[field] = match;
         usedHeaders.add(match);
@@ -175,7 +227,6 @@ function extractVehicleHint(preHeaderRows: string[][]): string | null {
       if (!cell || cell.length < 3 || cell.length > 80) continue;
       if (/^[\d$,.\-%\s]+$/.test(cell)) continue;
       if (SUMMARY_LABEL_IGNORE_PATTERN.test(cell)) continue;
-      // Prefer values that look like a vehicle name (e.g., "2026 Toyota Tundra")
       if (/\b(19|20)\d{2}\b/.test(cell) || /^[A-Za-z0-9\s\-']+$/i.test(cell)) {
         return cell;
       }
@@ -188,7 +239,6 @@ function parseFlexibleDate(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // YYYY-MM-DD or YYYY/MM/DD
   const isoMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
@@ -199,7 +249,6 @@ function parseFlexibleDate(raw: string): string | null {
     }
   }
 
-  // MM/DD/YYYY or DD/MM/YYYY (US/CA spreadsheet default: MM/DD/YYYY unless first > 12)
   const slashMatch = trimmed.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
   if (slashMatch) {
     let p1 = Number(slashMatch[1]);
@@ -214,9 +263,12 @@ function parseFlexibleDate(raw: string): string | null {
     }
   }
 
-  // Fallback native JS Date parsing (e.g. "Nov 14, 2025")
   const parsed = new Date(trimmed);
-  if (!Number.isNaN(parsed.getTime()) && parsed.getFullYear() >= 1980 && parsed.getFullYear() <= 2035) {
+  if (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.getFullYear() >= 1980 &&
+    parsed.getFullYear() <= 2035
+  ) {
     return parsed.toISOString().slice(0, 10);
   }
 
@@ -228,7 +280,6 @@ export function parseFlexibleTime(raw: string | undefined): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
 
-  // Match 12-hour or 24-hour clock formats (e.g. 9:07, 15:45, 15:45:00, 3:45 PM)
   const match = trimmed.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?$/i);
   if (!match) return undefined;
 
@@ -245,7 +296,7 @@ export function parseFlexibleTime(raw: string | undefined): string | undefined {
 
 function parseNumeric(raw: string | undefined): number | null {
   if (!raw) return null;
-  const cleaned = raw.replace(/[$,\sCADUSDkmL]/gi, '').trim();
+  const cleaned = raw.replace(/[$,\sCADUSDkmLgal]/gi, '').trim();
   if (!cleaned) return null;
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : null;
@@ -268,6 +319,16 @@ function normalizeCurrency(raw: string | undefined): CurrencyCode | undefined {
   return undefined;
 }
 
+function normalizeVolumeUnit(raw: string | undefined, columnHeader?: string): VolumeUnit {
+  const val = (raw || '').trim().toLowerCase();
+  if (val.includes('gal')) return 'gal';
+  if (val.includes('kwh')) return 'kWh';
+  if (val === 'kg') return 'kg';
+  if (val === 'l' || val.includes('lit')) return 'L';
+  if (columnHeader && /gal/i.test(columnHeader)) return 'gal';
+  return 'L';
+}
+
 function parseBoolean(raw: string | undefined, defaultVal: boolean): boolean {
   if (!raw || !raw.trim()) return defaultVal;
   const lower = raw.trim().toLowerCase();
@@ -278,11 +339,34 @@ function parseBoolean(raw: string | undefined, defaultVal: boolean): boolean {
   return defaultVal;
 }
 
-/**
- * Pure CSV text parser supporting both standard flat CSVs and multi-section
- * spreadsheets (summary header blocks above the table, spacer columns,
- * Row #0 baseline anchors, and trailing blank numbered template rows).
- */
+function daysApart(dateA: string, dateB: string): number {
+  const msA = Date.parse(`${dateA}T00:00:00Z`);
+  const msB = Date.parse(`${dateB}T00:00:00Z`);
+  if (Number.isNaN(msA) || Number.isNaN(msB)) return 999;
+  return Math.abs(Math.round((msA - msB) / 86_400_000));
+}
+
+function isDuplicateMatch(
+  a: Pick<ExpenseDraft, 'vehicleId' | 'date' | 'odometer' | 'totalCost' | 'litres'>,
+  b: Pick<Expense, 'vehicleId' | 'date' | 'odometer' | 'totalCost' | 'litres'>
+): string | null {
+  if (a.vehicleId !== b.vehicleId) return null;
+  if (a.date === b.date && a.odometer > 0 && b.odometer > 0 && a.odometer === b.odometer) {
+    return 'Same vehicle, date & odometer';
+  }
+  if (
+    daysApart(a.date, b.date) <= 1 &&
+    Math.abs(a.totalCost - b.totalCost) <= 0.02 &&
+    ((typeof a.litres === 'number' &&
+      typeof b.litres === 'number' &&
+      Math.abs(a.litres - b.litres) <= 0.05) ||
+      (a.litres === undefined && b.litres === undefined && a.date === b.date))
+  ) {
+    return 'Matching date (±1d), total cost & volume';
+  }
+  return null;
+}
+
 export function parseCsvText(text: string, fileName: string): ParsedCsvResult {
   const results = Papa.parse<string[]>(text, {
     header: false,
@@ -310,6 +394,7 @@ export function parseCsvText(text: string, fileName: string): ParsedCsvResult {
   });
 
   const headers = columnDefs.map((c) => c.name);
+  const ignoredComputedHeaders = headers.filter((h) => isIgnoredComputedColumn(h));
   const detectedVehicleHint =
     headerRowIndex > 0 ? extractVehicleHint(matrix.slice(0, headerRowIndex)) : null;
 
@@ -330,21 +415,20 @@ export function parseCsvText(text: string, fileName: string): ParsedCsvResult {
       record[col.name] = (rawRow[col.colIdx] ?? '').trim();
     }
 
-    // Check if row has any real content outside a sequence number column (# = 35..50)
     const hasSubstantiveValue = substantiveColNames.some((colName) => record[colName] !== '');
     if (!hasSubstantiveValue) {
-      // Only count as skipped template row if the line wasn't completely blank (e.g. had #35)
       if (rawRow.some((cell) => (cell ?? '').trim() !== '')) {
         skippedEmptyRows += 1;
       }
       continue;
     }
 
-    // Detect baseline odometer anchor row (e.g., Row #0: Date + Odometer, no Cost/Litres/Transaction)
     if (!detectedBaseline && dataRows.length === 0 && autoMap.date && autoMap.odometer) {
       const parsedDate = parseFlexibleDate(record[autoMap.date] || '');
       const parsedOdo = parseNumeric(record[autoMap.odometer]);
-      const hasCost = Boolean(autoMap.totalCost && parseNumeric(record[autoMap.totalCost]) !== null);
+      const hasCost = Boolean(
+        autoMap.totalCost && parseNumeric(record[autoMap.totalCost]) !== null
+      );
       const hasLitres = Boolean(autoMap.litres && parseNumeric(record[autoMap.litres]) !== null);
       const hasType = Boolean(autoMap.type && (record[autoMap.type] || '').trim() !== '');
       const seqVal = seqColName ? (record[seqColName] || '').trim() : '';
@@ -377,6 +461,7 @@ export function parseCsvText(text: string, fileName: string): ParsedCsvResult {
     detectedVehicleHint,
     detectedBaseline,
     skippedEmptyRows,
+    ignoredComputedHeaders,
   };
 }
 
@@ -399,17 +484,19 @@ export function extractDistinctVehicleNames(
 }
 
 export function matchVehicleByHint(hint: string | null, vehicles: Vehicle[]): string {
-  if (!hint || vehicles.length === 0) return vehicles[0]?.id || '';
+  const motorized = vehicles.filter((v) => v.vehicleType !== 'trailer');
+  const pool = motorized.length > 0 ? motorized : vehicles;
+  if (!hint || pool.length === 0) return pool[0]?.id || '';
   const lower = hint.toLowerCase();
-  const exact = vehicles.find((v) => v.name.toLowerCase() === lower);
+  const exact = pool.find((v) => v.name.toLowerCase() === lower);
   if (exact) return exact.id;
-  const partial = vehicles.find(
+  const partial = pool.find(
     (v) =>
       v.name.toLowerCase().includes(lower) ||
       lower.includes(v.name.toLowerCase()) ||
       (v.model && lower.includes(v.model.toLowerCase()))
   );
-  return partial ? partial.id : vehicles[0]?.id || '';
+  return partial ? partial.id : pool[0]?.id || '';
 }
 
 export function suggestVehicleValueMap(
@@ -479,9 +566,13 @@ export function validateCsvRows(
   mapping: ColumnMapping,
   vehicleValueMap: Record<string, string>,
   defaultVehicleId: string,
-  defaultDriverName: string
+  defaultDriverName: string,
+  existingExpenses: Expense[] = [],
+  vehicles: Vehicle[] = []
 ): ValidatedCsvRow[] {
   const partialPolarity = isPartialColumnHeader(mapping.isFullTank);
+  const vehicleById = new Map(vehicles.map((v) => [v.id, v]));
+  const seenInCsv: { rowIndex: number; draft: ExpenseDraft }[] = [];
 
   return rows.map((raw, idx) => {
     const errors: string[] = [];
@@ -501,19 +592,46 @@ export function validateCsvRows(
       errors.push(`Unmapped vehicle ("${rawVehicle || 'none'}")`);
     }
 
-    const litres = mapping.litres ? parseNumeric(raw[mapping.litres]) : null;
-    const pricePerLitre = mapping.pricePerLitre ? parseNumeric(raw[mapping.pricePerLitre]) : null;
-    let totalCost = mapping.totalCost ? parseNumeric(raw[mapping.totalCost]) : null;
+    const rawVol = mapping.litres ? parseNumeric(raw[mapping.litres]) : null;
+    const volumeUnit = normalizeVolumeUnit(
+      mapping.volumeUnit ? raw[mapping.volumeUnit] : undefined,
+      mapping.litres
+    );
+    const litres =
+      rawVol !== null
+        ? volumeUnit === 'gal'
+          ? Number((rawVol * US_GALLON_TO_LITRES).toFixed(3))
+          : Number(rawVol.toFixed(3))
+        : null;
 
-    if (totalCost === null && litres !== null && pricePerLitre !== null) {
-      totalCost = Number((litres * pricePerLitre).toFixed(2));
-      warnings.push('Auto-computed Total Cost from Litres × Price/L');
+    const pricePerLitre = mapping.pricePerLitre ? parseNumeric(raw[mapping.pricePerLitre]) : null;
+    const pumpDiscountPerLitre = mapping.pumpDiscountPerLitre
+      ? parseNumeric(raw[mapping.pumpDiscountPerLitre])
+      : null;
+    const currency = mapping.currency ? normalizeCurrency(raw[mapping.currency]) : undefined;
+    const fxRate = mapping.exchangeRateToCad
+      ? parseNumeric(raw[mapping.exchangeRateToCad])
+      : null;
+
+    let rawTotalCost = mapping.totalCost ? parseNumeric(raw[mapping.totalCost]) : null;
+    if (rawTotalCost === null && litres !== null && pricePerLitre !== null) {
+      rawTotalCost = Number((litres * pricePerLitre).toFixed(2));
+      warnings.push('Auto-computed Total Cost from Volume × Price');
     }
 
-    if (totalCost === null || totalCost < 0) {
+    if (rawTotalCost === null || rawTotalCost < 0) {
       errors.push(
         `Invalid or missing Total Cost ("${mapping.totalCost ? raw[mapping.totalCost] : ''}")`
       );
+    }
+
+    let totalCostCad = rawTotalCost;
+    let originalTotalCost: number | undefined;
+    let exchangeRateToCad: number | undefined;
+    if (currency === 'USD' && rawTotalCost !== null) {
+      originalTotalCost = Number(rawTotalCost.toFixed(2));
+      exchangeRateToCad = fxRate && fxRate > 0 ? Number(fxRate.toFixed(4)) : 1.38;
+      totalCostCad = Number((rawTotalCost * exchangeRateToCad).toFixed(2));
     }
 
     const odometer = mapping.odometer ? parseNumeric(raw[mapping.odometer]) : 0;
@@ -536,23 +654,38 @@ export function validateCsvRows(
     let resolvedLitres = litres ?? undefined;
     let resolvedPricePerLitre = pricePerLitre ?? undefined;
     if (resolvedType === 'fuel') {
-      if (resolvedLitres && resolvedLitres > 0 && !resolvedPricePerLitre && totalCost && totalCost > 0) {
-        resolvedPricePerLitre = Number((totalCost / resolvedLitres).toFixed(3));
+      if (
+        resolvedLitres &&
+        resolvedLitres > 0 &&
+        !resolvedPricePerLitre &&
+        totalCostCad &&
+        totalCostCad > 0
+      ) {
+        resolvedPricePerLitre = Number((totalCostCad / resolvedLitres).toFixed(3));
       } else if (
         resolvedPricePerLitre &&
         resolvedPricePerLitre > 0 &&
         !resolvedLitres &&
-        totalCost &&
-        totalCost > 0
+        totalCostCad &&
+        totalCostCad > 0
       ) {
-        resolvedLitres = Number((totalCost / resolvedPricePerLitre).toFixed(3));
+        resolvedLitres = Number((totalCostCad / resolvedPricePerLitre).toFixed(3));
       }
       if (!resolvedLitres || resolvedLitres <= 0) {
-        warnings.push('Fuel entry missing Litres (won’t count toward L/100km)');
+        warnings.push('Fuel entry missing Volume (won’t count toward L/100km)');
+      } else {
+        const vehicle = vehicleById.get(vehicleId);
+        if (
+          vehicle?.fuelTankCapacityLitres &&
+          resolvedLitres > vehicle.fuelTankCapacityLitres * 1.05
+        ) {
+          warnings.push(
+            `Volume (${resolvedLitres.toFixed(1)} L) exceeds ${vehicle.name} tank capacity (${vehicle.fuelTankCapacityLitres} L)`
+          );
+        }
       }
     }
 
-    const currency = mapping.currency ? normalizeCurrency(raw[mapping.currency]) : undefined;
     const brand = (mapping.brand ? raw[mapping.brand]?.trim() : '')?.slice(0, 60) || undefined;
     const latitude = mapping.latitude ? parseCoordinate(raw[mapping.latitude], -90, 90) : undefined;
     const longitude = mapping.longitude
@@ -600,7 +733,6 @@ export function validateCsvRows(
     if (mapping.isFullTank) {
       const rawTankVal = raw[mapping.isFullTank];
       if (partialPolarity) {
-        // Inverted polarity: Partial = Yes -> isFullTank = false; Partial = No -> isFullTank = true
         const isPartial = parseBoolean(rawTankVal, false);
         isFullTank = !isPartial;
       } else {
@@ -608,19 +740,24 @@ export function validateCsvRows(
       }
     }
 
-    const status: ValidatedCsvRow['status'] =
-      errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
+    const missedFillUp = parseBoolean(
+      mapping.missedFillUp ? raw[mapping.missedFillUp] : undefined,
+      false
+    );
+    const isOffRoad = parseBoolean(mapping.isOffRoad ? raw[mapping.isOffRoad] : undefined, false);
 
     const draft: ExpenseDraft | null =
-      errors.length === 0 && date && vehicleId && totalCost !== null
+      errors.length === 0 && date && vehicleId && totalCostCad !== null
         ? {
             vehicleId,
             date,
             ...(time ? { time } : {}),
             type: resolvedType,
             odometer: odometer !== null ? Math.round(odometer) : 0,
-            totalCost: Number(totalCost.toFixed(2)),
+            totalCost: Number(totalCostCad.toFixed(2)),
             ...(currency ? { currency } : {}),
+            ...(originalTotalCost !== undefined ? { originalTotalCost } : {}),
+            ...(exchangeRateToCad !== undefined ? { exchangeRateToCad } : {}),
             vendor,
             ...(brand ? { brand } : {}),
             ...(latitude !== undefined ? { latitude } : {}),
@@ -630,16 +767,26 @@ export function validateCsvRows(
             ...(resolvedType === 'fuel'
               ? {
                   litres: resolvedLitres,
+                  ...(rawVol !== null && volumeUnit !== 'L'
+                    ? { originalVolume: Number(rawVol.toFixed(3)) }
+                    : {}),
+                  originalVolumeUnit: volumeUnit,
                   pricePerLitre: resolvedPricePerLitre,
+                  ...(pumpDiscountPerLitre && pumpDiscountPerLitre > 0
+                    ? { pumpDiscountPerLitre: Number(pumpDiscountPerLitre.toFixed(4)) }
+                    : {}),
                   isFullTank,
+                  missedFillUp,
                   fuelGrade: normalizeFuelGrade(
                     mapping.fuelGrade ? raw[mapping.fuelGrade] : undefined
                   ),
                   towing: parseBoolean(mapping.towing ? raw[mapping.towing] : undefined, false),
+                  isOffRoad,
                 }
               : {
                   subCategory: subCategory?.slice(0, 60),
-                  ...((resolvedType === 'insurance' || resolvedType === 'operating') && coverageMonths
+                  ...((resolvedType === 'insurance' || resolvedType === 'operating') &&
+                  coverageMonths
                     ? { coverageMonths }
                     : {}),
                   ...(resolvedType === 'maintenance' && nextDueOdometer
@@ -653,13 +800,52 @@ export function validateCsvRows(
           }
         : null;
 
+    // Duplicate detection against existing household expenses and earlier rows in this CSV
+    let duplicateMatch: DuplicateMatchInfo | undefined;
+    if (draft) {
+      for (const existing of existingExpenses) {
+        const reason = isDuplicateMatch(draft, existing);
+        if (reason) {
+          duplicateMatch = {
+            source: 'existing',
+            reason,
+            existingExpense: existing,
+          };
+          warnings.push(`Duplicate of existing entry (${reason})`);
+          break;
+        }
+      }
+      if (!duplicateMatch) {
+        for (const prior of seenInCsv) {
+          const reason = isDuplicateMatch(draft, prior.draft as Expense);
+          if (reason) {
+            duplicateMatch = {
+              source: 'csv',
+              reason,
+              csvRowIndex: prior.rowIndex,
+            };
+            warnings.push(`Duplicate of CSV row #${prior.rowIndex} (${reason})`);
+            break;
+          }
+        }
+      }
+      if (!duplicateMatch) {
+        seenInCsv.push({ rowIndex: idx + 1, draft });
+      }
+    }
+
+    const status: ValidatedCsvRow['status'] =
+      errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
+
     return {
       rowIndex: idx + 1,
       raw,
       draft,
       status,
       messages: [...errors, ...warnings],
-      include: errors.length === 0,
+      // Default duplicates to unchecked (skip) so user must explicitly override
+      include: errors.length === 0 && !duplicateMatch,
+      ...(duplicateMatch ? { duplicateMatch } : {}),
     };
   });
 }

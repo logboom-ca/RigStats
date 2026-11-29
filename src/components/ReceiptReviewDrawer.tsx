@@ -54,7 +54,8 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   onClose,
   onSaved,
 }) => {
-  const { vehicles, trips, driverDisplayName, addExpense } = useApp();
+  const { motorizedVehicles: vehicles, activeVehicleId, trips, driverDisplayName, addExpense } =
+    useApp();
 
   const activeVehicles = useMemo(
     () => vehicles.filter((v) => v.isActive !== false),
@@ -92,7 +93,8 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   useEffect(() => {
     if (!open) return;
 
-    const fallbackVehicle = defaultVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
+    const fallbackVehicle =
+      defaultVehicleId || activeVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
     const vehObj = vehicles.find((v) => v.id === fallbackVehicle);
     const nextType: ExpenseType = extracted?.type || 'fuel';
 

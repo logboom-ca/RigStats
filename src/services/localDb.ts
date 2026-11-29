@@ -1,6 +1,8 @@
 import type {
+  Attachment,
   Expense,
   MaintenancePlanItem,
+  PendingAttachmentBlob,
   PendingDelete,
   PendingReceiptBlob,
   TireEvent,
@@ -10,7 +12,7 @@ import type {
 } from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 const STORES = {
   vehicles: 'vehicles',
@@ -19,11 +21,35 @@ const STORES = {
   tireSets: 'tireSets',
   tireEvents: 'tireEvents',
   maintenancePlans: 'maintenancePlans',
+  attachments: 'attachments',
   receiptBlobs: 'receiptBlobs',
+  pendingAttachmentBlobs: 'pendingAttachmentBlobs',
   pendingDeletes: 'pendingDeletes',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage?.persist) return false;
+    const already = await navigator.storage.persisted?.();
+    if (already) return true;
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
+}
+
+function ensureIndex(
+  store: IDBObjectStore,
+  name: string,
+  keyPath: string | string[],
+  options?: IDBIndexParameters
+) {
+  if (!store.indexNames.contains(name)) {
+    store.createIndex(name, keyPath, options);
+  }
+}
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
@@ -31,15 +57,26 @@ function openDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      if (!db.objectStoreNames.contains(STORES.vehicles)) {
-        db.createObjectStore(STORES.vehicles, { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains(STORES.expenses)) {
-        db.createObjectStore(STORES.expenses, { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains(STORES.trips)) {
-        db.createObjectStore(STORES.trips, { keyPath: 'id' });
-      }
+      const tx = req.transaction;
+
+      const vehiclesStore = db.objectStoreNames.contains(STORES.vehicles)
+        ? tx!.objectStore(STORES.vehicles)
+        : db.createObjectStore(STORES.vehicles, { keyPath: 'id' });
+      ensureIndex(vehiclesStore, 'vehicleType', 'vehicleType');
+
+      const expensesStore = db.objectStoreNames.contains(STORES.expenses)
+        ? tx!.objectStore(STORES.expenses)
+        : db.createObjectStore(STORES.expenses, { keyPath: 'id' });
+      ensureIndex(expensesStore, 'vehicleId', 'vehicleId');
+      ensureIndex(expensesStore, 'tripId', 'tripId');
+      ensureIndex(expensesStore, 'trailerId', 'trailerId');
+
+      const tripsStore = db.objectStoreNames.contains(STORES.trips)
+        ? tx!.objectStore(STORES.trips)
+        : db.createObjectStore(STORES.trips, { keyPath: 'id' });
+      ensureIndex(tripsStore, 'vehicleId', 'vehicleId');
+      ensureIndex(tripsStore, 'trailerId', 'trailerId');
+
       if (!db.objectStoreNames.contains(STORES.tireSets)) {
         db.createObjectStore(STORES.tireSets, { keyPath: 'id' });
       }
@@ -49,8 +86,17 @@ function openDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORES.maintenancePlans)) {
         db.createObjectStore(STORES.maintenancePlans, { keyPath: 'id' });
       }
+      const attachmentsStore = db.objectStoreNames.contains(STORES.attachments)
+        ? tx!.objectStore(STORES.attachments)
+        : db.createObjectStore(STORES.attachments, { keyPath: 'id' });
+      ensureIndex(attachmentsStore, 'entityId', 'entityId');
+      ensureIndex(attachmentsStore, 'entityType', 'entityType');
+
       if (!db.objectStoreNames.contains(STORES.receiptBlobs)) {
         db.createObjectStore(STORES.receiptBlobs, { keyPath: 'expenseId' });
+      }
+      if (!db.objectStoreNames.contains(STORES.pendingAttachmentBlobs)) {
+        db.createObjectStore(STORES.pendingAttachmentBlobs, { keyPath: 'attachmentId' });
       }
       if (!db.objectStoreNames.contains(STORES.pendingDeletes)) {
         db.createObjectStore(STORES.pendingDeletes, { keyPath: 'key' });
@@ -103,6 +149,13 @@ function runTx<T>(
         }
       })
   );
+}
+
+function requestToPromise<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
 }
 
 // --- Vehicles ---
@@ -175,8 +228,100 @@ export async function deleteExpenseLocal(id: string): Promise<void> {
   });
 }
 
-// --- Receipt Blobs (Offline Queue) ---
+// --- Cascade cleanup helpers for soft-deleted trailers & trips ---
+export async function clearTrailerReferencesLocal(trailerId: string): Promise<void> {
+  await runTx([STORES.trips, STORES.expenses], 'readwrite', async (tx) => {
+    const tripStore = tx.objectStore(STORES.trips);
+    const allTrips = (await requestToPromise(tripStore.getAll())) as Trip[];
+    for (const t of allTrips) {
+      if (t.trailerId === trailerId) {
+        tripStore.put({ ...t, trailerId: undefined });
+      }
+    }
+    const expStore = tx.objectStore(STORES.expenses);
+    const allExpenses = (await requestToPromise(expStore.getAll())) as Expense[];
+    for (const e of allExpenses) {
+      if (e.trailerId === trailerId) {
+        expStore.put({ ...e, trailerId: undefined });
+      }
+    }
+  });
+}
+
+export async function clearTripReferencesLocal(tripId: string): Promise<void> {
+  await runTx(STORES.expenses, 'readwrite', async (tx) => {
+    const expStore = tx.objectStore(STORES.expenses);
+    const allExpenses = (await requestToPromise(expStore.getAll())) as Expense[];
+    for (const e of allExpenses) {
+      if (e.tripId === tripId) {
+        expStore.put({ ...e, tripId: undefined });
+      }
+    }
+  });
+}
+
+// --- Polymorphic Attachments ---
+export async function getAllAttachmentsLocal(): Promise<Attachment[]> {
+  return runTx<Attachment[]>(STORES.attachments, 'readonly', (tx) =>
+    tx.objectStore(STORES.attachments).getAll()
+  );
+}
+
+export async function putAttachmentLocal(att: Attachment): Promise<void> {
+  await runTx(STORES.attachments, 'readwrite', (tx) =>
+    tx.objectStore(STORES.attachments).put(att)
+  );
+}
+
+export async function putAttachmentsBulkLocal(list: Attachment[]): Promise<void> {
+  if (list.length === 0) return;
+  await runTx(STORES.attachments, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.attachments);
+    for (const item of list) store.put(item);
+  });
+}
+
+export async function deleteAttachmentLocal(id: string): Promise<void> {
+  await runTx([STORES.attachments, STORES.pendingAttachmentBlobs], 'readwrite', async (tx) => {
+    tx.objectStore(STORES.attachments).delete(id);
+    tx.objectStore(STORES.pendingAttachmentBlobs).delete(id);
+  });
+}
+
+export async function putPendingAttachmentBlobLocal(
+  record: PendingAttachmentBlob
+): Promise<void> {
+  await requestPersistentStorage();
+  await runTx(STORES.pendingAttachmentBlobs, 'readwrite', (tx) =>
+    tx.objectStore(STORES.pendingAttachmentBlobs).put(record)
+  );
+}
+
+export async function getPendingAttachmentBlobLocal(
+  attachmentId: string
+): Promise<PendingAttachmentBlob | undefined> {
+  return runTx<PendingAttachmentBlob | undefined>(
+    STORES.pendingAttachmentBlobs,
+    'readonly',
+    (tx) => tx.objectStore(STORES.pendingAttachmentBlobs).get(attachmentId)
+  );
+}
+
+export async function getAllPendingAttachmentBlobsLocal(): Promise<PendingAttachmentBlob[]> {
+  return runTx<PendingAttachmentBlob[]>(STORES.pendingAttachmentBlobs, 'readonly', (tx) =>
+    tx.objectStore(STORES.pendingAttachmentBlobs).getAll()
+  );
+}
+
+export async function deletePendingAttachmentBlobLocal(attachmentId: string): Promise<void> {
+  await runTx(STORES.pendingAttachmentBlobs, 'readwrite', (tx) =>
+    tx.objectStore(STORES.pendingAttachmentBlobs).delete(attachmentId)
+  );
+}
+
+// --- Legacy Receipt Blobs (Offline Queue) ---
 export async function putReceiptBlobLocal(record: PendingReceiptBlob): Promise<void> {
+  await requestPersistentStorage();
   await runTx(STORES.receiptBlobs, 'readwrite', (tx) =>
     tx.objectStore(STORES.receiptBlobs).put(record)
   );
@@ -330,8 +475,9 @@ export function sortExpensesDesc(list: Expense[]): Expense[] {
 }
 
 export function sortTripsDesc(list: Trip[]): Trip[] {
+  const rank = (s: Trip['status']) => (s === 'active' ? 0 : s === 'planned' ? 1 : 2);
   return [...list].sort((a, b) => {
-    if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+    if (a.status !== b.status) return rank(a.status) - rank(b.status);
     const cmp = b.startDate.localeCompare(a.startDate);
     return cmp !== 0 ? cmp : b.createdAt.localeCompare(a.createdAt);
   });

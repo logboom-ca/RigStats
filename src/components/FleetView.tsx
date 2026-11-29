@@ -1,0 +1,842 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Caravan,
+  Check,
+  Edit3,
+  FileText,
+  Fuel,
+  Paperclip,
+  Plus,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import {
+  CURRENCY_CODES,
+  FUEL_GRADES,
+  type Attachment,
+  type CurrencyCode,
+  type FuelGrade,
+  type Vehicle,
+  type VehicleDraft,
+  type VehicleType,
+} from '../types';
+import {
+  calculateTrailerMileage,
+  calculateVehicleMileageBreakdown,
+  formatCurrency,
+  formatNumber,
+  getLatestOdometer,
+} from '../utils/calculations';
+import { ReceiptViewerModal } from './ReceiptViewerModal';
+
+const COLOR_SWATCHES = ['#87968D', '#C96F43', '#5C6B63', '#4B6B7A', '#A89F91', '#3B423D'];
+
+interface AssetFormState {
+  vehicleType: VehicleType;
+  name: string;
+  year: string;
+  make: string;
+  model: string;
+  fuelType: FuelGrade;
+  fuelTankCapacityLitres: string;
+  color: string;
+  initialOdometer: string;
+  initialOdometerDate: string;
+  purchaseDate: string;
+  purchasePrice: string;
+  purchaseCurrency: CurrencyCode;
+  purchaseDealer: string;
+  vin: string;
+  licensePlate: string;
+  isActive: boolean;
+}
+
+const emptyAssetForm = (vehicleType: VehicleType = 'vehicle'): AssetFormState => ({
+  vehicleType,
+  name: '',
+  year: String(new Date().getFullYear()),
+  make: '',
+  model: '',
+  fuelType: 'Regular',
+  fuelTankCapacityLitres: vehicleType === 'vehicle' ? '85' : '',
+  color: vehicleType === 'trailer' ? '#A89F91' : '#87968D',
+  initialOdometer: '0',
+  initialOdometerDate: new Date().toISOString().slice(0, 10),
+  purchaseDate: '',
+  purchasePrice: '',
+  purchaseCurrency: 'CAD',
+  purchaseDealer: '',
+  vin: '',
+  licensePlate: '',
+  isActive: true,
+});
+
+function vehicleToFormState(v: Vehicle): AssetFormState {
+  return {
+    vehicleType: v.vehicleType === 'trailer' ? 'trailer' : 'vehicle',
+    name: v.name,
+    year: String(v.year),
+    make: v.make,
+    model: v.model,
+    fuelType: v.fuelType || 'Regular',
+    fuelTankCapacityLitres:
+      typeof v.fuelTankCapacityLitres === 'number' ? String(v.fuelTankCapacityLitres) : '',
+    color: v.color || '#87968D',
+    initialOdometer: String(v.initialOdometer || 0),
+    initialOdometerDate: v.initialOdometerDate || '',
+    purchaseDate: v.purchaseDate || '',
+    purchasePrice: typeof v.purchasePrice === 'number' ? String(v.purchasePrice) : '',
+    purchaseCurrency: v.purchaseCurrency || 'CAD',
+    purchaseDealer: v.purchaseDealer || '',
+    vin: v.vin || '',
+    licensePlate: v.licensePlate || '',
+    isActive: v.isActive,
+  };
+}
+
+export const FleetView: React.FC = () => {
+  const {
+    motorizedVehicles,
+    trailers,
+    activeVehicleId,
+    requestVehicleSwitch,
+    expenses,
+    trips,
+    tireEvents,
+    addVehicle,
+    editVehicle,
+    removeVehicle,
+    getEntityAttachments,
+    uploadAttachment,
+    deleteAttachment,
+  } = useApp();
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [form, setForm] = useState<AssetFormState>(() => emptyAssetForm('vehicle'));
+  const [saving, setSaving] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [viewingEntity, setViewingEntity] = useState<{ title: string; entityId: string } | null>(
+    null
+  );
+
+  const vehicleBreakdowns = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof calculateVehicleMileageBreakdown>>();
+    for (const v of motorizedVehicles) {
+      map.set(v.id, calculateVehicleMileageBreakdown(v, expenses, trips));
+    }
+    return map;
+  }, [motorizedVehicles, expenses, trips]);
+
+  const trailerSummaries = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof calculateTrailerMileage>>();
+    for (const tr of trailers) {
+      map.set(tr.id, calculateTrailerMileage(tr.id, trips, expenses, motorizedVehicles));
+    }
+    return map;
+  }, [trailers, trips, expenses, motorizedVehicles]);
+
+  const openAdd = (vehicleType: VehicleType) => {
+    setEditingId(null);
+    setForm(emptyAssetForm(vehicleType));
+    setFormOpen(true);
+  };
+
+  const openEdit = (asset: Vehicle) => {
+    setEditingId(asset.id);
+    setForm(vehicleToFormState(asset));
+    setFormOpen(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim()) return;
+    setSaving(true);
+    try {
+      const tankNum =
+        form.vehicleType === 'vehicle' && form.fuelTankCapacityLitres.trim()
+          ? Number(form.fuelTankCapacityLitres)
+          : undefined;
+      const priceNum = form.purchasePrice.trim() ? Number(form.purchasePrice) : undefined;
+      const draft: VehicleDraft = {
+        vehicleType: form.vehicleType,
+        name: form.name.trim(),
+        year: Math.max(1950, Math.min(2040, Number(form.year) || new Date().getFullYear())),
+        make: form.make.trim(),
+        model: form.model.trim(),
+        fuelType: form.vehicleType === 'trailer' ? 'Regular' : form.fuelType,
+        fuelTankCapacityLitres:
+          tankNum !== undefined && Number.isFinite(tankNum) && tankNum > 0 ? tankNum : undefined,
+        color: form.color,
+        initialOdometer: Math.max(0, Math.round(Number(form.initialOdometer) || 0)),
+        initialOdometerDate: form.initialOdometerDate.trim() || undefined,
+        purchaseDate: form.purchaseDate.trim() || undefined,
+        purchasePrice:
+          priceNum !== undefined && Number.isFinite(priceNum) && priceNum >= 0
+            ? priceNum
+            : undefined,
+        purchaseCurrency: form.purchaseCurrency,
+        purchaseDealer: form.purchaseDealer.trim() || undefined,
+        vin: form.vin.trim().toUpperCase() || undefined,
+        licensePlate: form.licensePlate.trim().toUpperCase() || undefined,
+        isActive: form.isActive,
+      };
+
+      if (editingId) {
+        await editVehicle(editingId, draft);
+      } else {
+        await addVehicle(draft);
+      }
+      setFormOpen(false);
+      setEditingId(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUploadDoc = async (vehicleId: string, files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    for (const file of Array.from(files)) {
+      await uploadAttachment('vehicle', vehicleId, file);
+    }
+  };
+
+  const renderAttachmentStrip = (asset: Vehicle, atts: Attachment[]) => (
+    <div className="pt-3 border-t border-[#D4CEC2] dark:border-[#343A35] flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-2 min-w-0">
+        <Paperclip className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+        {atts.length === 0 ? (
+          <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+            No registration / insurance docs
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setViewingEntity({ title: asset.name, entityId: asset.id })}
+            className="text-xs font-semibold text-[#C96F43] hover:underline truncate"
+          >
+            {atts.length} document{atts.length === 1 ? '' : 's'} attached
+          </button>
+        )}
+      </div>
+
+      <label className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-[11px] font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18] cursor-pointer transition-colors">
+        <FileText className="w-3.5 h-3.5 text-[#87968D]" />
+        Add Doc
+        <input
+          type="file"
+          accept="image/*,application/pdf"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            void handleUploadDoc(asset.id, e.target.files);
+            e.target.value = '';
+          }}
+        />
+      </label>
+    </div>
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Header Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D1A] dark:text-[#F2EFE9]">
+            Household Fleet
+          </h1>
+          <p className="text-xs sm:text-sm text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+            Manage motorized vehicles, towable trailers, fuel tank capacities, mileage totals, and registration documents.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => openAdd('trailer')}
+            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors"
+          >
+            <Caravan className="w-4 h-4 text-[#87968D]" />
+            Add Trailer
+          </button>
+          <button
+            type="button"
+            onClick={() => openAdd('vehicle')}
+            className="min-h-[44px] inline-flex items-center gap-1.5 px-4 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            Add Vehicle
+          </button>
+        </div>
+      </div>
+
+      {/* Add / Edit Fleet Asset Form */}
+      {formOpen && (
+        <form
+          onSubmit={handleSave}
+          className="rounded-xl border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#D4CEC2] dark:border-[#343A35]">
+            <h2 className="font-display text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              {editingId
+                ? `Edit ${form.vehicleType === 'trailer' ? 'Trailer' : 'Vehicle'}`
+                : `New ${form.vehicleType === 'trailer' ? 'Trailer' : 'Vehicle'}`}
+            </h2>
+            <button
+              type="button"
+              onClick={() => setFormOpen(false)}
+              className="p-1.5 rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Asset Type Toggle */}
+          <div className="grid grid-cols-2 gap-2 max-w-sm">
+            {(['vehicle', 'trailer'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setForm((f) => ({ ...f, vehicleType: t }))}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg border text-xs font-semibold transition-colors ${
+                  form.vehicleType === t
+                    ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                    : 'border-[#D4CEC2] dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0]'
+                }`}
+              >
+                {t === 'vehicle' ? <Truck className="w-4 h-4" /> : <Caravan className="w-4 h-4" />}
+                {t === 'vehicle' ? 'Motorized Vehicle' : 'Trailer / Camper'}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <label className="block sm:col-span-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                Display Name *
+              </span>
+              <input
+                type="text"
+                required
+                placeholder={form.vehicleType === 'trailer' ? 'e.g., 2024 Escape 19' : 'e.g., 2026 Toyota Tundra'}
+                value={form.name}
+                onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                Year
+              </span>
+              <input
+                type="number"
+                min={1950}
+                max={2040}
+                value={form.year}
+                onChange={(e) => setForm((f) => ({ ...f, year: e.target.value }))}
+                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono tabular-nums"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                Make
+              </span>
+              <input
+                type="text"
+                placeholder={form.vehicleType === 'trailer' ? 'Escape' : 'Toyota'}
+                value={form.make}
+                onChange={(e) => setForm((f) => ({ ...f, make: e.target.value }))}
+                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                Model / Trim
+              </span>
+              <input
+                type="text"
+                placeholder={form.vehicleType === 'trailer' ? '19 Travel Trailer' : 'Tundra Limited'}
+                value={form.model}
+                onChange={(e) => setForm((f) => ({ ...f, model: e.target.value }))}
+                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm"
+              />
+            </label>
+
+            {form.vehicleType === 'vehicle' && (
+              <>
+                <label className="block">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                    Fuel Grade
+                  </span>
+                  <select
+                    value={form.fuelType}
+                    onChange={(e) => setForm((f) => ({ ...f, fuelType: e.target.value as FuelGrade }))}
+                    className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm"
+                  >
+                    {FUEL_GRADES.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                    Fuel Tank Capacity (L)
+                  </span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    placeholder="e.g., 122"
+                    value={form.fuelTankCapacityLitres}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, fuelTankCapacityLitres: e.target.value }))
+                    }
+                    className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono tabular-nums"
+                  />
+                </label>
+              </>
+            )}
+
+            <label className="block">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                {form.vehicleType === 'trailer' ? 'Prior Mileage (km)' : 'Baseline Odometer (km)'}
+              </span>
+              <input
+                type="number"
+                min="0"
+                value={form.initialOdometer}
+                onChange={(e) => setForm((f) => ({ ...f, initialOdometer: e.target.value }))}
+                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono tabular-nums"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                License Plate
+              </span>
+              <input
+                type="text"
+                placeholder="Optional"
+                value={form.licensePlate}
+                onChange={(e) => setForm((f) => ({ ...f, licensePlate: e.target.value }))}
+                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono uppercase"
+              />
+            </label>
+
+            <label className="block sm:col-span-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                VIN / Serial
+              </span>
+              <input
+                type="text"
+                placeholder="Optional"
+                value={form.vin}
+                onChange={(e) => setForm((f) => ({ ...f, vin: e.target.value }))}
+                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono uppercase"
+              />
+            </label>
+
+            <label className="block">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                Purchase Date
+              </span>
+              <input
+                type="date"
+                value={form.purchaseDate}
+                onChange={(e) => setForm((f) => ({ ...f, purchaseDate: e.target.value }))}
+                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono"
+              />
+            </label>
+
+            <div className="grid grid-cols-3 gap-2">
+              <label className="block col-span-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                  Purchase Price
+                </span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="Optional"
+                  value={form.purchasePrice}
+                  onChange={(e) => setForm((f) => ({ ...f, purchasePrice: e.target.value }))}
+                  className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono tabular-nums"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                  Curr.
+                </span>
+                <select
+                  value={form.purchaseCurrency}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, purchaseCurrency: e.target.value as CurrencyCode }))
+                  }
+                  className="mt-1 w-full h-11 px-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono"
+                >
+                  {CURRENCY_CODES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                Accent Color
+              </span>
+              {COLOR_SWATCHES.map((swatch) => (
+                <button
+                  key={swatch}
+                  type="button"
+                  onClick={() => setForm((f) => ({ ...f, color: swatch }))}
+                  aria-label={`Select color ${swatch}`}
+                  className={`w-7 h-7 rounded-full border-2 transition-transform ${
+                    form.color === swatch
+                      ? 'border-[#1A1D1A] dark:border-[#F2EFE9] scale-110'
+                      : 'border-transparent'
+                  }`}
+                  style={{ backgroundColor: swatch }}
+                />
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setFormOpen(false)}
+                className="min-h-[44px] px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-semibold text-[#555B55] dark:text-[#9FA6A0]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="min-h-[44px] px-5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold disabled:opacity-50"
+              >
+                {saving ? 'Saving…' : editingId ? 'Save Changes' : 'Add to Fleet'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Section 1: Motorized Vehicles */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-sm font-bold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0] flex items-center gap-2">
+            <Truck className="w-4 h-4 text-[#87968D]" />
+            Motorized Vehicles ({motorizedVehicles.length})
+          </h2>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {motorizedVehicles.map((v) => {
+            const isActive = v.id === activeVehicleId;
+            const latestOdo = getLatestOdometer(expenses, v.id, v.initialOdometer, tireEvents);
+            const breakdown = vehicleBreakdowns.get(v.id);
+            const atts = getEntityAttachments('vehicle', v.id);
+
+            return (
+              <div
+                key={v.id}
+                className={`rounded-xl border bg-[#F7F5F0] dark:bg-[#242825] p-5 space-y-4 ${
+                  isActive
+                    ? 'border-[#C96F43]'
+                    : 'border-[#D4CEC2] dark:border-[#343A35]'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className="w-3.5 h-3.5 rounded-full shrink-0"
+                      style={{ backgroundColor: v.color }}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h3 className="font-display text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                          {v.name}
+                        </h3>
+                        {isActive && (
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#C96F43]">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] truncate">
+                        {v.year} {v.make} {v.model}
+                        {v.licensePlate ? ` · ${v.licensePlate}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!isActive && (
+                      <button
+                        type="button"
+                        onClick={() => requestVehicleSwitch(v.id)}
+                        className="min-h-[36px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-[#C96F43]/50 text-[11px] font-semibold text-[#C96F43] hover:bg-[#C96F43]/10 transition-colors"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Set Active
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openEdit(v)}
+                      aria-label={`Edit ${v.name}`}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(v.id)}
+                      aria-label={`Delete ${v.name}`}
+                      className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Key Metrics Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                      Odometer
+                    </p>
+                    <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      {formatNumber(latestOdo)} km
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                      Tank / Fuel
+                    </p>
+                    <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] flex items-center gap-1">
+                      <Fuel className="w-3.5 h-3.5 text-[#87968D]" />
+                      {v.fuelTankCapacityLitres ? `${v.fuelTankCapacityLitres} L` : v.fuelType}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                      Towing Logged
+                    </p>
+                    <p className="font-mono tabular-nums text-sm font-semibold text-[#C96F43]">
+                      {formatNumber(breakdown?.towingKm || 0)} km
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                      Off-Road Logged
+                    </p>
+                    <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      {formatNumber(breakdown?.offRoadKm || 0)} km
+                    </p>
+                  </div>
+                </div>
+
+                {(v.vin || v.purchasePrice) && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
+                    {v.vin && <span>VIN: {v.vin}</span>}
+                    {typeof v.purchasePrice === 'number' && (
+                      <span>
+                        Purchase: {formatCurrency(v.purchasePrice, v.purchaseCurrency || 'CAD')}
+                        {v.purchaseDate ? ` (${v.purchaseDate})` : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {renderAttachmentStrip(v, atts)}
+
+                {confirmDeleteId === v.id && (
+                  <div className="rounded-lg border border-[#C96F43]/50 bg-[#C96F43]/10 p-3 flex items-center justify-between gap-2 text-xs">
+                    <span>Remove {v.name} from fleet?</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2.5 py-1.5 rounded border border-[#D4CEC2] dark:border-[#343A35] font-semibold"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          void removeVehicle(v.id);
+                        }}
+                        className="px-2.5 py-1.5 rounded bg-[#C96F43] text-white font-semibold"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Section 2: Towable Trailers */}
+      <section className="space-y-3">
+        <h2 className="font-display text-sm font-bold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0] flex items-center gap-2">
+          <Caravan className="w-4 h-4 text-[#87968D]" />
+          Trailers & Campers ({trailers.length})
+        </h2>
+
+        {trailers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/60 dark:bg-[#242825]/60 p-6 text-center">
+            <Caravan className="w-6 h-6 text-[#87968D] mx-auto mb-2" />
+            <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              No trailers added yet
+            </p>
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1 max-w-md mx-auto">
+              Add a travel trailer, utility trailer, or boat trailer to track cumulative towed
+              kilometers without double-counting trip and fill-up mileage.
+            </p>
+            <button
+              type="button"
+              onClick={() => openAdd('trailer')}
+              className="mt-3 min-h-[40px] inline-flex items-center gap-1.5 px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-semibold hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add First Trailer
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {trailers.map((tr) => {
+              const summary = trailerSummaries.get(tr.id);
+              const totalLifetimeKm = (tr.initialOdometer || 0) + (summary?.totalKm || 0);
+              const atts = getEntityAttachments('vehicle', tr.id);
+
+              return (
+                <div
+                  key={tr.id}
+                  className="rounded-xl border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] p-5 space-y-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className="w-3.5 h-3.5 rounded-full shrink-0"
+                        style={{ backgroundColor: tr.color }}
+                      />
+                      <div className="min-w-0">
+                        <h3 className="font-display text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                          {tr.name}
+                        </h3>
+                        <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] truncate">
+                          {tr.year} {tr.make} {tr.model}
+                          {tr.licensePlate ? ` · ${tr.licensePlate}` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(tr)}
+                        aria-label={`Edit ${tr.name}`}
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(tr.id)}
+                        aria-label={`Delete ${tr.name}`}
+                        className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                        Total Towed
+                      </p>
+                      <p className="font-mono tabular-nums text-sm font-semibold text-[#C96F43]">
+                        {formatNumber(totalLifetimeKm)} km
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                        From Trips ({summary?.tripCount || 0})
+                      </p>
+                      <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {formatNumber(summary?.tripKm || 0)} km
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
+                        Standalone Tow
+                      </p>
+                      <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {formatNumber(summary?.standaloneFuelKm || 0)} km
+                      </p>
+                    </div>
+                  </div>
+
+                  {renderAttachmentStrip(tr, atts)}
+
+                  {confirmDeleteId === tr.id && (
+                    <div className="rounded-lg border border-[#C96F43]/50 bg-[#C96F43]/10 p-3 flex items-center justify-between gap-2 text-xs">
+                      <span>Remove {tr.name}? Linked trips & fill-ups stay intact.</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2.5 py-1.5 rounded border border-[#D4CEC2] dark:border-[#343A35] font-semibold"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            void removeVehicle(tr.id);
+                          }}
+                          className="px-2.5 py-1.5 rounded bg-[#C96F43] text-white font-semibold"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {viewingEntity && (
+        <ReceiptViewerModal
+          entityType="vehicle"
+          entityId={viewingEntity.entityId}
+          title={`${viewingEntity.title} — Documents`}
+          onClose={() => setViewingEntity(null)}
+          onDeleteAttachment={deleteAttachment}
+        />
+      )}
+    </div>
+  );
+};

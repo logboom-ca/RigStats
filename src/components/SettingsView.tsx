@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  Upload,
   User,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -91,6 +92,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     addVehicle,
     editVehicle,
     removeVehicle,
+    exportHouseholdBackupJson,
+    importHouseholdBackupJson,
     clearDemoHistory,
     resetDemoHistory,
     pushToast,
@@ -249,25 +252,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
     }
   };
 
-  // Export Backups
+  // Export & Restore Backups
+  const [restoringBackup, setRestoringBackup] = useState(false);
+
   const handleExportBackupJson = () => {
-    const payload = JSON.stringify(
-      {
-        exportedAt: new Date().toISOString(),
-        mode,
-        householdName: mode === 'synced' ? profile.householdName : 'Demo Household Garage',
-        vehicles,
-        trips,
-        tireSets,
-        tireEvents,
-        maintenancePlans,
-        expenses,
-      },
-      null,
-      2
-    );
+    const payload = exportHouseholdBackupJson();
     const stamp = new Date().toISOString().slice(0, 10);
     triggerFileDownload(payload, `rigstats-backup-${stamp}.json`, 'application/json');
+  };
+
+  const handleRestoreBackupJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoringBackup(true);
+    try {
+      const text = await file.text();
+      await importHouseholdBackupJson(text);
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not restore JSON backup.',
+        'error'
+      );
+    } finally {
+      setRestoringBackup(false);
+    }
   };
 
   const handleExportBackupCsv = () => {
@@ -1033,6 +1042,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
               <Download className="w-3.5 h-3.5 text-[#87968D]" />
               Export Backup (CSV)
             </button>
+            <label className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#C96F43]/50 bg-[#C96F43]/10 hover:bg-[#C96F43]/15 text-xs font-semibold text-[#C96F43] whitespace-nowrap cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              {restoringBackup ? 'Restoring…' : 'Restore Backup (JSON)'}
+              <input
+                type="file"
+                accept="application/json,.json"
+                disabled={restoringBackup}
+                onChange={(e) => void handleRestoreBackupJson(e)}
+                className="hidden"
+              />
+            </label>
           </div>
         </div>
 

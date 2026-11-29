@@ -1,5 +1,5 @@
 import { isValidId, jsonResponse, requireHouseholdAuth } from './_auth';
-import type { PagesContext } from './_types';
+import type { PagesContext, SyncConflictRecord } from './_types';
 
 interface MaintenancePlanRow {
   id: string;
@@ -18,6 +18,8 @@ interface MaintenancePlanRow {
   notes: string;
   isEnabled: number;
   sortOrder: number;
+  version: number;
+  deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -38,17 +40,8 @@ function parseOptionalNonNegInt(val: unknown, max: number): number | null {
   return Math.min(max, Math.round(n));
 }
 
-export async function onRequestGet(context: PagesContext): Promise<Response> {
-  const auth = await requireHouseholdAuth(context.request, context.env);
-  if ('response' in auth) return auth.response;
-
-  const { results } = await context.env.DB.prepare(
-    'SELECT * FROM maintenance_plans WHERE householdId = ? ORDER BY sortOrder ASC, title ASC'
-  )
-    .bind(auth.household.householdId)
-    .all<MaintenancePlanRow>();
-
-  const records = (results || []).map((row) => ({
+function mapMaintenancePlanRow(row: MaintenancePlanRow) {
+  return {
     id: row.id,
     householdId: row.householdId,
     vehicleId: row.vehicleId,
@@ -83,28 +76,51 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     notes: row.notes || '',
     isEnabled: Number(row.isEnabled) !== 0,
     sortOrder: Math.round(Number(row.sortOrder) || 0),
+    version: Math.max(1, Math.round(Number(row.version) || 1)),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     syncStatus: 'synced' as const,
-  }));
+  };
+}
 
-  return jsonResponse({ records });
+export async function onRequestGet(context: PagesContext): Promise<Response> {
+  const auth = await requireHouseholdAuth(context.request, context.env);
+  if ('response' in auth) return auth.response;
+
+  const { results } = await context.env.DB.prepare(
+    'SELECT * FROM maintenance_plans WHERE householdId = ? ORDER BY sortOrder ASC, title ASC'
+  )
+    .bind(auth.household.householdId)
+    .all<MaintenancePlanRow>();
+
+  const records = [];
+  const deletedIds: string[] = [];
+
+  for (const row of results || []) {
+    if (row.deletedAt) deletedIds.push(row.id);
+    else records.push(mapMaintenancePlanRow(row));
+  }
+
+  return jsonResponse({ records, deletedIds });
 }
 
 export async function onRequestPost(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
   if ('response' in auth) return auth.response;
 
-  let body: { records?: unknown[] };
+  let body: { records?: unknown[]; forceOverwriteIds?: unknown[] };
   try {
-    body = (await context.request.json()) as { records?: unknown[] };
+    body = (await context.request.json()) as {
+      records?: unknown[];
+      forceOverwriteIds?: unknown[];
+    };
   } catch {
     return jsonResponse({ error: 'Invalid JSON body.' }, 400);
   }
 
   const rawRecords = Array.isArray(body?.records) ? body.records : [];
   if (rawRecords.length === 0) {
-    return jsonResponse({ syncedIds: [] });
+    return jsonResponse({ syncedIds: [], updatedVersions: {}, conflicts: [] });
   }
   if (rawRecords.length > 50) {
     return jsonResponse(
@@ -113,10 +129,29 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     );
   }
 
+  const forceOverwrite = new Set(
+    Array.isArray(body.forceOverwriteIds)
+      ? (body.forceOverwriteIds.filter(isValidId) as string[])
+      : []
+  );
+
   const householdId = auth.household.householdId;
   const now = new Date().toISOString();
+
+  const existingRes = await context.env.DB.prepare(
+    'SELECT * FROM maintenance_plans WHERE householdId = ?'
+  )
+    .bind(householdId)
+    .all<MaintenancePlanRow>();
+  const existingById = new Map<string, MaintenancePlanRow>();
+  for (const r of existingRes.results || []) {
+    existingById.set(r.id, r);
+  }
+
   const statements = [];
   const syncedIds: string[] = [];
+  const updatedVersions: Record<string, number> = {};
+  const conflicts: SyncConflictRecord[] = [];
 
   for (const item of rawRecords) {
     if (!item || typeof item !== 'object') {
@@ -134,6 +169,27 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     if (!title) {
       return jsonResponse({ error: 'Maintenance item title is required.' }, 400);
     }
+
+    const existing = existingById.get(r.id);
+    const clientVersion = Math.max(1, Math.round(Number(r.version) || 1));
+    if (existing && !existing.deletedAt && !forceOverwrite.has(r.id)) {
+      const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+      if (clientVersion < serverVersion) {
+        conflicts.push({
+          id: r.id,
+          entityType: 'maintenancePlan',
+          localVersion: clientVersion,
+          serverVersion,
+          localRecord: r,
+          serverRecord: mapMaintenancePlanRow(existing),
+        });
+        continue;
+      }
+    }
+
+    const nextVersion = existing
+      ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+      : 1;
 
     const presetId =
       typeof r.presetId === 'string' && r.presetId.trim()
@@ -176,8 +232,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           id, householdId, vehicleId, presetId, title, subCategory,
           intervalKm, intervalMonths, lastDoneOdometer, lastDoneDate,
           overrideNextDueOdometer, overrideNextDueDate,
-          matchKeywords, notes, isEnabled, sortOrder, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          matchKeywords, notes, isEnabled, sortOrder, version, deletedAt, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleId = excluded.vehicleId,
           presetId = excluded.presetId,
@@ -193,34 +249,44 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           notes = excluded.notes,
           isEnabled = excluded.isEnabled,
           sortOrder = excluded.sortOrder,
+          version = excluded.version,
+          deletedAt = NULL,
           updatedAt = excluded.updatedAt
         WHERE maintenance_plans.householdId = excluded.householdId`
       ).bind(
         r.id,
         householdId,
         r.vehicleId,
-        presetId,
+        presetId ?? null,
         title,
         subCategory,
-        intervalKm,
-        intervalMonths,
-        lastDoneOdometer,
-        lastDoneDate,
-        overrideNextDueOdometer,
-        overrideNextDueDate,
+        intervalKm ?? null,
+        intervalMonths ?? null,
+        lastDoneOdometer ?? null,
+        lastDoneDate ?? null,
+        overrideNextDueOdometer ?? null,
+        overrideNextDueDate ?? null,
         matchKeywords,
         notes,
         isEnabled,
         sortOrder,
+        nextVersion,
         createdAt,
         updatedAt
       )
     );
     syncedIds.push(r.id);
+    updatedVersions[r.id] = nextVersion;
   }
 
-  await context.env.DB.batch(statements);
-  return jsonResponse({ syncedIds });
+  if (statements.length > 0) {
+    await context.env.DB.batch(statements);
+  }
+
+  return jsonResponse(
+    { syncedIds, updatedVersions, conflicts },
+    conflicts.length > 0 ? 409 : 200
+  );
 }
 
 export async function onRequestDelete(context: PagesContext): Promise<Response> {
@@ -242,8 +308,11 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
     return jsonResponse({ error: 'Valid maintenance plan item id is required.' }, 400);
   }
 
-  await context.env.DB.prepare('DELETE FROM maintenance_plans WHERE id = ? AND householdId = ?')
-    .bind(id, auth.household.householdId)
+  const now = new Date().toISOString();
+  await context.env.DB.prepare(
+    'UPDATE maintenance_plans SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+  )
+    .bind(now, now, id, auth.household.householdId)
     .run();
 
   return jsonResponse({ deletedId: id });

@@ -1,25 +1,55 @@
-import React, { useEffect, useState } from 'react';
-import { Download, ExternalLink, FileText, Loader2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Download, ExternalLink, FileText, Loader2, Paperclip, Trash2, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import type { Expense } from '../types';
+import type { Attachment, AttachmentEntityType, Expense } from '../types';
 
 interface ReceiptViewerModalProps {
-  expense: Expense | null;
+  expense?: Expense | null;
+  entityType?: AttachmentEntityType;
+  entityId?: string;
+  title?: string;
+  onDeleteAttachment?: (attachmentId: string) => Promise<void>;
   onClose: () => void;
 }
 
-export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({ expense, onClose }) => {
-  const { loadReceiptForExpense } = useApp();
+export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({
+  expense = null,
+  entityType,
+  entityId,
+  title,
+  onDeleteAttachment,
+  onClose,
+}) => {
+  const { getEntityAttachments, loadAttachmentFile, loadReceiptForExpense, deleteAttachment } =
+    useApp();
+
+  const resolvedEntityType: AttachmentEntityType | null =
+    entityType || (expense ? 'expense' : null);
+  const resolvedEntityId: string | null = entityId || expense?.id || null;
+  const isOpen = Boolean(resolvedEntityType && resolvedEntityId);
+
+  const entityAttachments = useMemo<Attachment[]>(() => {
+    if (!resolvedEntityType || !resolvedEntityId) return [];
+    return getEntityAttachments(resolvedEntityType, resolvedEntityId);
+  }, [resolvedEntityType, resolvedEntityId, getEntityAttachments]);
+
+  const [selectedAttId, setSelectedAttId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [contentType, setContentType] = useState<string>('');
-  const [fileName, setFileName] = useState<string>('receipt');
+  const [fileName, setFileName] = useState<string>('attachment');
+
+  const activeAttachment = useMemo(() => {
+    if (entityAttachments.length === 0) return null;
+    return entityAttachments.find((a) => a.id === selectedAttId) || entityAttachments[0];
+  }, [entityAttachments, selectedAttId]);
 
   useEffect(() => {
-    if (!expense) {
+    if (!isOpen) {
       setObjectUrl(null);
       setErrorMsg(null);
+      setSelectedAttId(null);
       return;
     }
 
@@ -29,7 +59,13 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({ expense,
     setErrorMsg(null);
     setObjectUrl(null);
 
-    void loadReceiptForExpense(expense)
+    const loadPromise = activeAttachment
+      ? loadAttachmentFile(activeAttachment)
+      : expense
+      ? loadReceiptForExpense(expense)
+      : Promise.reject(new Error('No attachments available for this record.'));
+
+    void loadPromise
       .then((res) => {
         if (cancelled) return;
         createdUrl = URL.createObjectURL(res.blob);
@@ -39,7 +75,7 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({ expense,
       })
       .catch((err) => {
         if (cancelled) return;
-        setErrorMsg(err instanceof Error ? err.message : 'Could not load receipt.');
+        setErrorMsg(err instanceof Error ? err.message : 'Could not load attachment.');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -49,27 +85,43 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({ expense,
       cancelled = true;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [expense, loadReceiptForExpense]);
+  }, [isOpen, activeAttachment, expense, loadAttachmentFile, loadReceiptForExpense]);
 
   useEffect(() => {
-    if (!expense) return;
+    if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [expense, onClose]);
+  }, [isOpen, onClose]);
 
-  if (!expense) return null;
+  if (!isOpen) return null;
 
-  const isPdf = contentType.toLowerCase().includes('pdf') || fileName.toLowerCase().endsWith('.pdf');
+  const isPdf =
+    contentType.toLowerCase().includes('pdf') || fileName.toLowerCase().endsWith('.pdf');
+
+  const heading =
+    title ||
+    (expense ? expense.vendor || expense.brand || 'Archived Receipt' : 'Attached Documents');
+
+  const handleDeleteCurrent = async () => {
+    if (!activeAttachment) return;
+    const handler = onDeleteAttachment || deleteAttachment;
+    await handler(activeAttachment.id);
+    if (entityAttachments.length <= 1) {
+      onClose();
+    } else {
+      setSelectedAttId(null);
+    }
+  };
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#181A18]/70 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label="Receipt Viewer"
+      aria-label="Document & Receipt Viewer"
       onClick={onClose}
     >
       <div
@@ -80,13 +132,26 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({ expense,
         <div className="px-4 sm:px-5 py-3.5 border-b border-[#D4CEC2] dark:border-[#343A35] flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-              {expense.vendor || expense.brand || 'Archived Receipt'}
+              {heading}
             </h2>
-            <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-              {expense.date} · ${expense.totalCost.toFixed(2)} {expense.currency || 'CAD'}
+            <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] truncate">
+              {expense
+                ? `${expense.date} · $${expense.totalCost.toFixed(2)} ${expense.currency || 'CAD'}`
+                : `${entityAttachments.length} attachment${entityAttachments.length === 1 ? '' : 's'}`}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {activeAttachment && (
+              <button
+                type="button"
+                onClick={() => void handleDeleteCurrent()}
+                aria-label="Delete attachment"
+                title="Delete attachment"
+                className="h-9 w-9 flex items-center justify-center rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:border-[#C96F43]"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
             {objectUrl && isPdf && (
               <a
                 href={objectUrl}
@@ -111,7 +176,7 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({ expense,
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close receipt viewer"
+              aria-label="Close document viewer"
               className="h-9 w-9 flex items-center justify-center rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18]"
             >
               <X className="w-5 h-5" />
@@ -119,12 +184,36 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({ expense,
           </div>
         </div>
 
+        {/* Multi-File Switcher Strip */}
+        {entityAttachments.length > 1 && (
+          <div className="px-4 py-2 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 flex items-center gap-1.5 overflow-x-auto">
+            {entityAttachments.map((att, idx) => {
+              const selected = activeAttachment?.id === att.id;
+              return (
+                <button
+                  key={att.id}
+                  type="button"
+                  onClick={() => setSelectedAttId(att.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                    selected
+                      ? 'bg-[#C96F43] text-white'
+                      : 'bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0]'
+                  }`}
+                >
+                  <Paperclip className="w-3 h-3 shrink-0" />
+                  <span className="max-w-[160px] truncate">{att.fileName || `File ${idx + 1}`}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Viewer Surface */}
         <div className="flex-1 overflow-auto p-4 bg-[#EBE7DF]/60 dark:bg-[#181A18]/80 flex items-center justify-center min-h-[300px]">
           {loading && (
             <div className="flex flex-col items-center gap-2 text-xs text-[#555B55] dark:text-[#9FA6A0]">
               <Loader2 className="w-6 h-6 animate-spin text-[#C96F43]" />
-              <span>Loading archived receipt…</span>
+              <span>Loading document…</span>
             </div>
           )}
 
@@ -154,7 +243,7 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({ expense,
             ) : (
               <img
                 src={objectUrl}
-                alt={`Receipt for ${expense.vendor || expense.date}`}
+                alt={fileName}
                 className="max-w-full max-h-[72vh] rounded-lg object-contain shadow-md border border-[#D4CEC2] dark:border-[#343A35]"
               />
             )

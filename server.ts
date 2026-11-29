@@ -23,14 +23,17 @@ const ALLOWED_MIME: Record<string, string> = {
   'application/pdf': 'pdf',
 };
 
+const VALID_VEHICLE_TYPES = new Set(['vehicle', 'trailer']);
 const VALID_TYPES = new Set(['fuel', 'maintenance', 'insurance', 'operating']);
 const VALID_FUEL_GRADES = new Set(['Regular', 'Mid', 'Premium', 'Diesel']);
 const VALID_CURRENCIES = new Set(['CAD', 'USD']);
+const VALID_VOLUME_UNITS = new Set(['L', 'gal', 'kWh', 'kg']);
 const VALID_TRIP_CATEGORIES = new Set(['road_trip', 'business', 'towing', 'personal']);
-const VALID_TRIP_STATUSES = new Set(['active', 'completed']);
+const VALID_TRIP_STATUSES = new Set(['planned', 'active', 'completed']);
 const VALID_TIRE_SEASONS = new Set(['all_season', 'winter', 'all_terrain', 'summer']);
 const VALID_TIRE_STATUSES = new Set(['mounted', 'stored', 'retired']);
 const VALID_TIRE_EVENT_TYPES = new Set(['mount', 'remove', 'rotate', 'inspect']);
+const VALID_ATTACHMENT_ENTITIES = new Set(['expense', 'vehicle', 'trip', 'tire_set']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
@@ -46,9 +49,19 @@ interface StoreData {
   vehicles: Record<string, unknown>[];
   trips: Record<string, unknown>[];
   expenses: Record<string, unknown>[];
+  attachments: Record<string, unknown>[];
   tireSets: Record<string, unknown>[];
   tireEvents: Record<string, unknown>[];
   maintenancePlans: Record<string, unknown>[];
+}
+
+interface SyncConflict {
+  id: string;
+  entityType: 'vehicle' | 'trip' | 'expense' | 'tireSet' | 'maintenancePlan';
+  localVersion: number;
+  serverVersion: number;
+  localRecord: Record<string, unknown>;
+  serverRecord: Record<string, unknown>;
 }
 
 interface AuthedRequest extends Request {
@@ -63,10 +76,110 @@ function isValidId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(value);
 }
 
+function sanitizeWaypointsJson(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  let parsed: unknown;
+  if (typeof raw === 'string') {
+    if (raw.length > 32_000) return undefined;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  } else if (Array.isArray(raw)) {
+    parsed = raw;
+  } else {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const cleaned = parsed.slice(0, 60).map((wp, idx) => {
+    const obj = (wp && typeof wp === 'object' ? wp : {}) as Record<string, unknown>;
+    const lat = obj.lat !== undefined && obj.lat !== null && obj.lat !== '' ? Number(obj.lat) : NaN;
+    const lng = obj.lng !== undefined && obj.lng !== null && obj.lng !== '' ? Number(obj.lng) : NaN;
+    const hasCoords =
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lng >= -180 &&
+      lng <= 180;
+    const odo =
+      obj.odometer !== undefined && obj.odometer !== null && obj.odometer !== ''
+        ? Number(obj.odometer)
+        : NaN;
+    return {
+      id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 64) : `wp-${idx + 1}`,
+      name: String(obj.name || `Stop ${idx + 1}`).trim().slice(0, 120),
+      ...(hasCoords ? { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) } : {}),
+      ...(typeof obj.date === 'string' && ISO_DATE_RE.test(obj.date.trim())
+        ? { date: obj.date.trim() }
+        : {}),
+      ...(Number.isFinite(odo) && odo >= 0 ? { odometer: Math.round(odo) } : {}),
+      ...(typeof obj.notes === 'string' && obj.notes.trim()
+        ? { notes: obj.notes.trim().slice(0, 200) }
+        : {}),
+    };
+  });
+  return cleaned.length > 0 ? JSON.stringify(cleaned) : undefined;
+}
+
 let writeQueue = Promise.resolve();
 
 async function ensureDataDir(): Promise<void> {
   await fs.mkdir(RECEIPTS_ROOT, { recursive: true });
+}
+
+function normalizeLegacyStore(parsed: Partial<StoreData>): StoreData {
+  const vehicles = (Array.isArray(parsed.vehicles) ? parsed.vehicles : []).map((v) => ({
+    vehicleType: 'vehicle',
+    version: 1,
+    deletedAt: null,
+    ...v,
+  }));
+  const trips = (Array.isArray(parsed.trips) ? parsed.trips : []).map((t) => ({
+    towing: t.category === 'towing',
+    isOffRoad: false,
+    version: 1,
+    deletedAt: null,
+    ...t,
+  }));
+  const expenses = (Array.isArray(parsed.expenses) ? parsed.expenses : []).map((e) => ({
+    version: 1,
+    deletedAt: null,
+    ...e,
+  }));
+  const tireSets = (Array.isArray(parsed.tireSets) ? parsed.tireSets : []).map((s) => ({
+    version: 1,
+    deletedAt: null,
+    ...s,
+  }));
+  const tireEvents = (Array.isArray(parsed.tireEvents) ? parsed.tireEvents : []).map((ev) => ({
+    deletedAt: null,
+    ...ev,
+  }));
+  const maintenancePlans = (Array.isArray(parsed.maintenancePlans)
+    ? parsed.maintenancePlans
+    : []
+  ).map((p) => ({
+    version: 1,
+    deletedAt: null,
+    ...p,
+  }));
+  const attachments = (Array.isArray(parsed.attachments) ? parsed.attachments : []).map((a) => ({
+    deletedAt: null,
+    ...a,
+  }));
+
+  return {
+    households: Array.isArray(parsed.households) ? parsed.households : [],
+    vehicles,
+    trips,
+    expenses,
+    attachments,
+    tireSets,
+    tireEvents,
+    maintenancePlans,
+  };
 }
 
 async function readStore(): Promise<StoreData> {
@@ -75,28 +188,20 @@ async function readStore(): Promise<StoreData> {
   try {
     const raw = await fs.readFile(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoreData>;
-    data = {
-      households: Array.isArray(parsed.households) ? parsed.households : [],
-      vehicles: Array.isArray(parsed.vehicles) ? parsed.vehicles : [],
-      trips: Array.isArray(parsed.trips) ? parsed.trips : [],
-      expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-      tireSets: Array.isArray(parsed.tireSets) ? parsed.tireSets : [],
-      tireEvents: Array.isArray(parsed.tireEvents) ? parsed.tireEvents : [],
-      maintenancePlans: Array.isArray(parsed.maintenancePlans) ? parsed.maintenancePlans : [],
-    };
+    data = normalizeLegacyStore(parsed);
   } catch {
     data = {
       households: [],
       vehicles: [],
       trips: [],
       expenses: [],
+      attachments: [],
       tireSets: [],
       tireEvents: [],
       maintenancePlans: [],
     };
   }
 
-  // Optional env-configured household for local preview
   const envPin = process.env.LOCAL_HOUSEHOLD_PIN?.trim();
   const envName = process.env.LOCAL_HOUSEHOLD_NAME?.trim() || 'Local Household';
   if (envPin && envPin.length >= 4) {
@@ -138,6 +243,12 @@ function resolveReceiptFilePath(receiptKey: string, householdId: string): string
   const resolved = path.resolve(RECEIPTS_ROOT, relativePath);
   if (!resolved.startsWith(RECEIPTS_ROOT + path.sep)) return null;
   return resolved;
+}
+
+function stripDeletedFlag(row: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...row };
+  delete copy.deletedAt;
+  return { ...copy, syncStatus: 'synced' };
 }
 
 async function requireHouseholdAuth(
@@ -198,7 +309,7 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  // --- Local preview bootstrap helpers (not present in Cloudflare production) ---
+  // --- Local preview bootstrap helpers ---
   app.get('/api/auth/bootstrap-status', async (_req, res) => {
     const store = await readStore();
     res.json({
@@ -259,11 +370,19 @@ async function startServer() {
   app.get('/api/vehicles', requireHouseholdAuth, async (req: AuthedRequest, res) => {
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const records = store.vehicles
-      .filter((v) => v.householdId === householdId)
-      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
-      .map((v) => ({ ...v, syncStatus: 'synced' }));
-    res.json({ records });
+    const rows = store.vehicles.filter((v) => v.householdId === householdId);
+    const records = rows
+      .filter((v) => !v.deletedAt)
+      .sort((a, b) => {
+        const typeCmp = String(a.vehicleType || 'vehicle').localeCompare(
+          String(b.vehicleType || 'vehicle')
+        );
+        if (typeCmp !== 0) return typeCmp;
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      })
+      .map(stripDeletedFlag);
+    const deletedIds = rows.filter((v) => Boolean(v.deletedAt)).map((v) => String(v.id));
+    res.json({ records, deletedIds });
   });
 
   app.post('/api/vehicles', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -273,9 +392,17 @@ async function startServer() {
       return;
     }
 
+    const forceOverwrite = new Set(
+      Array.isArray(req.body?.forceOverwriteIds)
+        ? (req.body.forceOverwriteIds.filter(isValidId) as string[])
+        : []
+    );
+
     const householdId = req.household!.householdId;
     const now = new Date().toISOString();
     const syncedIds: string[] = [];
+    const updatedVersions: Record<string, number> = {};
+    const conflicts: SyncConflict[] = [];
 
     try {
       await withStoreLock(async () => {
@@ -289,10 +416,39 @@ async function startServer() {
 
           const existingIdx = store.vehicles.findIndex((row) => row.id === v.id);
           if (existingIdx >= 0 && store.vehicles[existingIdx].householdId !== householdId) {
-            // Respect household isolation — never overwrite another household's UUID
             continue;
           }
 
+          const existing = existingIdx >= 0 ? store.vehicles[existingIdx] : null;
+          const clientVersion = Math.max(1, Math.round(Number(v.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(v.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: v.id,
+                entityType: 'vehicle',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: v,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
+
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
+
+          const vehicleType = VALID_VEHICLE_TYPES.has(String(v.vehicleType))
+            ? String(v.vehicleType)
+            : 'vehicle';
+          const rawTank =
+            v.fuelTankCapacityLitres !== undefined &&
+            v.fuelTankCapacityLitres !== null &&
+            v.fuelTankCapacityLitres !== ''
+              ? Number(v.fuelTankCapacityLitres)
+              : NaN;
           const rawPrice =
             v.purchasePrice !== undefined && v.purchasePrice !== null && v.purchasePrice !== ''
               ? Number(v.purchasePrice)
@@ -305,11 +461,18 @@ async function startServer() {
           const record: Record<string, unknown> = {
             id: v.id,
             householdId,
+            vehicleType,
             name,
             year: Math.min(2035, Math.max(1950, Number(v.year) || new Date().getFullYear())),
             make: String(v.make || '').trim().slice(0, 50),
             model: String(v.model || '').trim().slice(0, 60),
             fuelType: VALID_FUEL_GRADES.has(String(v.fuelType)) ? String(v.fuelType) : 'Regular',
+            ...(vehicleType === 'vehicle' &&
+            Number.isFinite(rawTank) &&
+            rawTank >= 5 &&
+            rawTank <= 1500
+              ? { fuelTankCapacityLitres: Number(rawTank.toFixed(1)) }
+              : {}),
             color:
               typeof v.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(v.color)
                 ? v.color
@@ -335,7 +498,9 @@ async function startServer() {
             ...(typeof v.licensePlate === 'string' && v.licensePlate.trim()
               ? { licensePlate: v.licensePlate.trim().toUpperCase().slice(0, 20) }
               : {}),
-            isActive: v.isActive !== false,
+            isActive: v.isActive !== false && v.isActive !== 0,
+            version: nextVersion,
+            deletedAt: null,
             createdAt: typeof v.createdAt === 'string' && v.createdAt ? v.createdAt : now,
             updatedAt: typeof v.updatedAt === 'string' && v.updatedAt ? v.updatedAt : now,
           };
@@ -346,10 +511,11 @@ async function startServer() {
             store.vehicles.push(record);
           }
           syncedIds.push(v.id);
+          updatedVersions[v.id] = nextVersion;
         }
         await writeStore(store);
       });
-      res.json({ syncedIds });
+      res.status(conflicts.length > 0 ? 409 : 200).json({ syncedIds, updatedVersions, conflicts });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Vehicle upsert failed.' });
     }
@@ -362,10 +528,67 @@ async function startServer() {
       return;
     }
     const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
     await withStoreLock(async () => {
       const store = await readStore();
-      store.vehicles = store.vehicles.filter(
-        (v) => !(v.id === id && v.householdId === householdId)
+      const target = store.vehicles.find((v) => v.id === id && v.householdId === householdId);
+      if (!target) return;
+
+      const isTrailer = target.vehicleType === 'trailer';
+      store.vehicles = store.vehicles.map((v) =>
+        v.id === id && v.householdId === householdId
+          ? { ...v, deletedAt: now, updatedAt: now, version: Number(v.version || 1) + 1 }
+          : v
+      );
+
+      if (isTrailer) {
+        store.trips = store.trips.map((t) => {
+          if (t.householdId === householdId && t.trailerId === id) {
+            const copy = { ...t, updatedAt: now };
+            delete copy.trailerId;
+            return copy;
+          }
+          return t;
+        });
+        store.expenses = store.expenses.map((e) => {
+          if (e.householdId === householdId && e.trailerId === id) {
+            const copy = { ...e, updatedAt: now };
+            delete copy.trailerId;
+            return copy;
+          }
+          return e;
+        });
+      } else {
+        store.trips = store.trips.map((t) =>
+          t.householdId === householdId && t.vehicleId === id && !t.deletedAt
+            ? { ...t, deletedAt: now, updatedAt: now, version: Number(t.version || 1) + 1 }
+            : t
+        );
+        store.expenses = store.expenses.map((e) =>
+          e.householdId === householdId && e.vehicleId === id && !e.deletedAt
+            ? { ...e, deletedAt: now, updatedAt: now, version: Number(e.version || 1) + 1 }
+            : e
+        );
+        store.tireSets = store.tireSets.map((s) =>
+          s.householdId === householdId && s.vehicleId === id && !s.deletedAt
+            ? { ...s, deletedAt: now, updatedAt: now, version: Number(s.version || 1) + 1 }
+            : s
+        );
+        store.tireEvents = store.tireEvents.map((ev) =>
+          ev.householdId === householdId && ev.vehicleId === id && !ev.deletedAt
+            ? { ...ev, deletedAt: now, updatedAt: now }
+            : ev
+        );
+        store.maintenancePlans = store.maintenancePlans.map((p) =>
+          p.householdId === householdId && p.vehicleId === id && !p.deletedAt
+            ? { ...p, deletedAt: now, updatedAt: now, version: Number(p.version || 1) + 1 }
+            : p
+        );
+      }
+      store.attachments = store.attachments.map((a) =>
+        a.householdId === householdId && a.entityType === 'vehicle' && a.entityId === id
+          ? { ...a, deletedAt: now }
+          : a
       );
       await writeStore(store);
     });
@@ -376,11 +599,13 @@ async function startServer() {
   app.get('/api/trips', requireHouseholdAuth, async (req: AuthedRequest, res) => {
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const records = store.trips
-      .filter((t) => t.householdId === householdId)
+    const rows = store.trips.filter((t) => t.householdId === householdId);
+    const records = rows
+      .filter((t) => !t.deletedAt)
       .sort((a, b) => String(b.startDate || '').localeCompare(String(a.startDate || '')))
-      .map((t) => ({ ...t, syncStatus: 'synced' }));
-    res.json({ records });
+      .map(stripDeletedFlag);
+    const deletedIds = rows.filter((t) => Boolean(t.deletedAt)).map((t) => String(t.id));
+    res.json({ records, deletedIds });
   });
 
   app.post('/api/trips', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -390,9 +615,17 @@ async function startServer() {
       return;
     }
 
+    const forceOverwrite = new Set(
+      Array.isArray(req.body?.forceOverwriteIds)
+        ? (req.body.forceOverwriteIds.filter(isValidId) as string[])
+        : []
+    );
+
     const householdId = req.household!.householdId;
     const now = new Date().toISOString();
     const syncedIds: string[] = [];
+    const updatedVersions: Record<string, number> = {};
+    const conflicts: SyncConflict[] = [];
 
     try {
       await withStoreLock(async () => {
@@ -405,7 +638,7 @@ async function startServer() {
           }
           const name = String(t.name || '').trim().slice(0, 100);
           const startDate = String(t.startDate || '').trim();
-          if (!name || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+          if (!name || !ISO_DATE_RE.test(startDate)) {
             throw new Error('Trip name and YYYY-MM-DD startDate are required.');
           }
 
@@ -414,30 +647,63 @@ async function startServer() {
             continue;
           }
 
+          const existing = existingIdx >= 0 ? store.trips[existingIdx] : null;
+          const clientVersion = Math.max(1, Math.round(Number(t.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(t.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: t.id,
+                entityType: 'trip',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: t,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
+
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
+
+          const category = VALID_TRIP_CATEGORIES.has(String(t.category))
+            ? String(t.category)
+            : 'road_trip';
+          const towing = t.towing === true || t.towing === 1 || category === 'towing';
+          const waypointsJson = sanitizeWaypointsJson(t.waypointsJson);
+
           const record: Record<string, unknown> = {
             id: t.id,
             householdId,
             vehicleId: t.vehicleId,
+            ...(towing && isValidId(t.trailerId) ? { trailerId: t.trailerId } : {}),
             name,
-            category: VALID_TRIP_CATEGORIES.has(String(t.category))
-              ? String(t.category)
-              : 'road_trip',
+            category,
             status: VALID_TRIP_STATUSES.has(String(t.status)) ? String(t.status) : 'active',
             startDate,
-            ...(typeof t.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t.endDate)
+            ...(typeof t.endDate === 'string' && ISO_DATE_RE.test(t.endDate)
               ? { endDate: t.endDate }
               : {}),
             ...(t.startOdometer !== undefined &&
             t.startOdometer !== null &&
+            t.startOdometer !== '' &&
             Number.isFinite(Number(t.startOdometer))
               ? { startOdometer: Math.max(0, Math.round(Number(t.startOdometer))) }
               : {}),
             ...(t.endOdometer !== undefined &&
             t.endOdometer !== null &&
+            t.endOdometer !== '' &&
             Number.isFinite(Number(t.endOdometer))
               ? { endOdometer: Math.max(0, Math.round(Number(t.endOdometer))) }
               : {}),
+            towing,
+            isOffRoad: t.isOffRoad === true || t.isOffRoad === 1,
+            ...(waypointsJson ? { waypointsJson } : {}),
             notes: String(t.notes || '').trim().slice(0, 500),
+            version: nextVersion,
+            deletedAt: null,
             createdAt: typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now,
             updatedAt: typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now,
           };
@@ -448,10 +714,11 @@ async function startServer() {
             store.trips.push(record);
           }
           syncedIds.push(t.id);
+          updatedVersions[t.id] = nextVersion;
         }
         await writeStore(store);
       });
-      res.json({ syncedIds });
+      res.status(conflicts.length > 0 ? 409 : 200).json({ syncedIds, updatedVersions, conflicts });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Trip upsert failed.' });
     }
@@ -464,17 +731,27 @@ async function startServer() {
       return;
     }
     const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
     await withStoreLock(async () => {
       const store = await readStore();
-      store.trips = store.trips.filter((t) => !(t.id === id && t.householdId === householdId));
+      store.trips = store.trips.map((t) =>
+        t.id === id && t.householdId === householdId
+          ? { ...t, deletedAt: now, updatedAt: now, version: Number(t.version || 1) + 1 }
+          : t
+      );
       store.expenses = store.expenses.map((e) => {
         if (e.householdId === householdId && e.tripId === id) {
-          const copy = { ...e };
+          const copy = { ...e, updatedAt: now };
           delete copy.tripId;
           return copy;
         }
         return e;
       });
+      store.attachments = store.attachments.map((a) =>
+        a.householdId === householdId && a.entityType === 'trip' && a.entityId === id
+          ? { ...a, deletedAt: now }
+          : a
+      );
       await writeStore(store);
     });
     res.json({ deletedId: id });
@@ -484,21 +761,30 @@ async function startServer() {
   app.get('/api/expenses', requireHouseholdAuth, async (req: AuthedRequest, res) => {
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const records = store.expenses
-      .filter((e) => e.householdId === householdId)
+    const rows = store.expenses.filter((e) => e.householdId === householdId);
+    const records = rows
+      .filter((e) => !e.deletedAt)
       .sort((a, b) => {
         const cmp = String(b.date || '').localeCompare(String(a.date || ''));
         if (cmp !== 0) return cmp;
         return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
       })
       .map((e) => ({
-        ...e,
+        ...stripDeletedFlag(e),
         ...(e.type === 'fuel'
-          ? { isFullTank: e.isFullTank !== false && e.isFullTank !== 0, towing: Boolean(e.towing) }
+          ? {
+              isFullTank: e.isFullTank !== false && e.isFullTank !== 0,
+              missedFillUp: e.missedFillUp === true || e.missedFillUp === 1,
+              towing: e.towing === true || e.towing === 1,
+              isOffRoad: e.isOffRoad === true || e.isOffRoad === 1,
+              originalVolumeUnit: VALID_VOLUME_UNITS.has(String(e.originalVolumeUnit))
+                ? String(e.originalVolumeUnit)
+                : 'L',
+            }
           : {}),
-        syncStatus: 'synced',
       }));
-    res.json({ records });
+    const deletedIds = rows.filter((e) => Boolean(e.deletedAt)).map((e) => String(e.id));
+    res.json({ records, deletedIds });
   });
 
   app.post('/api/expenses', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -511,10 +797,17 @@ async function startServer() {
       return;
     }
 
+    const forceOverwrite = new Set(
+      Array.isArray(req.body?.forceOverwriteIds)
+        ? (req.body.forceOverwriteIds.filter(isValidId) as string[])
+        : []
+    );
+
     const householdId = req.household!.householdId;
-    const expectedPrefix = `receipts/${householdId}/`;
     const now = new Date().toISOString();
     const syncedIds: string[] = [];
+    const updatedVersions: Record<string, number> = {};
+    const conflicts: SyncConflict[] = [];
 
     try {
       await withStoreLock(async () => {
@@ -526,7 +819,7 @@ async function startServer() {
             throw new Error('Each expense requires valid id and vehicleId.');
           }
           const date = String(e.date || '').trim();
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          if (!ISO_DATE_RE.test(date)) {
             throw new Error(`Invalid YYYY-MM-DD date on expense ${e.id}.`);
           }
 
@@ -536,22 +829,27 @@ async function startServer() {
           }
 
           const existing = existingIdx >= 0 ? store.expenses[existingIdx] : null;
-          const type = VALID_TYPES.has(String(e.type)) ? String(e.type) : 'operating';
-          const rawReceiptKey = typeof e.receiptKey === 'string' ? e.receiptKey.trim() : '';
-          const receiptKey = rawReceiptKey.startsWith(expectedPrefix)
-            ? rawReceiptKey
-            : typeof existing?.receiptKey === 'string' &&
-              existing.receiptKey.startsWith(expectedPrefix)
-            ? existing.receiptKey
-            : undefined;
-          const receiptMimeType = receiptKey
-            ? typeof e.receiptMimeType === 'string' && e.receiptMimeType.trim()
-              ? e.receiptMimeType.trim().slice(0, 80)
-              : typeof existing?.receiptMimeType === 'string'
-              ? existing.receiptMimeType
-              : undefined
-            : undefined;
+          const clientVersion = Math.max(1, Math.round(Number(e.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(e.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: e.id,
+                entityType: 'expense',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: e,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
 
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
+
+          const type = VALID_TYPES.has(String(e.type)) ? String(e.type) : 'operating';
           const latRaw = e.latitude !== undefined && e.latitude !== null ? Number(e.latitude) : NaN;
           const lonRaw =
             e.longitude !== undefined && e.longitude !== null ? Number(e.longitude) : NaN;
@@ -563,6 +861,35 @@ async function startServer() {
             lonRaw >= -180 &&
             lonRaw <= 180;
 
+          const origCostRaw =
+            e.originalTotalCost !== undefined &&
+            e.originalTotalCost !== null &&
+            e.originalTotalCost !== ''
+              ? Number(e.originalTotalCost)
+              : NaN;
+          const fxRaw =
+            e.exchangeRateToCad !== undefined &&
+            e.exchangeRateToCad !== null &&
+            e.exchangeRateToCad !== ''
+              ? Number(e.exchangeRateToCad)
+              : NaN;
+          const discountRaw =
+            e.pumpDiscountPerLitre !== undefined &&
+            e.pumpDiscountPerLitre !== null &&
+            e.pumpDiscountPerLitre !== ''
+              ? Number(e.pumpDiscountPerLitre)
+              : NaN;
+          const origVolRaw =
+            e.originalVolume !== undefined &&
+            e.originalVolume !== null &&
+            e.originalVolume !== ''
+              ? Number(e.originalVolume)
+              : NaN;
+          const planIds = Array.isArray(e.maintenancePlanIds)
+            ? e.maintenancePlanIds.filter(isValidId).slice(0, 40)
+            : [];
+          const towing = type === 'fuel' && (e.towing === true || e.towing === 1);
+
           const record: Record<string, unknown> = {
             id: e.id,
             householdId,
@@ -571,13 +898,19 @@ async function startServer() {
               ? { tripId: e.tripId }
               : {}),
             date,
-            ...(typeof e.time === 'string' && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(e.time.trim())
+            ...(typeof e.time === 'string' && TIME_RE.test(e.time.trim())
               ? { time: e.time.trim() }
               : {}),
             type,
             odometer: Math.max(0, Math.round(Number(e.odometer) || 0)),
             totalCost: Math.max(0, Number((Number(e.totalCost) || 0).toFixed(2))),
             currency: VALID_CURRENCIES.has(String(e.currency)) ? String(e.currency) : 'CAD',
+            ...(Number.isFinite(origCostRaw) && origCostRaw >= 0
+              ? { originalTotalCost: Number(origCostRaw.toFixed(2)) }
+              : {}),
+            ...(Number.isFinite(fxRaw) && fxRaw > 0 && fxRaw <= 50
+              ? { exchangeRateToCad: Number(fxRaw.toFixed(5)) }
+              : {}),
             vendor: String(e.vendor || '').trim().slice(0, 120),
             ...(typeof e.brand === 'string' && e.brand.trim()
               ? { brand: e.brand.trim().slice(0, 60) }
@@ -589,19 +922,31 @@ async function startServer() {
             submittedBy: String(e.submittedBy || 'Driver').trim().slice(0, 80) || 'Driver',
             ...(type === 'fuel'
               ? {
-                  ...(e.litres !== undefined && e.litres !== null && Number(e.litres) > 0
-                    ? { litres: Number(Number(e.litres).toFixed(3)) }
+                  ...(e.litres !== undefined && e.litres !== null && Number.isFinite(Number(e.litres))
+                    ? { litres: Math.max(0, Number(Number(e.litres).toFixed(3))) }
                     : {}),
                   ...(e.pricePerLitre !== undefined &&
                   e.pricePerLitre !== null &&
-                  Number(e.pricePerLitre) >= 0
-                    ? { pricePerLitre: Number(Number(e.pricePerLitre).toFixed(4)) }
+                  Number.isFinite(Number(e.pricePerLitre))
+                    ? { pricePerLitre: Math.max(0, Number(Number(e.pricePerLitre).toFixed(4))) }
                     : {}),
-                  isFullTank: e.isFullTank !== false,
+                  ...(Number.isFinite(discountRaw) && discountRaw > 0 && discountRaw <= 5
+                    ? { pumpDiscountPerLitre: Number(discountRaw.toFixed(4)) }
+                    : {}),
+                  ...(Number.isFinite(origVolRaw) && origVolRaw >= 0
+                    ? { originalVolume: Number(origVolRaw.toFixed(3)) }
+                    : {}),
+                  originalVolumeUnit: VALID_VOLUME_UNITS.has(String(e.originalVolumeUnit))
+                    ? String(e.originalVolumeUnit)
+                    : 'L',
+                  isFullTank: e.isFullTank !== false && e.isFullTank !== 0,
+                  missedFillUp: e.missedFillUp === true || e.missedFillUp === 1,
                   fuelGrade: VALID_FUEL_GRADES.has(String(e.fuelGrade))
                     ? String(e.fuelGrade)
                     : 'Regular',
-                  towing: e.towing === true,
+                  towing,
+                  isOffRoad: e.isOffRoad === true || e.isOffRoad === 1,
+                  ...(towing && isValidId(e.trailerId) ? { trailerId: e.trailerId } : {}),
                 }
               : {
                   ...(typeof e.subCategory === 'string' && e.subCategory.trim()
@@ -632,9 +977,12 @@ async function startServer() {
                   ISO_DATE_RE.test(e.warrantyExpires.trim())
                     ? { warrantyExpires: e.warrantyExpires.trim() }
                     : {}),
+                  ...(type === 'maintenance' && planIds.length > 0
+                    ? { maintenancePlanIds: planIds }
+                    : {}),
                 }),
-            ...(receiptKey ? { receiptKey } : {}),
-            ...(receiptMimeType ? { receiptMimeType } : {}),
+            version: nextVersion,
+            deletedAt: null,
             createdAt: typeof e.createdAt === 'string' && e.createdAt ? e.createdAt : now,
             updatedAt: typeof e.updatedAt === 'string' && e.updatedAt ? e.updatedAt : now,
           };
@@ -645,10 +993,11 @@ async function startServer() {
             store.expenses.push(record);
           }
           syncedIds.push(e.id);
+          updatedVersions[e.id] = nextVersion;
         }
         await writeStore(store);
       });
-      res.json({ syncedIds });
+      res.status(conflicts.length > 0 ? 409 : 200).json({ syncedIds, updatedVersions, conflicts });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Expense upsert failed.' });
     }
@@ -662,26 +1011,22 @@ async function startServer() {
     }
 
     const householdId = req.household!.householdId;
-    let deletedReceiptKey: string | null = null;
+    const now = new Date().toISOString();
 
     await withStoreLock(async () => {
       const store = await readStore();
-      const target = store.expenses.find((e) => e.id === id && e.householdId === householdId);
-      if (target && typeof target.receiptKey === 'string') {
-        deletedReceiptKey = target.receiptKey;
-      }
-      store.expenses = store.expenses.filter(
-        (e) => !(e.id === id && e.householdId === householdId)
+      store.expenses = store.expenses.map((e) =>
+        e.id === id && e.householdId === householdId
+          ? { ...e, deletedAt: now, updatedAt: now, version: Number(e.version || 1) + 1 }
+          : e
+      );
+      store.attachments = store.attachments.map((a) =>
+        a.householdId === householdId && a.entityType === 'expense' && a.entityId === id
+          ? { ...a, deletedAt: now }
+          : a
       );
       await writeStore(store);
     });
-
-    if (deletedReceiptKey) {
-      const safePath = resolveReceiptFilePath(deletedReceiptKey, householdId);
-      if (safePath) {
-        await fs.unlink(safePath).catch(() => undefined);
-      }
-    }
 
     res.json({ deletedId: id });
   });
@@ -697,12 +1042,17 @@ async function startServer() {
   app.get('/api/tires', requireHouseholdAuth, async (req: AuthedRequest, res) => {
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const tireSets = store.tireSets
-      .filter((s) => s.householdId === householdId)
+    const setRows = store.tireSets.filter((s) => s.householdId === householdId);
+    const eventRows = store.tireEvents.filter((ev) => ev.householdId === householdId);
+
+    const tireSets = setRows
+      .filter((s) => !s.deletedAt)
       .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
-      .map((s) => ({ ...s, syncStatus: 'synced' }));
-    const tireEvents = store.tireEvents
-      .filter((ev) => ev.householdId === householdId)
+      .map(stripDeletedFlag);
+    const deletedTireSetIds = setRows.filter((s) => Boolean(s.deletedAt)).map((s) => String(s.id));
+
+    const tireEvents = eventRows
+      .filter((ev) => !ev.deletedAt)
       .sort((a, b) => {
         const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
         if (dCmp !== 0) return dCmp;
@@ -710,8 +1060,12 @@ async function startServer() {
         if (tCmp !== 0) return tCmp;
         return Number(b.odometer || 0) - Number(a.odometer || 0);
       })
-      .map((ev) => ({ ...ev, syncStatus: 'synced' }));
-    res.json({ tireSets, tireEvents });
+      .map(stripDeletedFlag);
+    const deletedTireEventIds = eventRows
+      .filter((ev) => Boolean(ev.deletedAt))
+      .map((ev) => String(ev.id));
+
+    res.json({ tireSets, tireEvents, deletedTireSetIds, deletedTireEventIds });
   });
 
   app.post('/api/tires', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -723,10 +1077,18 @@ async function startServer() {
       return;
     }
 
+    const forceOverwrite = new Set(
+      Array.isArray(req.body?.forceOverwriteIds)
+        ? (req.body.forceOverwriteIds.filter(isValidId) as string[])
+        : []
+    );
+
     const householdId = req.household!.householdId;
     const now = new Date().toISOString();
     const syncedSetIds: string[] = [];
     const syncedEventIds: string[] = [];
+    const updatedSetVersions: Record<string, number> = {};
+    const conflicts: SyncConflict[] = [];
 
     try {
       await withStoreLock(async () => {
@@ -746,6 +1108,27 @@ async function startServer() {
             continue;
           }
 
+          const existing = existingIdx >= 0 ? store.tireSets[existingIdx] : null;
+          const clientVersion = Math.max(1, Math.round(Number(s.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(s.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: s.id,
+                entityType: 'tireSet',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: s,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
+
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
+
           const purchaseCostRaw =
             s.purchaseCost !== undefined && s.purchaseCost !== null && s.purchaseCost !== ''
               ? Number(s.purchaseCost)
@@ -756,6 +1139,12 @@ async function startServer() {
               : NaN;
           const rotRaw = Number(s.rotationIntervalKm);
           const initTread = parseOptionalTread(s.initialTreadDepthMm);
+          const instOdoRaw =
+            s.installedOdometer !== undefined &&
+            s.installedOdometer !== null &&
+            s.installedOdometer !== ''
+              ? Number(s.installedOdometer)
+              : NaN;
 
           const record: Record<string, unknown> = {
             id: s.id,
@@ -779,10 +1168,23 @@ async function startServer() {
               ? { warrantyKm: Math.min(500_000, Math.round(warrantyRaw)) }
               : {}),
             rotationIntervalKm:
-              Number.isFinite(rotRaw) && rotRaw >= 1000 ? Math.min(100_000, Math.round(rotRaw)) : 10000,
+              Number.isFinite(rotRaw) && rotRaw >= 1000
+                ? Math.min(100_000, Math.round(rotRaw))
+                : 10000,
             ...(initTread !== undefined ? { initialTreadDepthMm: initTread } : {}),
+            ...(typeof s.installedDate === 'string' && ISO_DATE_RE.test(s.installedDate.trim())
+              ? { installedDate: s.installedDate.trim() }
+              : {}),
+            ...(typeof s.installedTime === 'string' && TIME_RE.test(s.installedTime.trim())
+              ? { installedTime: s.installedTime.trim() }
+              : {}),
+            ...(Number.isFinite(instOdoRaw) && instOdoRaw >= 0
+              ? { installedOdometer: Math.min(5_000_000, Math.round(instOdoRaw)) }
+              : {}),
             status: VALID_TIRE_STATUSES.has(String(s.status)) ? String(s.status) : 'stored',
             notes: String(s.notes || '').trim().slice(0, 500),
+            version: nextVersion,
+            deletedAt: null,
             createdAt: typeof s.createdAt === 'string' && s.createdAt ? s.createdAt : now,
             updatedAt: typeof s.updatedAt === 'string' && s.updatedAt ? s.updatedAt : now,
           };
@@ -793,6 +1195,7 @@ async function startServer() {
             store.tireSets.push(record);
           }
           syncedSetIds.push(s.id);
+          updatedSetVersions[s.id] = nextVersion;
         }
 
         for (const item of rawEvents as unknown[]) {
@@ -838,6 +1241,7 @@ async function startServer() {
               : {}),
             notes: String(ev.notes || '').trim().slice(0, 500),
             submittedBy: String(ev.submittedBy || 'Driver').trim().slice(0, 80) || 'Driver',
+            deletedAt: null,
             createdAt: typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : now,
             updatedAt: typeof ev.updatedAt === 'string' && ev.updatedAt ? ev.updatedAt : now,
           };
@@ -852,7 +1256,9 @@ async function startServer() {
 
         await writeStore(store);
       });
-      res.json({ syncedSetIds, syncedEventIds });
+      res
+        .status(conflicts.length > 0 ? 409 : 200)
+        .json({ syncedSetIds, syncedEventIds, updatedSetVersions, conflicts });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Tire upsert failed.' });
     }
@@ -867,18 +1273,30 @@ async function startServer() {
     }
 
     const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
     await withStoreLock(async () => {
       const store = await readStore();
       if (kind === 'set') {
-        store.tireSets = store.tireSets.filter(
-          (s) => !(s.id === id && s.householdId === householdId)
+        store.tireSets = store.tireSets.map((s) =>
+          s.id === id && s.householdId === householdId
+            ? { ...s, deletedAt: now, updatedAt: now, version: Number(s.version || 1) + 1 }
+            : s
         );
-        store.tireEvents = store.tireEvents.filter(
-          (ev) => !(ev.tireSetId === id && ev.householdId === householdId)
+        store.tireEvents = store.tireEvents.map((ev) =>
+          ev.tireSetId === id && ev.householdId === householdId
+            ? { ...ev, deletedAt: now, updatedAt: now }
+            : ev
+        );
+        store.attachments = store.attachments.map((a) =>
+          a.householdId === householdId && a.entityType === 'tire_set' && a.entityId === id
+            ? { ...a, deletedAt: now }
+            : a
         );
       } else {
-        store.tireEvents = store.tireEvents.filter(
-          (ev) => !(ev.id === id && ev.householdId === householdId)
+        store.tireEvents = store.tireEvents.map((ev) =>
+          ev.id === id && ev.householdId === householdId
+            ? { ...ev, deletedAt: now, updatedAt: now }
+            : ev
         );
       }
       await writeStore(store);
@@ -890,15 +1308,17 @@ async function startServer() {
   app.get('/api/maintenance-plans', requireHouseholdAuth, async (req: AuthedRequest, res) => {
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const records = store.maintenancePlans
-      .filter((p) => p.householdId === householdId)
+    const rows = store.maintenancePlans.filter((p) => p.householdId === householdId);
+    const records = rows
+      .filter((p) => !p.deletedAt)
       .sort((a, b) => {
         const orderCmp = Number(a.sortOrder || 0) - Number(b.sortOrder || 0);
         if (orderCmp !== 0) return orderCmp;
         return String(a.title || '').localeCompare(String(b.title || ''));
       })
-      .map((p) => ({ ...p, syncStatus: 'synced' }));
-    res.json({ records });
+      .map(stripDeletedFlag);
+    const deletedIds = rows.filter((p) => Boolean(p.deletedAt)).map((p) => String(p.id));
+    res.json({ records, deletedIds });
   });
 
   app.post('/api/maintenance-plans', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -908,17 +1328,27 @@ async function startServer() {
       return;
     }
     if (rawRecords.length === 0) {
-      res.json({ syncedIds: [] });
+      res.json({ syncedIds: [], updatedVersions: {}, conflicts: [] });
       return;
     }
     if (rawRecords.length > 50) {
-      res.status(400).json({ error: 'Batch limit exceeded (max 50 maintenance plan items per request).' });
+      res
+        .status(400)
+        .json({ error: 'Batch limit exceeded (max 50 maintenance plan items per request).' });
       return;
     }
+
+    const forceOverwrite = new Set(
+      Array.isArray(req.body?.forceOverwriteIds)
+        ? (req.body.forceOverwriteIds.filter(isValidId) as string[])
+        : []
+    );
 
     const householdId = req.household!.householdId;
     const now = new Date().toISOString();
     const syncedIds: string[] = [];
+    const updatedVersions: Record<string, number> = {};
+    const conflicts: SyncConflict[] = [];
 
     try {
       await withStoreLock(async () => {
@@ -940,6 +1370,27 @@ async function startServer() {
           if (existingIdx >= 0 && store.maintenancePlans[existingIdx].householdId !== householdId) {
             continue;
           }
+
+          const existing = existingIdx >= 0 ? store.maintenancePlans[existingIdx] : null;
+          const clientVersion = Math.max(1, Math.round(Number(r.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(r.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: r.id,
+                entityType: 'maintenancePlan',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: r,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
+
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
 
           const kmRaw =
             r.intervalKm !== undefined && r.intervalKm !== null && r.intervalKm !== ''
@@ -1007,6 +1458,8 @@ async function startServer() {
             notes: String(r.notes || '').trim().slice(0, 500),
             isEnabled: r.isEnabled === false || r.isEnabled === 0 ? false : true,
             sortOrder: Math.max(0, Math.min(999, Math.round(Number(r.sortOrder) || 0))),
+            version: nextVersion,
+            deletedAt: null,
             createdAt: typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now,
             updatedAt: typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : now,
           };
@@ -1017,10 +1470,11 @@ async function startServer() {
             store.maintenancePlans.push(record);
           }
           syncedIds.push(r.id);
+          updatedVersions[r.id] = nextVersion;
         }
         await writeStore(store);
       });
-      res.json({ syncedIds });
+      res.status(conflicts.length > 0 ? 409 : 200).json({ syncedIds, updatedVersions, conflicts });
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Maintenance plan upsert failed.',
@@ -1036,32 +1490,43 @@ async function startServer() {
     }
 
     const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
     await withStoreLock(async () => {
       const store = await readStore();
-      store.maintenancePlans = store.maintenancePlans.filter(
-        (p) => !(p.id === id && p.householdId === householdId)
+      store.maintenancePlans = store.maintenancePlans.map((p) =>
+        p.id === id && p.householdId === householdId
+          ? { ...p, deletedAt: now, updatedAt: now, version: Number(p.version || 1) + 1 }
+          : p
       );
       await writeStore(store);
     });
     res.json({ deletedId: id });
   });
 
-  // --- /api/receipts ---
+  // --- /api/receipts (Polymorphic R2 Attachments CRUD) ---
   app.post(
     '/api/receipts',
     requireHouseholdAuth,
     upload.single('file'),
     async (req: AuthedRequest, res) => {
       const file = req.file;
-      const expenseId = String(req.body?.expenseId || '');
+      const entityType = String(req.body?.entityType || 'expense').trim();
+      const entityId = String(req.body?.entityId || req.body?.expenseId || '').trim();
       const rawDate = String(req.body?.date || '');
+      const rawAttachmentId = req.body?.attachmentId;
 
       if (!file) {
-        res.status(400).json({ error: 'Receipt file is required.' });
+        res.status(400).json({ error: 'Attachment file is required.' });
         return;
       }
-      if (!isValidId(expenseId)) {
-        res.status(400).json({ error: 'Valid expenseId is required.' });
+      if (!VALID_ATTACHMENT_ENTITIES.has(entityType)) {
+        res
+          .status(400)
+          .json({ error: 'entityType must be one of expense, vehicle, trip, or tire_set.' });
+        return;
+      }
+      if (!isValidId(entityId)) {
+        res.status(400).json({ error: 'Valid entityId is required.' });
         return;
       }
 
@@ -1069,75 +1534,181 @@ async function startServer() {
       const ext = ALLOWED_MIME[mimeType];
       if (!ext) {
         res.status(400).json({
-          error: 'Unsupported receipt format. Allowed: JPEG, PNG, WebP, HEIC, PDF.',
+          error: 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF.',
         });
         return;
       }
 
+      const householdId = req.household!.householdId;
+      const storeCheck = await readStore();
+      const parentCollection =
+        entityType === 'expense'
+          ? storeCheck.expenses
+          : entityType === 'vehicle'
+          ? storeCheck.vehicles
+          : entityType === 'trip'
+          ? storeCheck.trips
+          : storeCheck.tireSets;
+      const parentExists = parentCollection.some(
+        (row) => row.id === entityId && row.householdId === householdId && !row.deletedAt
+      );
+      if (!parentExists) {
+        res
+          .status(404)
+          .json({ error: 'Parent record not found in this household. Sync the record first.' });
+        return;
+      }
+
+      const attachmentId = isValidId(rawAttachmentId) ? rawAttachmentId : crypto.randomUUID();
       const yearMatch = rawDate.match(/^(\d{4})-\d{2}-\d{2}$/);
       const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
-      const householdId = req.household!.householdId;
-      const key = `receipts/${householdId}/${year}/${expenseId}.${ext}`;
+      const r2Key = `receipts/${householdId}/${year}/${entityId}/${attachmentId}.${ext}`;
       const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType;
+      const safeFileName = (file.originalname || `attachment.${ext}`)
+        .replace(/[^a-zA-Z0-9._ -]/g, '_')
+        .slice(0, 120);
+      const now = new Date().toISOString();
 
-      const targetPath = resolveReceiptFilePath(key, householdId);
+      const targetPath = resolveReceiptFilePath(r2Key, householdId);
       if (!targetPath) {
-        res.status(400).json({ error: 'Invalid receipt path.' });
+        res.status(400).json({ error: 'Invalid attachment path.' });
         return;
       }
 
       await fs.mkdir(path.dirname(targetPath), { recursive: true });
       await fs.writeFile(targetPath, file.buffer);
 
+      const attachment: Record<string, unknown> = {
+        id: attachmentId,
+        householdId,
+        entityType,
+        entityId,
+        r2Key,
+        fileName: safeFileName,
+        mimeType: normalizedMime,
+        byteSize: file.size,
+        deletedAt: null,
+        createdAt: now,
+      };
+
       await withStoreLock(async () => {
         const store = await readStore();
-        store.expenses = store.expenses.map((e) =>
-          e.id === expenseId && e.householdId === householdId
-            ? { ...e, receiptKey: key, receiptMimeType: normalizedMime }
-            : e
-        );
+        const existingIdx = store.attachments.findIndex((a) => a.id === attachmentId);
+        if (existingIdx >= 0) {
+          store.attachments[existingIdx] = attachment;
+        } else {
+          store.attachments.push(attachment);
+        }
         await writeStore(store);
       });
 
-      res.json({ receiptKey: key, receiptMimeType: normalizedMime });
+      res.json({
+        attachment: stripDeletedFlag(attachment),
+        receiptKey: r2Key,
+        receiptMimeType: normalizedMime,
+      });
     }
   );
 
   app.get('/api/receipts', requireHouseholdAuth, async (req: AuthedRequest, res) => {
-    const expenseId = String(req.query.expenseId || '');
-    if (!isValidId(expenseId)) {
-      res.status(400).json({ error: 'Valid expenseId query parameter is required.' });
-      return;
-    }
-
     const householdId = req.household!.householdId;
     const store = await readStore();
-    const row = store.expenses.find((e) => e.id === expenseId && e.householdId === householdId);
 
-    if (!row || typeof row.receiptKey !== 'string') {
-      res.status(404).json({ error: 'Receipt not found for this household.' });
+    if (String(req.query.list || '') === '1') {
+      const entityType = String(req.query.entityType || '');
+      const entityId = String(req.query.entityId || '');
+      const rows = store.attachments.filter((a) => {
+        if (a.householdId !== householdId) return false;
+        if (entityType && VALID_ATTACHMENT_ENTITIES.has(entityType) && a.entityType !== entityType) {
+          return false;
+        }
+        if (entityId && isValidId(entityId) && a.entityId !== entityId) return false;
+        return true;
+      });
+      const records = rows
+        .filter((a) => !a.deletedAt)
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+        .map(stripDeletedFlag);
+      const deletedIds = rows.filter((a) => Boolean(a.deletedAt)).map((a) => String(a.id));
+      res.json({ records, deletedIds });
       return;
     }
 
-    const targetPath = resolveReceiptFilePath(row.receiptKey, householdId);
+    const attachmentId = String(req.query.attachmentId || '');
+    const expenseId = String(req.query.expenseId || '');
+
+    let row: Record<string, unknown> | undefined;
+    if (isValidId(attachmentId)) {
+      row = store.attachments.find(
+        (a) => a.id === attachmentId && a.householdId === householdId && !a.deletedAt
+      );
+    } else if (isValidId(expenseId)) {
+      row = store.attachments
+        .filter(
+          (a) =>
+            a.entityType === 'expense' &&
+            a.entityId === expenseId &&
+            a.householdId === householdId &&
+            !a.deletedAt
+        )
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0];
+    } else {
+      res
+        .status(400)
+        .json({ error: 'Valid attachmentId, expenseId, or list=1 query parameter is required.' });
+      return;
+    }
+
+    // Legacy fallback: check old expense.receiptKey if no attachment row yet
+    let fileKey = typeof row?.r2Key === 'string' ? row.r2Key : '';
+    let contentType = typeof row?.mimeType === 'string' ? row.mimeType : '';
+    if (!fileKey && isValidId(expenseId)) {
+      const exp = store.expenses.find((e) => e.id === expenseId && e.householdId === householdId);
+      if (exp && typeof exp.receiptKey === 'string') {
+        fileKey = exp.receiptKey;
+        contentType =
+          typeof exp.receiptMimeType === 'string' ? exp.receiptMimeType : 'application/octet-stream';
+      }
+    }
+
+    if (!fileKey) {
+      res.status(404).json({ error: 'Attachment not found for this household.' });
+      return;
+    }
+
+    const targetPath = resolveReceiptFilePath(fileKey, householdId);
     if (!targetPath) {
-      res.status(404).json({ error: 'Receipt not found for this household.' });
+      res.status(404).json({ error: 'Attachment not found for this household.' });
       return;
     }
 
     try {
       const bytes = await fs.readFile(targetPath);
-      const contentType =
-        typeof row.receiptMimeType === 'string' && row.receiptMimeType
-          ? row.receiptMimeType
-          : 'application/octet-stream';
-      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Type', contentType || 'application/octet-stream');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.send(bytes);
     } catch {
-      res.status(404).json({ error: 'Receipt file missing from local storage.' });
+      res.status(404).json({ error: 'Attachment file missing from local storage.' });
     }
+  });
+
+  app.delete('/api/receipts', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const id = String(req.query.id || req.body?.id || '');
+    if (!isValidId(id)) {
+      res.status(400).json({ error: 'Valid attachment id is required.' });
+      return;
+    }
+    const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
+    await withStoreLock(async () => {
+      const store = await readStore();
+      store.attachments = store.attachments.map((a) =>
+        a.id === id && a.householdId === householdId ? { ...a, deletedAt: now } : a
+      );
+      await writeStore(store);
+    });
+    res.json({ deletedId: id });
   });
 
   // --- /api/scan-receipt ---
@@ -1250,7 +1821,6 @@ async function startServer() {
 
   const httpServer = http.createServer(app);
 
-  // Mount Vite middleware in development or static dist/ in production
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

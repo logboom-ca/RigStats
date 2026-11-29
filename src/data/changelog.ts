@@ -15,6 +15,39 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '2.0.0',
+    date: '2026-11-29',
+    title: 'Clean-Slate Fleet Architecture, Trailers, Fuel Extensions & Route Maps',
+    summary:
+      'Complete v2 schema rebuild with dedicated Fleet & Trailer tracking, normalized fuel details (US gal/USD, pump discounts, missed fill-up resets, off-road segments), polymorphic multi-file R2 attachments, Trips route maplet, CSV duplicate detection, and multi-device conflict resolution.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Dedicated Fleet module managing Motorized Vehicles and Trailers (with tank capacity, cumulative total/towing/off-road mileage, and multi-file vehicle documents) plus sticky single-vehicle focus with switch confirmation.',
+      },
+      {
+        category: 'Added',
+        text: 'Expanded Fuel Logging with US Gallons & USD-to-CAD conversion, per-litre pump discounts, Missed Fill-Up economy resets, Off-Road / Gravel tracking, tank-capacity validation warnings, and consistent 3-decimal $/L formatting.',
+      },
+      {
+        category: 'Added',
+        text: 'Polymorphic multi-file R2 attachments across Expenses, Vehicles, Trips, and Tire Sets, plus an interactive Trips Route Maplet with OpenStreetMap tiles and offline SVG fallback.',
+      },
+      {
+        category: 'Added',
+        text: 'CSV duplicate detection (against existing household logs and intra-CSV rows) with side-by-side comparison and default-skip protection, plus multi-select Maintenance Plan completion on service entry.',
+      },
+      {
+        category: 'Improved',
+        text: 'Optimistic concurrency (version checks with HTTP 409 conflict resolution prompt), soft-delete tombstones across devices, persistent browser storage requests, and Dashboard Chart Switcher.',
+      },
+      {
+        category: 'Fixed',
+        text: 'Unified Dashboard Upcoming Maintenance alerts with Vehicle Report baseline calculations (including Upcoming milestones) and ensured Demo Mode always persists Maintenance Plans across all actions.',
+      },
+    ],
+  },
+  {
     version: '0.4.3',
     date: '2026-11-28',
     title: 'Vehicle Purchase Details, Accessories & Consumables, and Editable Plan Overrides',

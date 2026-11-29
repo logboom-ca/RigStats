@@ -1,25 +1,29 @@
 import type {
+  Attachment,
   Expense,
   MaintenancePlanItem,
   TireEvent,
   TireSet,
   Trip,
+  TripWaypoint,
   Vehicle,
 } from '../types';
 import { MANUFACTURER_MAINTENANCE_PRESETS } from './maintenancePresets';
 
 export const DEMO_HOUSEHOLD_ID = 'demo-household';
-const DEMO_STORAGE_KEY = 'rigstats_demo_state_v2';
+const DEMO_STORAGE_KEY = 'rigstats_demo_state_v3';
 
 export const DEFAULT_VEHICLES_BLUEPRINT = [
   {
     id: 'veh-tundra-2026',
+    vehicleType: 'vehicle' as const,
     name: '2026 Toyota Tundra',
     year: 2026,
     make: 'Toyota',
     model: 'Tundra',
     fuelType: 'Regular' as const,
-    color: '#C96F43', // Canyon Terracotta
+    fuelTankCapacityLitres: 122,
+    color: '#C96F43',
     initialOdometer: 1200,
     purchasePrice: 68950,
     purchaseCurrency: 'CAD' as const,
@@ -30,12 +34,14 @@ export const DEFAULT_VEHICLES_BLUEPRINT = [
   },
   {
     id: 'veh-4runner-2012',
+    vehicleType: 'vehicle' as const,
     name: '2012 Toyota 4Runner',
     year: 2012,
     make: 'Toyota',
     model: '4Runner',
     fuelType: 'Regular' as const,
-    color: '#87968D', // Lunar Rock Sage
+    fuelTankCapacityLitres: 87,
+    color: '#87968D',
     initialOdometer: 184200,
     purchasePrice: 24500,
     purchaseCurrency: 'CAD' as const,
@@ -44,17 +50,40 @@ export const DEFAULT_VEHICLES_BLUEPRINT = [
     licensePlate: '4RN-12X',
     isActive: true,
   },
+  {
+    id: 'veh-trailer-escape',
+    vehicleType: 'trailer' as const,
+    name: '2024 Escape 19 Travel Trailer',
+    year: 2024,
+    make: 'Escape',
+    model: '19TB Fiberglass',
+    fuelType: 'Regular' as const,
+    color: '#5C6B63',
+    initialOdometer: 0,
+    purchasePrice: 46500,
+    purchaseCurrency: 'CAD' as const,
+    purchaseDealer: 'Escape Trailer · Chilliwack, BC',
+    vin: '2E919TB24R1042811',
+    licensePlate: 'TRL-19E',
+    isActive: true,
+  },
 ];
 
 export function createDefaultDemoVehicles(): Vehicle[] {
   const now = new Date().toISOString();
   return DEFAULT_VEHICLES_BLUEPRINT.map((v) => {
-    const purchaseDate = v.id === 'veh-tundra-2026' ? isoDaysAgo(340) : isoDaysAgo(1420);
+    const purchaseDate =
+      v.id === 'veh-tundra-2026'
+        ? isoDaysAgo(340)
+        : v.id === 'veh-trailer-escape'
+        ? isoDaysAgo(410)
+        : isoDaysAgo(1420);
     return {
       ...v,
       initialOdometerDate: v.id === 'veh-tundra-2026' ? purchaseDate : isoDaysAgo(320),
       purchaseDate,
       householdId: DEMO_HOUSEHOLD_ID,
+      version: 1,
       syncStatus: 'synced' as const,
       createdAt: now,
       updatedAt: now,
@@ -74,25 +103,17 @@ function isoDaysFromNow(daysAhead: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/**
- * Generates 12 months of realistic Canadian (km, L, CAD $) history for
- * the 2026 Toyota Tundra and 2012 Toyota 4Runner, including:
- * - Full-tank fills, partial top-ups (to validate L/100km accumulation math)
- * - Towing trips on the Tundra (~21-24 L/100km vs ~13.8-15.2 unloaded)
- * - Maintenance invoices (oil changes, winter tires, brakes, service)
- * - 12-month insurance & registration records with coverageMonths for amortization
- */
 export function createDemoExpenses(): Expense[] {
   const now = new Date().toISOString();
   const base = {
     householdId: DEMO_HOUSEHOLD_ID,
+    version: 1,
     syncStatus: 'synced' as const,
     createdAt: now,
     updatedAt: now,
   };
 
   const rows: Omit<Expense, keyof typeof base>[] = [
-    // --- Annual Insurance Policies (12 months coverage for amortization demo) ---
     {
       id: 'exp-tundra-ins-1',
       vehicleId: 'veh-tundra-2026',
@@ -146,7 +167,7 @@ export function createDemoExpenses(): Expense[] {
       submittedBy: 'Sarah',
     },
 
-    // --- 2026 Toyota Tundra Fuel & Service Timeline ---
+    // --- 2026 Toyota Tundra ---
     {
       id: 'exp-tundra-f1',
       vehicleId: 'veh-tundra-2026',
@@ -154,12 +175,17 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 1820,
       litres: 88.4,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.549,
       totalCost: 136.93,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Costco Gas',
+      isOffRoad: false,
+      vendor: 'Costco Gas · Kelowna',
+      brand: 'Costco Gas',
+      latitude: 49.888,
+      longitude: -119.496,
       notes: 'Initial baseline full tank',
       submittedBy: 'Michael',
     },
@@ -170,13 +196,19 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 2445,
       litres: 91.2,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.589,
-      totalCost: 144.92,
+      pumpDiscountPerLitre: 0.03,
+      totalCost: 142.18,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Shell',
-      notes: 'Highway + town mix',
+      isOffRoad: false,
+      vendor: 'Shell · Kamloops',
+      brand: 'Shell',
+      latitude: 50.6745,
+      longitude: -120.3273,
+      notes: 'Highway + town mix (3¢/L AMA member discount)',
       submittedBy: 'Michael',
     },
     {
@@ -186,12 +218,15 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 3090,
       litres: 92.0,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.619,
       totalCost: 148.95,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Petro-Canada',
+      isOffRoad: false,
+      vendor: 'Petro-Canada · Vernon',
+      brand: 'Petro-Canada',
       notes: 'Cold snap commuting',
       submittedBy: 'Michael',
     },
@@ -208,7 +243,6 @@ export function createDemoExpenses(): Expense[] {
       submittedBy: 'Michael',
       warrantyExpires: isoDaysFromNow(480),
     },
-    // Partial top-up on Tundra before long trip (tests accumulation math!)
     {
       id: 'exp-tundra-f4-partial',
       vehicleId: 'veh-tundra-2026',
@@ -216,12 +250,15 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 3710,
       litres: 42.5,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.659,
       totalCost: 70.51,
       isFullTank: false,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Esso',
+      isOffRoad: false,
+      vendor: 'Esso · Salmon Arm',
+      brand: 'Esso',
       notes: 'Quick partial splash before highway run',
       submittedBy: 'Sarah',
     },
@@ -231,13 +268,16 @@ export function createDemoExpenses(): Expense[] {
       date: isoDaysAgo(222),
       type: 'fuel',
       odometer: 4280,
-      litres: 124.8,
+      litres: 118.4,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.629,
-      totalCost: 203.3,
+      totalCost: 192.87,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Costco Gas',
+      isOffRoad: false,
+      vendor: 'Costco Gas · Kelowna',
+      brand: 'Costco Gas',
       notes: 'Full fill-up absorbing earlier partial',
       submittedBy: 'Michael',
     },
@@ -248,13 +288,19 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 4710,
       litres: 96.8,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.719,
       totalCost: 166.4,
       isFullTank: true,
       fuelGrade: 'Mid',
       towing: true,
-      vendor: 'Chevron',
-      notes: 'Towing 6,500 lb travel trailer to mountain pass',
+      isOffRoad: false,
+      trailerId: 'veh-trailer-escape',
+      vendor: 'Chevron · Revelstoke',
+      brand: 'Chevron',
+      latitude: 50.9981,
+      longitude: -118.1957,
+      notes: 'Towing Escape 19 travel trailer over Rogers Pass',
       submittedBy: 'Michael',
       tripId: 'trip-demo-rockies',
     },
@@ -269,6 +315,7 @@ export function createDemoExpenses(): Expense[] {
       vendor: 'Toyota Service',
       notes: 'First 0W-20 synthetic oil change + multi-point check',
       submittedBy: 'Michael',
+      maintenancePlanIds: ['mplan-tundra-1'],
       nextDueOdometer: 13250,
       nextDueDate: isoDaysFromNow(22),
     },
@@ -279,13 +326,18 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 5420,
       litres: 97.6,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.769,
       totalCost: 172.65,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Costco Gas',
-      notes: 'Summer highway run, unloaded',
+      isOffRoad: false,
+      vendor: 'Petro-Canada · Golden',
+      brand: 'Petro-Canada',
+      latitude: 51.2986,
+      longitude: -116.9631,
+      notes: 'Day loop around Yoho unhitched',
       submittedBy: 'Michael',
       tripId: 'trip-demo-rockies',
     },
@@ -296,13 +348,19 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 5865,
       litres: 98.4,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.819,
       totalCost: 178.99,
       isFullTank: true,
       fuelGrade: 'Premium',
       towing: true,
-      vendor: 'Shell',
-      notes: 'Lake weekend towing trailer + kayaks',
+      isOffRoad: false,
+      trailerId: 'veh-trailer-escape',
+      vendor: 'Shell · Banff',
+      brand: 'Shell',
+      latitude: 51.1784,
+      longitude: -115.5708,
+      notes: 'Banff & Lake Louise towing Escape 19 trailer',
       submittedBy: 'Michael',
       tripId: 'trip-demo-rockies',
     },
@@ -359,20 +417,30 @@ export function createDemoExpenses(): Expense[] {
       submittedBy: 'Michael',
       nextDueDate: isoDaysFromNow(327),
     },
+    // Sample US border fill-up (US Gallons + USD -> CAD conversion)
     {
-      id: 'exp-tundra-f9',
+      id: 'exp-tundra-f9-us',
       vehicleId: 'veh-tundra-2026',
       date: isoDaysAgo(102),
       type: 'fuel',
       odometer: 6590,
-      litres: 99.1,
-      pricePerLitre: 1.749,
-      totalCost: 173.33,
+      litres: 99.18,
+      originalVolume: 26.2,
+      originalVolumeUnit: 'gal',
+      pricePerLitre: 1.498,
+      totalCost: 148.57,
+      currency: 'USD',
+      originalTotalCost: 107.66,
+      exchangeRateToCad: 1.38,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Petro-Canada',
-      notes: 'Smooth highway cruise',
+      isOffRoad: false,
+      vendor: 'Love\'s · Spokane, WA',
+      brand: 'Love\'s',
+      latitude: 47.6588,
+      longitude: -117.426,
+      notes: 'Cross-border US fill-up (26.2 US gal @ US$4.11/gal)',
       submittedBy: 'Sarah',
     },
     {
@@ -382,22 +450,45 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 7020,
       litres: 93.2,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.699,
       totalCost: 158.35,
       isFullTank: true,
       fuelGrade: 'Mid',
       towing: true,
-      vendor: 'Co-op Gas',
-      notes: 'Autumn hauling utility trailer with firewood',
+      isOffRoad: false,
+      trailerId: 'veh-trailer-escape',
+      vendor: 'Co-op Gas · Penticton',
+      brand: 'Co-op',
+      notes: 'Autumn weekend towing Escape 19 trailer (standalone haul)',
+      submittedBy: 'Michael',
+    },
+    {
+      id: 'exp-tundra-f11-offroad',
+      vehicleId: 'veh-tundra-2026',
+      date: isoDaysAgo(58),
+      type: 'fuel',
+      odometer: 7490,
+      litres: 89.6,
+      originalVolumeUnit: 'L',
+      pricePerLitre: 1.649,
+      totalCost: 147.75,
+      isFullTank: true,
+      fuelGrade: 'Regular',
+      towing: false,
+      isOffRoad: true,
+      vendor: 'Husky · Merritt',
+      brand: 'Husky / Cenovus',
+      notes: '4x4 forest service road & gravel backcountry scouting',
       submittedBy: 'Michael',
     },
     {
       id: 'exp-tundra-op2',
       vehicleId: 'veh-tundra-2026',
-      date: isoDaysAgo(58),
+      date: isoDaysAgo(56),
       type: 'operating',
       subCategory: 'Car Wash',
-      odometer: 7340,
+      odometer: 7510,
       totalCost: 24.5,
       vendor: 'Mint Smartwash',
       notes: 'Undercarriage mud rinse after trail road',
@@ -408,14 +499,18 @@ export function createDemoExpenses(): Expense[] {
       vehicleId: 'veh-tundra-2026',
       date: isoDaysAgo(42),
       type: 'fuel',
-      odometer: 7740,
-      litres: 101.8,
+      odometer: 7940,
+      litres: 67.5,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.629,
-      totalCost: 165.83,
+      pumpDiscountPerLitre: 0.04,
+      totalCost: 107.26,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Costco Gas',
+      isOffRoad: false,
+      vendor: 'Costco Gas · Kelowna',
+      brand: 'Costco Gas',
       notes: 'Daily commute + hardware store runs',
       submittedBy: 'Michael',
     },
@@ -440,18 +535,21 @@ export function createDemoExpenses(): Expense[] {
       date: isoDaysAgo(10),
       type: 'fuel',
       odometer: 8450,
-      litres: 103.5,
+      litres: 78.2,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.599,
-      totalCost: 165.5,
+      totalCost: 125.04,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Shell',
+      isOffRoad: false,
+      vendor: 'Shell · Kelowna',
+      brand: 'Shell',
       notes: 'Cold morning warm-ups included',
       submittedBy: 'Michael',
     },
 
-    // --- 2012 Toyota 4Runner Fuel & Service Timeline ---
+    // --- 2012 Toyota 4Runner ---
     {
       id: 'exp-4r-f1',
       vehicleId: 'veh-4runner-2012',
@@ -459,12 +557,15 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 184600,
       litres: 68.5,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.559,
       totalCost: 106.79,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
+      isOffRoad: false,
       vendor: 'Costco Gas',
+      brand: 'Costco Gas',
       notes: 'Baseline full fill-up',
       submittedBy: 'Sarah',
     },
@@ -475,12 +576,15 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 185185,
       litres: 73.2,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.599,
       totalCost: 117.05,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
+      isOffRoad: false,
       vendor: 'Esso',
+      brand: 'Esso',
       notes: 'City winter driving',
       submittedBy: 'Sarah',
     },
@@ -504,12 +608,15 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 185790,
       litres: 74.1,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.639,
       totalCost: 121.45,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
+      isOffRoad: false,
       vendor: 'Shell',
+      brand: 'Shell',
       notes: 'Mixed town + ski hill highway',
       submittedBy: 'Sarah',
     },
@@ -520,12 +627,15 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 186415,
       litres: 74.8,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.679,
       totalCost: 125.59,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
+      isOffRoad: false,
       vendor: 'Costco Gas',
+      brand: 'Costco Gas',
       notes: 'Spring commuting',
       submittedBy: 'Sarah',
     },
@@ -543,7 +653,6 @@ export function createDemoExpenses(): Expense[] {
       nextDueOdometer: 189800,
       nextDueDate: isoDaysAgo(4),
     },
-    // Partial fill on 4Runner
     {
       id: 'exp-4r-f5-partial',
       vehicleId: 'veh-4runner-2012',
@@ -551,12 +660,17 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 186960,
       litres: 31.0,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.759,
       totalCost: 54.53,
       isFullTank: false,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Petro-Canada',
+      isOffRoad: false,
+      vendor: 'Petro-Canada · Horseshoe Bay',
+      brand: 'Petro-Canada',
+      latitude: 49.376,
+      longitude: -123.271,
       notes: 'Half tank before ferry crossing',
       submittedBy: 'Sarah',
       tripId: 'trip-demo-coastal',
@@ -567,13 +681,18 @@ export function createDemoExpenses(): Expense[] {
       date: isoDaysAgo(150),
       type: 'fuel',
       odometer: 187465,
-      litres: 92.6,
+      litres: 72.6,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.739,
-      totalCost: 161.03,
+      totalCost: 126.25,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Costco Gas',
+      isOffRoad: false,
+      vendor: 'Costco Gas · Nanaimo',
+      brand: 'Costco Gas',
+      latitude: 49.222,
+      longitude: -124.041,
       notes: 'Full tank after coastal trip',
       submittedBy: 'Sarah',
       tripId: 'trip-demo-coastal',
@@ -598,13 +717,16 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 188120,
       litres: 75.9,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.729,
       totalCost: 131.23,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
-      vendor: 'Chevron',
-      notes: 'Backcountry gravel + highway',
+      isOffRoad: true,
+      vendor: 'Chevron · Pemberton',
+      brand: 'Chevron',
+      notes: 'Backcountry gravel + 4-Hi forest roads',
       submittedBy: 'Michael',
     },
     {
@@ -641,12 +763,15 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 188760,
       litres: 76.2,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.659,
       totalCost: 126.42,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
+      isOffRoad: false,
       vendor: 'Costco Gas',
+      brand: 'Costco Gas',
       notes: 'Autumn errands & school runs',
       submittedBy: 'Sarah',
     },
@@ -669,12 +794,15 @@ export function createDemoExpenses(): Expense[] {
       type: 'fuel',
       odometer: 189385,
       litres: 78.4,
+      originalVolumeUnit: 'L',
       pricePerLitre: 1.609,
       totalCost: 126.15,
       isFullTank: true,
       fuelGrade: 'Regular',
       towing: false,
+      isOffRoad: false,
       vendor: 'Esso',
+      brand: 'Esso',
       notes: 'Winter tires mounted, cooler temps',
       submittedBy: 'Sarah',
     },
@@ -687,16 +815,32 @@ export function createDemoTrips(): Trip[] {
   const now = new Date().toISOString();
   const base = {
     householdId: DEMO_HOUSEHOLD_ID,
+    version: 1,
     syncStatus: 'synced' as const,
     createdAt: now,
     updatedAt: now,
   };
+
+  const rockiesWaypoints: TripWaypoint[] = [
+    { id: 'wp-r1', name: 'Kelowna, BC', lat: 49.888, lng: -119.496, odometer: 4280 },
+    { id: 'wp-r2', name: 'Revelstoke, BC', lat: 50.9981, lng: -118.1957, odometer: 4710 },
+    { id: 'wp-r3', name: 'Golden, BC', lat: 51.2986, lng: -116.9631, odometer: 5420 },
+    { id: 'wp-r4', name: 'Banff, AB', lat: 51.1784, lng: -115.5708, odometer: 5865 },
+  ];
+
+  const coastalWaypoints: TripWaypoint[] = [
+    { id: 'wp-c1', name: 'Vancouver, BC', lat: 49.2827, lng: -123.1207, odometer: 186415 },
+    { id: 'wp-c2', name: 'Horseshoe Bay Ferry', lat: 49.376, lng: -123.271, odometer: 186960 },
+    { id: 'wp-c3', name: 'Nanaimo, BC', lat: 49.222, lng: -124.041, odometer: 187465 },
+    { id: 'wp-c4', name: 'Tofino, BC', lat: 49.153, lng: -125.9066, odometer: 187720 },
+  ];
 
   return [
     {
       ...base,
       id: 'trip-demo-rockies',
       vehicleId: 'veh-tundra-2026',
+      trailerId: 'veh-trailer-escape',
       name: 'Rocky Mountain Trailer Loop',
       category: 'towing',
       status: 'completed',
@@ -704,7 +848,10 @@ export function createDemoTrips(): Trip[] {
       endDate: isoDaysAgo(130),
       startOdometer: 4280,
       endOdometer: 5865,
-      notes: 'Summer 6,500 lb travel trailer loop across mountain passes and lake campsites.',
+      towing: true,
+      isOffRoad: false,
+      waypointsJson: JSON.stringify(rockiesWaypoints),
+      notes: 'Summer Escape 19 travel trailer loop across mountain passes and lake campsites.',
     },
     {
       ...base,
@@ -716,6 +863,10 @@ export function createDemoTrips(): Trip[] {
       startDate: isoDaysAgo(170),
       endDate: isoDaysAgo(134),
       startOdometer: 186415,
+      endOdometer: 187720,
+      towing: false,
+      isOffRoad: false,
+      waypointsJson: JSON.stringify(coastalWaypoints),
       notes: 'Coastal highway getaway including ferry crossing, park pass, and bridge tolls.',
     },
   ];
@@ -725,6 +876,7 @@ export function createDemoTireSets(): TireSet[] {
   const now = new Date().toISOString();
   const base = {
     householdId: DEMO_HOUSEHOLD_ID,
+    version: 1,
     syncStatus: 'synced' as const,
     createdAt: now,
     updatedAt: now,
@@ -746,6 +898,9 @@ export function createDemoTireSets(): TireSet[] {
       warrantyKm: 65000,
       rotationIntervalKm: 8000,
       initialTreadDepthMm: 10.5,
+      installedDate: isoDaysAgo(32),
+      installedTime: '16:35',
+      installedOdometer: 7980,
       status: 'mounted',
       notes: 'Studless winter set on dedicated 18" steel wheels.',
     },
@@ -781,6 +936,9 @@ export function createDemoTireSets(): TireSet[] {
       warrantyKm: 60000,
       rotationIntervalKm: 8000,
       initialTreadDepthMm: 9.0,
+      installedDate: isoDaysAgo(24),
+      installedTime: '13:30',
+      installedOdometer: 189220,
       status: 'mounted',
       notes: 'Dedicated winter set with TPMS cloned.',
     },
@@ -815,7 +973,6 @@ export function createDemoTireEvents(): TireEvent[] {
   };
 
   return [
-    // Tundra seasonal swaps: All-Season -> Winter -> All-Season -> Winter
     {
       ...base,
       id: 'tev-tundra-1',
@@ -931,8 +1088,6 @@ export function createDemoTireEvents(): TireEvent[] {
       notes: 'Reinstalled Nokian winters rotated front-to-rear, 35 PSI cold.',
       submittedBy: 'Michael',
     },
-
-    // 4Runner seasonal swaps
     {
       ...base,
       id: 'tev-4r-1',
@@ -1025,7 +1180,6 @@ export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
     MANUFACTURER_MAINTENANCE_PRESETS.find((p) => p.id === 'toyota-4runner-v6') || tundraPreset;
   const items: MaintenancePlanItem[] = [];
 
-  // 2026 Tundra — Toyota Canada Standard Schedule (16,000 km oil, 8,000 km rotations, 64k turbo plugs)
   tundraPreset.items.forEach((tpl, idx) => {
     items.push({
       id: `mplan-tundra-${idx + 1}`,
@@ -1040,13 +1194,13 @@ export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
       notes: tpl.notes,
       isEnabled: true,
       sortOrder: idx,
+      version: 1,
       syncStatus: 'synced',
       createdAt: now,
       updatedAt: now,
     });
   });
 
-  // 2012 4Runner — Toyota Canada 5th-Gen 4Runner 4.0L V6 Schedule (8,000 km oil & driveshaft grease, 192k plugs)
   fourRunnerPreset.items.forEach((tpl, idx) => {
     let lastDoneOdometer: number | undefined;
     let lastDoneDate: string | undefined;
@@ -1086,6 +1240,7 @@ export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
       notes: tpl.notes,
       isEnabled: true,
       sortOrder: idx,
+      version: 1,
       syncStatus: 'synced',
       createdAt: now,
       updatedAt: now,
@@ -1095,7 +1250,6 @@ export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
   return items;
 }
 
-// --- Local Demo Mode Persistence Helpers ---
 export interface DemoStateBundle {
   vehicles: Vehicle[];
   expenses: Expense[];
@@ -1103,6 +1257,7 @@ export interface DemoStateBundle {
   tireSets: TireSet[];
   tireEvents: TireEvent[];
   maintenancePlans: MaintenancePlanItem[];
+  attachments: Attachment[];
 }
 
 export function loadDemoState(): DemoStateBundle {
@@ -1120,6 +1275,7 @@ export function loadDemoState(): DemoStateBundle {
           maintenancePlans: Array.isArray(parsed.maintenancePlans)
             ? parsed.maintenancePlans
             : createDemoMaintenancePlans(),
+          attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
         };
       }
     }
@@ -1133,6 +1289,7 @@ export function loadDemoState(): DemoStateBundle {
     tireSets: createDemoTireSets(),
     tireEvents: createDemoTireEvents(),
     maintenancePlans: createDemoMaintenancePlans(),
+    attachments: [],
   };
   saveDemoState(
     seeded.vehicles,
@@ -1140,7 +1297,8 @@ export function loadDemoState(): DemoStateBundle {
     seeded.trips,
     seeded.tireSets,
     seeded.tireEvents,
-    seeded.maintenancePlans
+    seeded.maintenancePlans,
+    seeded.attachments
   );
   return seeded;
 }
@@ -1149,24 +1307,23 @@ export function saveDemoState(
   vehicles: Vehicle[],
   expenses: Expense[],
   trips: Trip[],
-  tireSets: TireSet[] = [],
-  tireEvents: TireEvent[] = [],
-  maintenancePlans?: MaintenancePlanItem[]
+  tireSets: TireSet[],
+  tireEvents: TireEvent[],
+  maintenancePlans: MaintenancePlanItem[],
+  attachments: Attachment[] = []
 ): void {
   try {
-    let plansToSave = maintenancePlans;
-    if (plansToSave === undefined) {
-      const existingRaw = localStorage.getItem(DEMO_STORAGE_KEY);
-      if (existingRaw) {
-        const parsed = JSON.parse(existingRaw) as Partial<DemoStateBundle>;
-        plansToSave = Array.isArray(parsed.maintenancePlans) ? parsed.maintenancePlans : [];
-      } else {
-        plansToSave = [];
-      }
-    }
     localStorage.setItem(
       DEMO_STORAGE_KEY,
-      JSON.stringify({ vehicles, expenses, trips, tireSets, tireEvents, maintenancePlans: plansToSave })
+      JSON.stringify({
+        vehicles,
+        expenses,
+        trips,
+        tireSets,
+        tireEvents,
+        maintenancePlans,
+        attachments,
+      })
     );
   } catch {
     // ignore storage quota errors in demo mode
@@ -1177,7 +1334,8 @@ export function clearDemoExpensesOnly(
   currentVehicles: Vehicle[],
   currentTireSets: TireSet[] = [],
   currentTireEvents: TireEvent[] = [],
-  currentMaintenancePlans: MaintenancePlanItem[] = []
+  currentMaintenancePlans: MaintenancePlanItem[] = [],
+  currentAttachments: Attachment[] = []
 ): DemoStateBundle {
   const next: DemoStateBundle = {
     vehicles: currentVehicles,
@@ -1186,6 +1344,7 @@ export function clearDemoExpensesOnly(
     tireSets: currentTireSets,
     tireEvents: currentTireEvents,
     maintenancePlans: currentMaintenancePlans,
+    attachments: currentAttachments.filter((a) => a.entityType !== 'expense' && a.entityType !== 'trip'),
   };
   saveDemoState(
     next.vehicles,
@@ -1193,7 +1352,8 @@ export function clearDemoExpensesOnly(
     next.trips,
     next.tireSets,
     next.tireEvents,
-    next.maintenancePlans
+    next.maintenancePlans,
+    next.attachments
   );
   return next;
 }
@@ -1206,6 +1366,7 @@ export function resetDemoToSampleData(): DemoStateBundle {
     tireSets: createDemoTireSets(),
     tireEvents: createDemoTireEvents(),
     maintenancePlans: createDemoMaintenancePlans(),
+    attachments: [],
   };
   saveDemoState(
     fresh.vehicles,
@@ -1213,8 +1374,8 @@ export function resetDemoToSampleData(): DemoStateBundle {
     fresh.trips,
     fresh.tireSets,
     fresh.tireEvents,
-    fresh.maintenancePlans
+    fresh.maintenancePlans,
+    fresh.attachments
   );
   return fresh;
 }
-

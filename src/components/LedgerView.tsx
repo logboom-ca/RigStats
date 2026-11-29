@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   CalendarClock,
+  Caravan,
   Clock,
   Download,
   Edit3,
@@ -10,6 +12,7 @@ import {
   FileText,
   Gauge,
   MapPin,
+  Mountain,
   Paperclip,
   Route,
   Search,
@@ -23,6 +26,8 @@ import {
   exportExpensesToCsv,
   formatCurrency,
   formatNumber,
+  formatPricePerLitre,
+  getExpenseReviewFlags,
   triggerFileDownload,
 } from '../utils/calculations';
 import { formatCoordinates } from '../utils/telemetry';
@@ -34,39 +39,78 @@ interface LedgerViewProps {
 }
 
 type SortKey = 'date' | 'odometer' | 'totalCost' | 'type';
+type QuickFlagFilter = 'towing' | 'offRoad' | 'missed' | 'review' | 'usd';
 
 export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
-  const { expenses, vehicles, trips, tireSets, tireEvents, maintenancePlans, removeExpense } =
-    useApp();
+  const {
+    expenses,
+    vehicles,
+    trailers,
+    activeVehicleId,
+    activeVehicle,
+    trips,
+    removeExpense,
+    getEntityAttachments,
+    deleteAttachment,
+    exportHouseholdBackupJson,
+  } = useApp();
 
   const [search, setSearch] = useState('');
-  const [vehicleFilter, setVehicleFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<ExpenseType | 'all'>('all');
   const [tripFilter, setTripFilter] = useState<string>('all');
+  const [quickFlags, setQuickFlags] = useState<QuickFlagFilter[]>([]);
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [viewingReceiptExpense, setViewingReceiptExpense] = useState<Expense | null>(null);
 
-  const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
+  const trailerMap = useMemo(() => new Map(trailers.map((t) => [t.id, t])), [trailers]);
+  const vehicleTrips = useMemo(
+    () => trips.filter((t) => !activeVehicleId || t.vehicleId === activeVehicleId),
+    [trips, activeVehicleId]
+  );
   const tripMap = useMemo(() => new Map(trips.map((t) => [t.id, t])), [trips]);
+
+  const vehicleExpenses = useMemo(
+    () => (activeVehicleId ? expenses.filter((e) => e.vehicleId === activeVehicleId) : expenses),
+    [expenses, activeVehicleId]
+  );
+
+  const reviewFlagsById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getExpenseReviewFlags>>();
+    for (const exp of vehicleExpenses) {
+      const flags = getExpenseReviewFlags(exp, vehicleExpenses, activeVehicle);
+      if (flags.length > 0) map.set(exp.id, flags);
+    }
+    return map;
+  }, [vehicleExpenses, activeVehicle]);
+
+  const toggleQuickFlag = (flag: QuickFlagFilter) => {
+    setQuickFlags((prev) =>
+      prev.includes(flag) ? prev.filter((f) => f !== flag) : [...prev, flag]
+    );
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return expenses
+    return vehicleExpenses
       .filter((e) => {
-        if (vehicleFilter !== 'all' && e.vehicleId !== vehicleFilter) return false;
         if (typeFilter !== 'all' && e.type !== typeFilter) return false;
         if (tripFilter === 'unassigned' && e.tripId) return false;
         if (tripFilter !== 'all' && tripFilter !== 'unassigned' && e.tripId !== tripFilter) {
           return false;
         }
+        if (quickFlags.includes('towing') && !e.towing) return false;
+        if (quickFlags.includes('offRoad') && !e.isOffRoad) return false;
+        if (quickFlags.includes('missed') && !e.missedFillUp) return false;
+        if (quickFlags.includes('usd') && e.currency !== 'USD') return false;
+        if (quickFlags.includes('review') && !reviewFlagsById.has(e.id)) return false;
         if (!q) return true;
-        const vName = vehicleMap.get(e.vehicleId)?.name.toLowerCase() || '';
         const tName = e.tripId ? tripMap.get(e.tripId)?.name.toLowerCase() || '' : '';
+        const trName = e.trailerId ? trailerMap.get(e.trailerId)?.name.toLowerCase() || '' : '';
         return (
-          vName.includes(q) ||
           tName.includes(q) ||
+          trName.includes(q) ||
           e.vendor.toLowerCase().includes(q) ||
           (e.brand || '').toLowerCase().includes(q) ||
           (e.currency || 'CAD').toLowerCase().includes(q) ||
@@ -89,7 +133,18 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         if (sortKey === 'totalCost') return (a.totalCost - b.totalCost) * dir;
         return a.type.localeCompare(b.type) * dir;
       });
-  }, [expenses, search, vehicleFilter, typeFilter, tripFilter, sortKey, sortDir, vehicleMap, tripMap]);
+  }, [
+    vehicleExpenses,
+    search,
+    typeFilter,
+    tripFilter,
+    quickFlags,
+    reviewFlagsById,
+    sortKey,
+    sortDir,
+    tripMap,
+    trailerMap,
+  ]);
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -107,19 +162,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   };
 
   const handleExportJson = () => {
-    const payload = JSON.stringify(
-      {
-        exportedAt: new Date().toISOString(),
-        vehicles,
-        trips,
-        tireSets,
-        tireEvents,
-        maintenancePlans,
-        expenses: filtered,
-      },
-      null,
-      2
-    );
+    const payload = exportHouseholdBackupJson();
     const stamp = new Date().toISOString().slice(0, 10);
     triggerFileDownload(payload, `rigstats-backup-${stamp}.json`, 'application/json');
   };
@@ -144,11 +187,14 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D1A] dark:text-[#F2EFE9]">
-            Expense Ledger
+            Expense Ledger{activeVehicle ? ` · ${activeVehicle.name}` : ''}
           </h1>
           <p className="text-xs sm:text-sm text-[#555B55] dark:text-[#9FA6A0] mt-0.5 font-mono tabular-nums">
-            {filtered.length} of {expenses.length} entries · Total{' '}
-            {formatCurrency(filtered.reduce((sum, e) => sum + e.totalCost, 0))}
+            {filtered.length} of {vehicleExpenses.length} entries · Total{' '}
+            {formatCurrency(filtered.reduce((sum, e) => sum + e.totalCost, 0))} CAD
+            {reviewFlagsById.size > 0 && (
+              <span className="text-[#C96F43]"> · {reviewFlagsById.size} review warning{reviewFlagsById.size === 1 ? '' : 's'}</span>
+            )}
           </p>
         </div>
 
@@ -173,64 +219,91 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
       </div>
 
       {/* Search & Filter Toolbar */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-12 gap-3">
-        <div className="sm:col-span-3 lg:col-span-5 relative">
-          <Search className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search vendor, brand, trip, notes, driver, or date…"
-            className="w-full h-11 pl-10 pr-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-base sm:text-sm text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43]"
-          />
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+          <div className="sm:col-span-2 lg:col-span-6 relative">
+            <Search className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search vendor, brand, trip, trailer, notes, driver, or date…"
+              className="w-full h-11 pl-10 pr-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-base sm:text-sm text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43]"
+            />
+          </div>
+
+          <div className="lg:col-span-3">
+            <select
+              aria-label="Filter by category"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value as ExpenseType | 'all')}
+              className="w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+            >
+              <option value="all">All Categories</option>
+              <option value="fuel">Fuel</option>
+              <option value="maintenance">Maintenance</option>
+              <option value="insurance">Insurance</option>
+              <option value="operating">Operating</option>
+            </select>
+          </div>
+
+          <div className="lg:col-span-3">
+            <select
+              aria-label="Filter by trip"
+              value={tripFilter}
+              onChange={(e) => setTripFilter(e.target.value)}
+              className="w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+            >
+              <option value="all">All Trips</option>
+              <option value="unassigned">Unassigned Only</option>
+              {vehicleTrips.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        <div className="lg:col-span-2">
-          <select
-            aria-label="Filter by vehicle"
-            value={vehicleFilter}
-            onChange={(e) => setVehicleFilter(e.target.value)}
-            className="w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
-          >
-            <option value="all">All Vehicles</option>
-            {vehicles.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="lg:col-span-2">
-          <select
-            aria-label="Filter by category"
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value as ExpenseType | 'all')}
-            className="w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
-          >
-            <option value="all">All Categories</option>
-            <option value="fuel">Fuel</option>
-            <option value="maintenance">Maintenance</option>
-            <option value="insurance">Insurance</option>
-            <option value="operating">Operating</option>
-          </select>
-        </div>
-
-        <div className="lg:col-span-3">
-          <select
-            aria-label="Filter by trip"
-            value={tripFilter}
-            onChange={(e) => setTripFilter(e.target.value)}
-            className="w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
-          >
-            <option value="all">All Trips</option>
-            <option value="unassigned">Unassigned Only</option>
-            {trips.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </select>
+        {/* Quick Filter Toggles */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'towing', label: 'Towing' },
+              { id: 'offRoad', label: 'Off-Road' },
+              { id: 'missed', label: 'Missed Fill-Up' },
+              {
+                id: 'review',
+                label: `Review Warnings${reviewFlagsById.size > 0 ? ` (${reviewFlagsById.size})` : ''}`,
+              },
+              { id: 'usd', label: 'USD' },
+            ] as { id: QuickFlagFilter; label: string }[]
+          ).map((chip) => {
+            const active = quickFlags.includes(chip.id);
+            return (
+              <button
+                key={chip.id}
+                type="button"
+                onClick={() => toggleQuickFlag(chip.id)}
+                className={`min-h-[34px] px-2.5 rounded-md border text-xs font-medium transition-colors ${
+                  active
+                    ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                    : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                }`}
+              >
+                {chip.label}
+              </button>
+            );
+          })}
+          {quickFlags.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setQuickFlags([])}
+              className="min-h-[34px] px-2 text-xs text-[#C96F43] hover:underline"
+            >
+              Clear filters
+            </button>
+          )}
         </div>
       </div>
 
@@ -250,7 +323,6 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                     <SortIndicator col="date" />
                   </button>
                 </th>
-                <th className="py-3 px-4">Vehicle</th>
                 <th className="py-3 px-4">
                   <button
                     type="button"
@@ -289,17 +361,28 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
             <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-sm text-[#555B55] dark:text-[#9FA6A0]">
+                  <td colSpan={7} className="py-12 text-center text-sm text-[#555B55] dark:text-[#9FA6A0]">
                     No matching expense records found.
                   </td>
                 </tr>
               ) : (
                 filtered.map((exp) => {
-                  const vehicle = vehicleMap.get(exp.vehicleId);
+                  const flags = reviewFlagsById.get(exp.id) || [];
+                  const expAttachments = getEntityAttachments('expense', exp.id);
+                  const hasAttachment =
+                    expAttachments.length > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
+                  const linkedTrailer = exp.trailerId ? trailerMap.get(exp.trailerId) : undefined;
+                  const effectivePpl =
+                    exp.type === 'fuel' && exp.pricePerLitre
+                      ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
+                      : undefined;
+
                   return (
                     <tr
                       key={exp.id}
-                      className="hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors"
+                      className={`hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors ${
+                        flags.length > 0 ? 'bg-[#C96F43]/5' : ''
+                      }`}
                     >
                       <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap text-[#1A1D1A] dark:text-[#F2EFE9]">
                         <span className="inline-flex items-center gap-1.5">
@@ -320,15 +403,6 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         )}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <span className="inline-flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: vehicle?.color || '#87968D' }}
-                          />
-                          {vehicle?.name || 'Unknown'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
                         <div className="text-xs">
                           <span
                             className="font-semibold"
@@ -347,11 +421,21 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                               {' '}
                               · {exp.fuelGrade || 'Regular'}
                               {exp.isFullTank === false ? ' · Partial' : ''}
+                              {exp.missedFillUp ? ' · Missed' : ''}
                             </span>
                           )}
                         </div>
+                        {flags.length > 0 && (
+                          <span
+                            title={flags.map((f) => f.message).join(' | ')}
+                            className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#C96F43]"
+                          >
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            Review ({flags.length})
+                          </span>
+                        )}
                       </td>
-                      <td className="py-3 px-4 max-w-xs">
+                      <td className="py-3 px-4 max-w-sm">
                         <div className="flex items-center gap-1.5 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
                           {exp.towing && (
                             <Truck
@@ -359,14 +443,28 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                               aria-label="Towing"
                             />
                           )}
+                          {exp.isOffRoad && (
+                            <Mountain
+                              className="w-3.5 h-3.5 text-[#87968D] shrink-0"
+                              aria-label="Off-Road"
+                            />
+                          )}
                           <span className="truncate">
-                            {exp.brand && exp.vendor && exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
+                            {exp.brand &&
+                            exp.vendor &&
+                            exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
                               ? `${exp.brand} — ${exp.vendor}`
-                              : exp.vendor || exp.brand || (exp.type === 'fuel' ? 'Fuel Station' : '—')}
+                              : exp.vendor ||
+                                exp.brand ||
+                                (exp.type === 'fuel' ? 'Fuel Station' : '—')}
                           </span>
                           {exp.type === 'fuel' && exp.litres && (
                             <span className="font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] shrink-0">
-                              · {exp.litres.toFixed(1)}L @ ${exp.pricePerLitre?.toFixed(3) ?? '—'}
+                              · {exp.litres.toFixed(1)}L
+                              {exp.originalVolumeUnit === 'gal' && exp.originalVolume
+                                ? ` (${exp.originalVolume.toFixed(2)} gal)`
+                                : ''}{' '}
+                              @ {effectivePpl !== undefined ? formatPricePerLitre(effectivePpl) : '—'}
                             </span>
                           )}
                           {exp.coverageMonths && exp.coverageMonths > 1 && (
@@ -375,14 +473,26 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                             </span>
                           )}
                         </div>
+                        {exp.type === 'fuel' && exp.pumpDiscountPerLitre && exp.pumpDiscountPerLitre > 0 && (
+                          <div className="text-[10px] font-mono text-[#87968D] mt-0.5">
+                            Pump discount −${exp.pumpDiscountPerLitre.toFixed(3)}/L applied
+                          </div>
+                        )}
                         {(exp.notes ||
                           exp.tripId ||
+                          linkedTrailer ||
                           (exp.latitude !== undefined && exp.longitude !== undefined)) && (
-                          <div className="flex items-center gap-2 text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5 truncate">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
                             {exp.tripId && tripMap.get(exp.tripId) && (
                               <span className="inline-flex items-center gap-1 font-medium text-[#C96F43] shrink-0">
                                 <Route className="w-3 h-3" />
                                 {tripMap.get(exp.tripId)!.name}
+                              </span>
+                            )}
+                            {linkedTrailer && (
+                              <span className="inline-flex items-center gap-1 font-medium text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                                <Caravan className="w-3 h-3 text-[#87968D]" />
+                                {linkedTrailer.name}
                               </span>
                             )}
                             {exp.latitude !== undefined && exp.longitude !== undefined && (
@@ -398,8 +508,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                                 )}
                               </span>
                             )}
-                            {exp.notes && <span className="truncate">{exp.notes}</span>}
+                            {exp.notes && <span className="truncate max-w-[220px]">{exp.notes}</span>}
                           </div>
+                        )}
+                        {flags.length > 0 && (
+                          <p className="text-[10px] text-[#C96F43] mt-0.5">
+                            {flags.map((f) => f.message).join(' · ')}
+                          </p>
                         )}
                         {exp.type === 'maintenance' &&
                           (exp.nextDueOdometer || exp.nextDueDate || exp.warrantyExpires) && (
@@ -429,7 +544,12 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         {exp.odometer > 0 ? `${formatNumber(exp.odometer)} km` : '—'}
                       </td>
                       <td className="py-3 px-4 text-right font-mono font-semibold text-sm tabular-nums whitespace-nowrap text-[#1A1D1A] dark:text-[#F2EFE9]">
-                        {formatCurrency(exp.totalCost, exp.currency || 'CAD')}
+                        <div>{formatCurrency(exp.totalCost, 'CAD')}</div>
+                        {exp.currency === 'USD' && typeof exp.originalTotalCost === 'number' && (
+                          <div className="text-[10px] font-normal text-[#555B55] dark:text-[#9FA6A0]">
+                            US${exp.originalTotalCost.toFixed(2)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-xs text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap hidden xl:table-cell">
                         {exp.submittedBy}
@@ -454,23 +574,22 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                           </div>
                         ) : (
                           <div className="inline-flex items-center gap-1">
-                            {(exp.receiptKey || exp.hasLocalReceipt) && (
+                            {hasAttachment && (
                               <button
                                 type="button"
                                 onClick={() => setViewingReceiptExpense(exp)}
                                 aria-label="View attached receipt"
-                                title={
-                                  exp.receiptMimeType?.includes('pdf')
-                                    ? 'View attached PDF receipt'
-                                    : 'View attached receipt photo'
-                                }
-                                className="p-1.5 rounded-md text-[#C96F43] hover:bg-[#C96F43]/10"
+                                title={`View ${Math.max(1, expAttachments.length)} attachment${
+                                  expAttachments.length > 1 ? 's' : ''
+                                }`}
+                                className="inline-flex items-center gap-0.5 p-1.5 rounded-md text-[#C96F43] hover:bg-[#C96F43]/10 font-mono text-[11px]"
                               >
                                 {exp.receiptMimeType?.includes('pdf') ? (
                                   <FileText className="w-4 h-4" />
                                 ) : (
                                   <Paperclip className="w-4 h-4" />
                                 )}
+                                {expAttachments.length > 1 && <span>{expAttachments.length}</span>}
                               </button>
                             )}
                             <button
@@ -509,11 +628,24 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           </div>
         ) : (
           filtered.map((exp) => {
-            const vehicle = vehicleMap.get(exp.vehicleId);
+            const flags = reviewFlagsById.get(exp.id) || [];
+            const expAttachments = getEntityAttachments('expense', exp.id);
+            const hasAttachment =
+              expAttachments.length > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
+            const linkedTrailer = exp.trailerId ? trailerMap.get(exp.trailerId) : undefined;
+            const effectivePpl =
+              exp.type === 'fuel' && exp.pricePerLitre
+                ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
+                : undefined;
+
             return (
               <div
                 key={exp.id}
-                className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 space-y-2"
+                className={`rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border p-4 space-y-2 ${
+                  flags.length > 0
+                    ? 'border-[#C96F43]/60'
+                    : 'border-[#D4CEC2] dark:border-[#343A35]'
+                }`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -523,18 +655,32 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         : exp.vendor || exp.brand || exp.subCategory || CATEGORY_META[exp.type].label}
                     </p>
                     <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                      <span>{vehicle?.name || 'Vehicle'}</span>
-                      <span aria-hidden="true"> · </span>
                       <span style={{ color: CATEGORY_META[exp.type].color }} className="font-medium">
                         {CATEGORY_META[exp.type].label}
                       </span>
                       {exp.towing ? ' · Towing' : ''}
+                      {exp.isOffRoad ? ' · Off-Road' : ''}
+                      {exp.missedFillUp ? ' · Missed' : ''}
                     </p>
                   </div>
-                  <p className="text-base font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] shrink-0">
-                    {formatCurrency(exp.totalCost, exp.currency || 'CAD')}
-                  </p>
+                  <div className="text-right shrink-0">
+                    <p className="text-base font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      {formatCurrency(exp.totalCost, 'CAD')}
+                    </p>
+                    {exp.currency === 'USD' && typeof exp.originalTotalCost === 'number' && (
+                      <p className="text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0]">
+                        US${exp.originalTotalCost.toFixed(2)}
+                      </p>
+                    )}
+                  </div>
                 </div>
+
+                {flags.length > 0 && (
+                  <div className="flex items-start gap-1.5 rounded-lg bg-[#C96F43]/10 border border-[#C96F43]/30 px-2.5 py-1.5 text-[11px] text-[#C96F43]">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{flags.map((f) => f.message).join(' · ')}</span>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
                   <span>
@@ -552,6 +698,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                       <span>·</span>
                       <span>
                         {exp.litres.toFixed(1)}L
+                        {exp.originalVolumeUnit === 'gal' && exp.originalVolume
+                          ? ` (${exp.originalVolume.toFixed(2)}g)`
+                          : ''}
+                        {effectivePpl !== undefined ? ` @ ${formatPricePerLitre(effectivePpl)}` : ''}
                         {exp.isFullTank === false ? ' (Partial)' : ''}
                       </span>
                     </>
@@ -573,12 +723,20 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                   <span className="font-sans">{exp.submittedBy}</span>
                 </div>
 
-                {exp.tripId && tripMap.get(exp.tripId) && (
-                  <p className="inline-flex items-center gap-1 text-xs font-medium text-[#C96F43]">
-                    <Route className="w-3.5 h-3.5 shrink-0" />
-                    <span>{tripMap.get(exp.tripId)!.name}</span>
-                  </p>
-                )}
+                <div className="flex flex-wrap items-center gap-3">
+                  {exp.tripId && tripMap.get(exp.tripId) && (
+                    <p className="inline-flex items-center gap-1 text-xs font-medium text-[#C96F43]">
+                      <Route className="w-3.5 h-3.5 shrink-0" />
+                      <span>{tripMap.get(exp.tripId)!.name}</span>
+                    </p>
+                  )}
+                  {linkedTrailer && (
+                    <p className="inline-flex items-center gap-1 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                      <Caravan className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                      <span>{linkedTrailer.name}</span>
+                    </p>
+                  )}
+                </div>
 
                 {exp.notes && (
                   <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">{exp.notes}</p>
@@ -610,7 +768,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
 
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
                   <div className="flex items-center gap-2">
-                    {(exp.receiptKey || exp.hasLocalReceipt) && (
+                    {hasAttachment && (
                       <button
                         type="button"
                         onClick={() => setViewingReceiptExpense(exp)}
@@ -621,7 +779,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         ) : (
                           <Paperclip className="w-3.5 h-3.5" />
                         )}
-                        Receipt
+                        {expAttachments.length > 1
+                          ? `Files (${expAttachments.length})`
+                          : 'Receipt'}
                       </button>
                     )}
                     {exp.syncStatus === 'pending' && (
@@ -675,11 +835,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         )}
       </div>
 
-      {/* Archived Receipt Photo / PDF Viewer Modal */}
-      <ReceiptViewerModal
-        expense={viewingReceiptExpense}
-        onClose={() => setViewingReceiptExpense(null)}
-      />
+      {/* Archived Receipt / Multi-Attachment Viewer Modal */}
+      {viewingReceiptExpense && (
+        <ReceiptViewerModal
+          entityType="expense"
+          entityId={viewingReceiptExpense.id}
+          expense={viewingReceiptExpense}
+          onClose={() => setViewingReceiptExpense(null)}
+          onDeleteAttachment={deleteAttachment}
+        />
+      )}
     </div>
   );
 };

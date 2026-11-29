@@ -2,8 +2,10 @@ import {
   CATEGORY_META,
   TRIP_CATEGORY_META,
   type CategoryBreakdownItem,
+  type CumulativeCostPerKmPoint,
   type DashboardFilters,
   type Expense,
+  type ExpenseReviewFlag,
   type ExpenseType,
   type FuelEconomyPoint,
   type KpiSummary,
@@ -15,10 +17,13 @@ import {
   type TireEvent,
   type TireSet,
   type TireSetComputedStats,
+  type TrailerMileageSummary,
   type Trip,
   type TripSummaryStats,
+  type TripWaypoint,
   type Vehicle,
   type VehicleComparisonRow,
+  type VehicleMileageBreakdown,
   type VehicleScope,
 } from '../types';
 
@@ -32,11 +37,67 @@ export function formatCurrency(amount: number, currency: 'CAD' | 'USD' = 'CAD'):
   return currency === 'USD' ? `US${formatted}` : formatted;
 }
 
+/**
+ * Consistent 3-decimal fuel price per litre formatter across all views (e.g., "$1.749/L").
+ */
+export function formatPricePerLitre(
+  pricePerLitre: number,
+  currency: 'CAD' | 'USD' = 'CAD',
+  unitLabel = 'L'
+): string {
+  const prefix = currency === 'USD' ? 'US$' : '$';
+  return `${prefix}${pricePerLitre.toFixed(3)}/${unitLabel}`;
+}
+
 export function formatNumber(value: number, decimals = 0): string {
   return new Intl.NumberFormat('en-CA', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   }).format(value);
+}
+
+export function lPer100KmToMpgUs(lPer100Km: number): number {
+  if (!Number.isFinite(lPer100Km) || lPer100Km <= 0) return 0;
+  return Number((235.214583 / lPer100Km).toFixed(1));
+}
+
+export function getEffectivePricePerLitre(
+  exp: Pick<Expense, 'pricePerLitre' | 'pumpDiscountPerLitre' | 'totalCost' | 'litres'>
+): number | null {
+  const discount =
+    typeof exp.pumpDiscountPerLitre === 'number' && exp.pumpDiscountPerLitre > 0
+      ? exp.pumpDiscountPerLitre
+      : 0;
+  if (typeof exp.pricePerLitre === 'number' && exp.pricePerLitre > 0) {
+    return Math.max(0, Number((exp.pricePerLitre - discount).toFixed(4)));
+  }
+  if (typeof exp.litres === 'number' && exp.litres > 0 && exp.totalCost >= 0) {
+    return Number((exp.totalCost / exp.litres).toFixed(4));
+  }
+  return null;
+}
+
+export function parseTripWaypoints(waypointsJson?: string): TripWaypoint[] {
+  if (!waypointsJson) return [];
+  try {
+    const parsed = JSON.parse(waypointsJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((wp): wp is Record<string, unknown> => Boolean(wp && typeof wp === 'object'))
+      .map((wp, idx) => ({
+        id: typeof wp.id === 'string' && wp.id ? wp.id : `wp-${idx + 1}`,
+        name: String(wp.name || `Stop ${idx + 1}`),
+        ...(typeof wp.lat === 'number' && Number.isFinite(wp.lat) ? { lat: wp.lat } : {}),
+        ...(typeof wp.lng === 'number' && Number.isFinite(wp.lng) ? { lng: wp.lng } : {}),
+        ...(typeof wp.date === 'string' && wp.date ? { date: wp.date } : {}),
+        ...(typeof wp.odometer === 'number' && Number.isFinite(wp.odometer)
+          ? { odometer: wp.odometer }
+          : {}),
+        ...(typeof wp.notes === 'string' && wp.notes ? { notes: wp.notes } : {}),
+      }));
+  } catch {
+    return [];
+  }
 }
 
 export function getDateRangeBounds(
@@ -112,12 +173,72 @@ export function compareExpensesAsc(a: Expense, b: Expense): number {
 }
 
 /**
- * Accurate full-tank fuel economy math:
- * Sorts each vehicle's fuel logs chronologically by odometer (then date, then time).
- * When a vehicle has an explicit `initialOdometerDate` baseline anchor, initializes
- * `lastFullOdometer` from `vehicle.initialOdometer` so the very first fill-up calculates
- * a real L/100km span (e.g., 0 km -> 588 km). Partial fill-ups (`isFullTank === false`)
- * roll their litres forward until the next full tank.
+ * Validates an expense against vehicle fuel tank capacity (+5% tolerance)
+ * and chronological odometer ordering for Ledger "Review" flag badges.
+ */
+export function getExpenseReviewFlags(
+  exp: Expense,
+  allExpenses: Expense[],
+  vehicles: Vehicle[]
+): ExpenseReviewFlag[] {
+  const flags: ExpenseReviewFlag[] = [];
+  const vehicle = vehicles.find((v) => v.id === exp.vehicleId);
+
+  if (exp.type === 'fuel') {
+    if (!exp.litres || exp.litres <= 0) {
+      flags.push({
+        code: 'zero_volume',
+        label: 'Missing volume',
+        detail: 'Fuel volume must be greater than 0 L to calculate fuel economy.',
+        severity: 'error',
+      });
+    } else if (
+      vehicle?.fuelTankCapacityLitres &&
+      vehicle.fuelTankCapacityLitres > 0 &&
+      exp.litres > vehicle.fuelTankCapacityLitres * 1.05
+    ) {
+      flags.push({
+        code: 'over_tank_capacity',
+        label: 'Over tank cap',
+        detail: `${exp.litres.toFixed(1)} L exceeds ${vehicle.name} tank capacity (${vehicle.fuelTankCapacityLitres} L + 5% tolerance).`,
+        severity: 'warning',
+      });
+    }
+  }
+
+  if (exp.odometer > 0) {
+    const earlierSameVehicle = allExpenses.filter(
+      (other) =>
+        other.id !== exp.id &&
+        other.vehicleId === exp.vehicleId &&
+        other.odometer > 0 &&
+        (other.date < exp.date ||
+          (other.date === exp.date && (other.time || '') < (exp.time || '')))
+    );
+    let maxEarlierOdo = 0;
+    for (const prev of earlierSameVehicle) {
+      if (prev.odometer > maxEarlierOdo) maxEarlierOdo = prev.odometer;
+    }
+    if (maxEarlierOdo > exp.odometer) {
+      flags.push({
+        code: 'odometer_regression',
+        label: 'Odometer drop',
+        detail: `Odometer ${formatNumber(exp.odometer)} km is lower than earlier logged ${formatNumber(maxEarlierOdo)} km.`,
+        severity: 'warning',
+      });
+    }
+  }
+
+  return flags;
+}
+
+/**
+ * Dynamic full-tank fuel economy math:
+ * - Sorts each vehicle's fuel logs chronologically.
+ * - Rolls partial fill-ups (`isFullTank === false`) forward until the next full tank.
+ * - Respects `missedFillUp === true`: skips computing a distorted economy point, discards
+ *   unclosed prior partials, and resets the baseline anchor on this fill-up's odometer.
+ * - Tracks Towing and Off-Road segments separately so paved unladen L/100km stays pure.
  */
 export function calculateFuelEconomySeries(
   allExpenses: Expense[],
@@ -145,7 +266,6 @@ export function calculateFuelEconomySeries(
       return (a.time || '').localeCompare(b.time || '');
     });
 
-    // Anchor first interval to vehicle starting odometer ONLY when an explicit baseline date is set
     const hasExplicitBaseline =
       Boolean(vehicle?.initialOdometerDate) &&
       typeof vehicle?.initialOdometer === 'number' &&
@@ -160,18 +280,29 @@ export function calculateFuelEconomySeries(
     let accumulatedLitres = 0;
     let accumulatedPartials = false;
     let accumulatedTowing = false;
+    let accumulatedOffRoad = false;
 
     for (const entry of sorted) {
       const isFull = entry.isFullTank !== false;
       const litres = entry.litres || 0;
 
+      // Missed previous fill-up: discard pending partials, skip interval, reset baseline anchor
+      if (entry.missedFillUp) {
+        lastFullOdometer = isFull ? entry.odometer : null;
+        accumulatedLitres = 0;
+        accumulatedPartials = false;
+        accumulatedTowing = false;
+        accumulatedOffRoad = false;
+        continue;
+      }
+
       if (lastFullOdometer === null) {
-        // Need an anchor full tank before computing consumption
         if (isFull) {
           lastFullOdometer = entry.odometer;
           accumulatedLitres = 0;
           accumulatedPartials = false;
           accumulatedTowing = false;
+          accumulatedOffRoad = false;
         }
         continue;
       }
@@ -180,22 +311,28 @@ export function calculateFuelEconomySeries(
         accumulatedLitres += litres;
         accumulatedPartials = true;
         if (entry.towing) accumulatedTowing = true;
+        if (entry.isOffRoad) accumulatedOffRoad = true;
         continue;
       }
 
       const distanceKm = entry.odometer - lastFullOdometer;
       const totalLitres = accumulatedLitres + litres;
       const isTowing = Boolean(entry.towing || accumulatedTowing);
+      const isOffRoad = Boolean(entry.isOffRoad || accumulatedOffRoad);
 
       if (distanceKm > 5 && totalLitres > 0) {
         const lPer100Km = (totalLitres / distanceKm) * 100;
-        // Guard against wildly corrupt odometer typos while preserving real heavy towing up to 60 L/100km
         if (lPer100Km >= 2 && lPer100Km <= 60) {
           const inDateBounds =
             (!dateBounds?.start || entry.date >= dateBounds.start) &&
             (!dateBounds?.end || entry.date <= dateBounds.end);
 
           if (inDateBounds) {
+            const grossPpl =
+              entry.pricePerLitre && entry.pricePerLitre > 0
+                ? entry.pricePerLitre
+                : Number((entry.totalCost / litres).toFixed(4));
+            const effPpl = getEffectivePricePerLitre(entry) ?? grossPpl;
             points.push({
               expenseId: entry.id,
               vehicleId,
@@ -206,12 +343,12 @@ export function calculateFuelEconomySeries(
               distanceKm,
               litresUsed: totalLitres,
               lPer100Km: Number(lPer100Km.toFixed(2)),
+              mpgUs: lPer100KmToMpgUs(lPer100Km),
               towing: isTowing,
+              isOffRoad,
               hadPartialFillUps: accumulatedPartials,
-              costPerLitre:
-                entry.pricePerLitre && entry.pricePerLitre > 0
-                  ? entry.pricePerLitre
-                  : Number((entry.totalCost / litres).toFixed(3)),
+              costPerLitre: Number(grossPpl.toFixed(3)),
+              effectivePricePerLitre: Number(effPpl.toFixed(3)),
             });
           }
         }
@@ -221,6 +358,7 @@ export function calculateFuelEconomySeries(
       accumulatedLitres = 0;
       accumulatedPartials = false;
       accumulatedTowing = false;
+      accumulatedOffRoad = false;
     }
   }
 
@@ -287,6 +425,8 @@ export function calculateKpis(
   let operatingSpend = 0;
   let totalLitres = 0;
   let fillUpCount = 0;
+  let weightedEffPplNum = 0;
+  let weightedEffPplDen = 0;
 
   const byVehicle = new Map<string, Expense[]>();
   const dateTimestamps: number[] = [];
@@ -297,6 +437,11 @@ export function calculateKpis(
       fillUpCount += 1;
       if (typeof exp.litres === 'number' && exp.litres > 0) {
         totalLitres += exp.litres;
+        const effPpl = getEffectivePricePerLitre(exp);
+        if (effPpl !== null) {
+          weightedEffPplNum += effPpl * exp.litres;
+          weightedEffPplDen += exp.litres;
+        }
       }
     } else if (exp.type === 'maintenance') {
       maintenanceSpend += exp.totalCost;
@@ -333,7 +478,6 @@ export function calculateKpis(
     trackedDays = Math.max(0, Math.round((maxTs - minTs) / 86_400_000));
   }
 
-  // Distance-weighted L/100km average (mathematically superior to unweighted mean of ratios)
   const weightedAvg = (pts: FuelEconomyPoint[]): number | null => {
     if (pts.length === 0) return null;
     const dist = pts.reduce((acc, p) => acc + p.distanceKm, 0);
@@ -342,10 +486,16 @@ export function calculateKpis(
     return Number(((litres / dist) * 100).toFixed(2));
   };
 
-  const unloadedPts = economyPoints.filter((p) => !p.towing);
+  // Separate paved unladen, towing, and off-road economy
+  const unloadedPts = economyPoints.filter((p) => !p.towing && !p.isOffRoad);
   const towingPts = economyPoints.filter((p) => p.towing);
+  const offRoadPts = economyPoints.filter((p) => p.isOffRoad && !p.towing);
 
   const avgLPer100Km = weightedAvg(economyPoints);
+  const avgMpgUs = avgLPer100Km !== null ? lPer100KmToMpgUs(avgLPer100Km) : null;
+  const avgEffectivePricePerLitre =
+    weightedEffPplDen > 0 ? Number((weightedEffPplNum / weightedEffPplDen).toFixed(3)) : null;
+
   const unloadedLPer100Km = weightedAvg(unloadedPts);
   const unloadedMinLPer100Km =
     unloadedPts.length > 0 ? Math.min(...unloadedPts.map((p) => p.lPer100Km)) : null;
@@ -357,6 +507,12 @@ export function calculateKpis(
     towingPts.length > 0 ? Math.min(...towingPts.map((p) => p.lPer100Km)) : null;
   const towingMaxLPer100Km =
     towingPts.length > 0 ? Math.max(...towingPts.map((p) => p.lPer100Km)) : null;
+
+  const offRoadLPer100Km = weightedAvg(offRoadPts);
+  const offRoadMinLPer100Km =
+    offRoadPts.length > 0 ? Math.min(...offRoadPts.map((p) => p.lPer100Km)) : null;
+  const offRoadMaxLPer100Km =
+    offRoadPts.length > 0 ? Math.max(...offRoadPts.map((p) => p.lPer100Km)) : null;
 
   const fuelCostPerKm = totalDistanceKm > 0 ? fuelSpend / totalDistanceKm : null;
   const totalCostPerKm = totalDistanceKm > 0 ? totalSpend / totalDistanceKm : null;
@@ -371,6 +527,8 @@ export function calculateKpis(
     insuranceSpend,
     operatingSpend,
     avgLPer100Km,
+    avgMpgUs,
+    avgEffectivePricePerLitre,
     unloadedLPer100Km,
     unloadedMinLPer100Km,
     unloadedMaxLPer100Km,
@@ -379,6 +537,10 @@ export function calculateKpis(
     towingMinLPer100Km,
     towingMaxLPer100Km,
     towingSpanCount: towingPts.length,
+    offRoadLPer100Km,
+    offRoadMinLPer100Km,
+    offRoadMaxLPer100Km,
+    offRoadSpanCount: offRoadPts.length,
     fuelCostPerKm,
     totalCostPerKm,
     totalDistanceKm,
@@ -390,6 +552,169 @@ export function calculateKpis(
     kmPerDay,
     entryCount: filteredExpenses.length,
     fuelEconomyPointsCount: economyPoints.length,
+  };
+}
+
+/**
+ * Cumulative cost per km trend over time for the active vehicle (Dashboard Chart Switcher).
+ */
+export function calculateCumulativeCostPerKmSeries(
+  filteredExpenses: Expense[],
+  vehicle?: Vehicle
+): CumulativeCostPerKmPoint[] {
+  const sorted = [...filteredExpenses]
+    .filter((e) => e.odometer > 0)
+    .sort(compareExpensesAsc);
+  if (sorted.length === 0) return [];
+
+  const startOdo =
+    vehicle &&
+    typeof vehicle.initialOdometer === 'number' &&
+    vehicle.initialOdometer >= 0 &&
+    vehicle.initialOdometer < sorted[0].odometer
+      ? vehicle.initialOdometer
+      : sorted[0].odometer;
+
+  let cumTotal = 0;
+  let cumFuel = 0;
+  let maxOdoSeen = startOdo;
+  const series: CumulativeCostPerKmPoint[] = [];
+
+  for (const exp of sorted) {
+    cumTotal += exp.totalCost;
+    if (exp.type === 'fuel') cumFuel += exp.totalCost;
+    if (exp.odometer > maxOdoSeen) maxOdoSeen = exp.odometer;
+    const dist = maxOdoSeen - startOdo;
+    if (dist >= 50) {
+      series.push({
+        date: exp.date,
+        label: exp.date.slice(5),
+        odometer: maxOdoSeen,
+        cumulativeSpend: Number(cumTotal.toFixed(2)),
+        cumulativeDistanceKm: dist,
+        cumulativeCostPerKm: Number((cumTotal / dist).toFixed(3)),
+        fuelOnlyCostPerKm: Number((cumFuel / dist).toFixed(3)),
+      });
+    }
+  }
+
+  return series;
+}
+
+/**
+ * Non-duplicated cumulative mileage rollup for a Trailer asset:
+ * 1. Sums distance of all trips explicitly linked to `trailerId`.
+ * 2. Adds ONLY standalone fuel spans where `!expense.tripId && expense.trailerId === trailerId`
+ *    (so fuel entries inside a linked trip are never double-counted).
+ */
+export function calculateTrailerMileage(
+  trailerId: string,
+  trips: Trip[],
+  allExpenses: Expense[],
+  vehicles: Vehicle[] = []
+): TrailerMileageSummary {
+  const linkedTrips = trips.filter((t) => t.trailerId === trailerId);
+  const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
+
+  let tripKm = 0;
+  for (const trip of linkedTrips) {
+    if (
+      typeof trip.startOdometer === 'number' &&
+      typeof trip.endOdometer === 'number' &&
+      trip.endOdometer > trip.startOdometer
+    ) {
+      tripKm += trip.endOdometer - trip.startOdometer;
+    } else {
+      const stats = calculateTripStats(trip, allExpenses, vehicleMap.get(trip.vehicleId));
+      tripKm += stats.distanceKm;
+    }
+  }
+
+  // Standalone fuel logs with trailerId and NO tripId
+  const standaloneLogs = allExpenses.filter(
+    (e) =>
+      e.type === 'fuel' &&
+      !e.tripId &&
+      e.trailerId === trailerId &&
+      e.odometer > 0 &&
+      !e.missedFillUp
+  );
+
+  let standaloneFuelKm = 0;
+  for (const exp of standaloneLogs) {
+    const prev = allExpenses
+      .filter(
+        (other) =>
+          other.id !== exp.id &&
+          other.vehicleId === exp.vehicleId &&
+          other.type === 'fuel' &&
+          other.odometer > 0 &&
+          other.odometer < exp.odometer &&
+          other.date <= exp.date
+      )
+      .sort((a, b) => b.odometer - a.odometer)[0];
+
+    if (prev) {
+      const delta = exp.odometer - prev.odometer;
+      if (delta > 5 && delta <= 2500) {
+        standaloneFuelKm += delta;
+      }
+    }
+  }
+
+  return {
+    trailerId,
+    totalKm: Math.round(tripKm + standaloneFuelKm),
+    tripKm: Math.round(tripKm),
+    standaloneFuelKm: Math.round(standaloneFuelKm),
+    tripCount: linkedTrips.length,
+    standaloneFuelCount: standaloneLogs.length,
+  };
+}
+
+/**
+ * Cumulative total, towing, off-road, and paved unladen mileage breakdown for a motorized vehicle.
+ */
+export function calculateVehicleMileageBreakdown(
+  vehicle: Vehicle,
+  trips: Trip[],
+  allExpenses: Expense[]
+): VehicleMileageBreakdown {
+  const vehicleExpenses = allExpenses.filter((e) => e.vehicleId === vehicle.id);
+  const totalTrackedKm = computeDistanceForVehicle(vehicleExpenses, vehicle);
+  const vehicleTrips = trips.filter((t) => t.vehicleId === vehicle.id);
+
+  let towingKm = 0;
+  let offRoadKm = 0;
+
+  for (const trip of vehicleTrips) {
+    const stats = calculateTripStats(trip, allExpenses, vehicle);
+    if (trip.towing || trip.category === 'towing' || Boolean(trip.trailerId)) {
+      towingKm += stats.distanceKm;
+    }
+    if (trip.isOffRoad) {
+      offRoadKm += stats.distanceKm;
+    }
+  }
+
+  // Add standalone fuel spans (not attached to any trip) marked towing or off-road
+  const economyPts = calculateFuelEconomySeries(vehicleExpenses, [vehicle]);
+  const expById = new Map(vehicleExpenses.map((e) => [e.id, e]));
+  for (const pt of economyPts) {
+    const exp = expById.get(pt.expenseId);
+    if (exp?.tripId) continue; // Already counted via trip span
+    if (pt.towing) towingKm += pt.distanceKm;
+    if (pt.isOffRoad) offRoadKm += pt.distanceKm;
+  }
+
+  const pavedUnladenKm = Math.max(0, totalTrackedKm - Math.max(towingKm, offRoadKm));
+
+  return {
+    vehicleId: vehicle.id,
+    totalTrackedKm: Math.round(totalTrackedKm),
+    towingKm: Math.round(towingKm),
+    offRoadKm: Math.round(offRoadKm),
+    pavedUnladenKm: Math.round(pavedUnladenKm),
   };
 }
 
@@ -405,11 +730,6 @@ function formatMonthLabel(monthKey: string): string {
   return monthKey;
 }
 
-/**
- * Builds monthly stacked bar chart data. When `amortizeCoverage` is enabled,
- * any Insurance or Operating entry with `coverageMonths > 1` is spread evenly
- * across its covered months, clipped to the active date filter window.
- */
 export function calculateMonthlyOperatingCosts(
   allExpenses: Expense[],
   filters: DashboardFilters
@@ -514,63 +834,64 @@ export function calculateVehicleComparison(
 ): VehicleComparisonRow[] {
   const dateBounds = getDateRangeBounds(filters.dateRange, filters.specificYear);
 
-  return vehicles.map((vehicle) => {
-    const vehicleAll = allExpenses.filter((e) => e.vehicleId === vehicle.id);
-    const vehicleFiltered = vehicleAll.filter((e) => {
-      if (!filters.categories[e.type]) return false;
-      if (dateBounds.start && e.date < dateBounds.start) return false;
-      if (dateBounds.end && e.date > dateBounds.end) return false;
-      return true;
+  return vehicles
+    .filter((v) => v.vehicleType !== 'trailer')
+    .map((vehicle) => {
+      const vehicleAll = allExpenses.filter((e) => e.vehicleId === vehicle.id);
+      const vehicleFiltered = vehicleAll.filter((e) => {
+        if (!filters.categories[e.type]) return false;
+        if (dateBounds.start && e.date < dateBounds.start) return false;
+        if (dateBounds.end && e.date > dateBounds.end) return false;
+        return true;
+      });
+
+      const economyPts = calculateFuelEconomySeries(vehicleAll, [vehicle], dateBounds);
+
+      const fuelSpend = vehicleFiltered
+        .filter((e) => e.type === 'fuel')
+        .reduce((s, e) => s + e.totalCost, 0);
+      const maintenanceSpend = vehicleFiltered
+        .filter((e) => e.type === 'maintenance')
+        .reduce((s, e) => s + e.totalCost, 0);
+      const totalSpend = vehicleFiltered.reduce((s, e) => s + e.totalCost, 0);
+      const distanceKm = computeDistanceForVehicle(vehicleFiltered, vehicle, dateBounds);
+
+      let annualizedCost = totalSpend;
+      const dateMs = vehicleFiltered
+        .map((e) => parseUtcDateMs(e.date))
+        .filter((t): t is number => t !== null);
+      if (isBaselineInBounds(vehicle, dateBounds) && vehicle.initialOdometerDate) {
+        const baseMs = parseUtcDateMs(vehicle.initialOdometerDate);
+        if (baseMs !== null) dateMs.push(baseMs);
+      }
+      if (dateMs.length >= 2) {
+        const spanDays = Math.max(30, (Math.max(...dateMs) - Math.min(...dateMs)) / 86_400_000);
+        annualizedCost = (totalSpend / spanDays) * 365;
+      }
+
+      const weightedAvg = (pts: FuelEconomyPoint[]): number | null => {
+        if (pts.length === 0) return null;
+        const d = pts.reduce((a, p) => a + p.distanceKm, 0);
+        const l = pts.reduce((a, p) => a + p.litresUsed, 0);
+        return d > 0 ? Number(((l / d) * 100).toFixed(2)) : null;
+      };
+
+      return {
+        vehicleId: vehicle.id,
+        vehicleName: vehicle.name,
+        color: vehicle.color,
+        totalSpend,
+        annualizedCost,
+        distanceKm,
+        avgLPer100Km: weightedAvg(economyPts),
+        unloadedLPer100Km: weightedAvg(economyPts.filter((p) => !p.towing && !p.isOffRoad)),
+        towingLPer100Km: weightedAvg(economyPts.filter((p) => p.towing)),
+        fuelCostPerKm: distanceKm > 0 ? fuelSpend / distanceKm : null,
+        maintenanceCostPerKm: distanceKm > 0 ? maintenanceSpend / distanceKm : null,
+        totalCostPerKm: distanceKm > 0 ? totalSpend / distanceKm : null,
+        entryCount: vehicleFiltered.length,
+      };
     });
-
-    const economyPts = calculateFuelEconomySeries(vehicleAll, [vehicle], dateBounds);
-
-    const fuelSpend = vehicleFiltered
-      .filter((e) => e.type === 'fuel')
-      .reduce((s, e) => s + e.totalCost, 0);
-    const maintenanceSpend = vehicleFiltered
-      .filter((e) => e.type === 'maintenance')
-      .reduce((s, e) => s + e.totalCost, 0);
-    const totalSpend = vehicleFiltered.reduce((s, e) => s + e.totalCost, 0);
-    const distanceKm = computeDistanceForVehicle(vehicleFiltered, vehicle, dateBounds);
-
-    // Annualize spend based on actual date span inside the filtered window (minimum 30 days to avoid noisy extrapolation)
-    let annualizedCost = totalSpend;
-    const dateMs = vehicleFiltered
-      .map((e) => parseUtcDateMs(e.date))
-      .filter((t): t is number => t !== null);
-    if (isBaselineInBounds(vehicle, dateBounds) && vehicle.initialOdometerDate) {
-      const baseMs = parseUtcDateMs(vehicle.initialOdometerDate);
-      if (baseMs !== null) dateMs.push(baseMs);
-    }
-    if (dateMs.length >= 2) {
-      const spanDays = Math.max(30, (Math.max(...dateMs) - Math.min(...dateMs)) / 86_400_000);
-      annualizedCost = (totalSpend / spanDays) * 365;
-    }
-
-    const weightedAvg = (pts: FuelEconomyPoint[]): number | null => {
-      if (pts.length === 0) return null;
-      const d = pts.reduce((a, p) => a + p.distanceKm, 0);
-      const l = pts.reduce((a, p) => a + p.litresUsed, 0);
-      return d > 0 ? Number(((l / d) * 100).toFixed(2)) : null;
-    };
-
-    return {
-      vehicleId: vehicle.id,
-      vehicleName: vehicle.name,
-      color: vehicle.color,
-      totalSpend,
-      annualizedCost,
-      distanceKm,
-      avgLPer100Km: weightedAvg(economyPts),
-      unloadedLPer100Km: weightedAvg(economyPts.filter((p) => !p.towing)),
-      towingLPer100Km: weightedAvg(economyPts.filter((p) => p.towing)),
-      fuelCostPerKm: distanceKm > 0 ? fuelSpend / distanceKm : null,
-      maintenanceCostPerKm: distanceKm > 0 ? maintenanceSpend / distanceKm : null,
-      totalCostPerKm: distanceKm > 0 ? totalSpend / distanceKm : null,
-      entryCount: vehicleFiltered.length,
-    };
-  });
 }
 
 export function getLatestOdometer(
@@ -604,7 +925,9 @@ function compareTireEventsAsc(a: TireEvent, b: TireEvent): number {
 
 /**
  * Computes lifetime km driven, current mounted stint km, rotation interval tracking,
- * and corner tread wear summary for a seasonal tire set across mount/remove cycles.
+ * and corner tread wear summary for a seasonal tire set.
+ * Honors editable `tireSet.installedOdometer` / `installedDate` / `installedTime`
+ * when no mount events exist or when the current mount baseline is edited directly.
  */
 export function calculateTireSetStats(
   tireSet: TireSet,
@@ -645,7 +968,6 @@ export function calculateTireSetStats(
       activeMountOdo = ev.odometer;
       lastMountEvent = ev;
       mountCount += 1;
-      // Mounting with a rotation pattern or fresh seasonal swap resets rotation tracker
       lastRotationOrMountOdo = ev.odometer;
       if (ev.rotationPattern) {
         lastRotationEvent = ev;
@@ -657,8 +979,30 @@ export function calculateTireSetStats(
       lastRemoveEvent = ev;
       if (activeMountOdo !== null && ev.odometer >= activeMountOdo) {
         totalKm += ev.odometer - activeMountOdo;
+      } else if (
+        activeMountOdo === null &&
+        typeof tireSet.installedOdometer === 'number' &&
+        ev.odometer >= tireSet.installedOdometer
+      ) {
+        totalKm += ev.odometer - tireSet.installedOdometer;
       }
       activeMountOdo = null;
+    }
+  }
+
+  // Honor editable installedOdometer on currently mounted sets
+  if (tireSet.status === 'mounted' && typeof tireSet.installedOdometer === 'number') {
+    if (activeMountOdo === null) {
+      activeMountOdo = tireSet.installedOdometer;
+      mountCount = Math.max(1, mountCount);
+      if (lastRotationOrMountOdo === null) {
+        lastRotationOrMountOdo = tireSet.installedOdometer;
+      }
+    } else if (lastMountEvent && lastMountEvent.odometer !== tireSet.installedOdometer) {
+      activeMountOdo = tireSet.installedOdometer;
+      if (!lastRotationEvent || lastRotationEvent.odometer <= lastMountEvent.odometer) {
+        lastRotationOrMountOdo = tireSet.installedOdometer;
+      }
     }
   }
 
@@ -750,10 +1094,6 @@ export function addDaysToIsoDate(isoDate: string, days: number): string | null {
   return d.toISOString().slice(0, 10);
 }
 
-/**
- * Estimates a vehicle's real daily driving pace (km/day) from its odometer readings
- * across expenses and tire events (requiring at least 14 days of history).
- */
 export function estimateVehicleKmPerDay(
   vehicle: Vehicle,
   expenses: Expense[],
@@ -780,7 +1120,6 @@ export function estimateVehicleKmPerDay(
   readings.sort((a, b) => a.dateMs - b.dateMs);
 
   const latest = readings[readings.length - 1];
-  // Prefer a recent ~12 month window when available so pace reflects current driving
   const yearAgoMs = latest.dateMs - 365 * 86_400_000;
   const recentAnchor = readings.find((r) => r.dateMs >= yearAgoMs) || readings[0];
   const anchor = latest.dateMs - recentAnchor.dateMs >= 14 * 86_400_000 ? recentAnchor : readings[0];
@@ -792,18 +1131,21 @@ export function estimateVehicleKmPerDay(
 }
 
 function matchesMaintenancePlanItem(item: MaintenancePlanItem, exp: Expense): boolean {
+  // Explicit multi-select plan item link takes highest priority
+  if (Array.isArray(exp.maintenancePlanIds) && exp.maintenancePlanIds.includes(item.id)) {
+    return true;
+  }
+
   const keywords = item.matchKeywords
     .split(',')
     .map((k) => k.trim().toLowerCase())
     .filter((k) => k.length >= 2);
   const haystack = `${exp.subCategory || ''} ${exp.notes || ''} ${exp.vendor || ''}`.toLowerCase();
 
-  // Direct keyword match is highest signal (differentiates Cabin Filter vs Coolant inside "Scheduled Service")
   if (keywords.length > 0) {
     if (keywords.some((kw) => haystack.includes(kw))) {
       return true;
     }
-    // For specific subcategories like Oil Change, Brakes, Tires, allow exact subcategory fallback
     const subLower = (exp.subCategory || '').toLowerCase();
     const itemSubLower = (item.subCategory || '').toLowerCase();
     if (
@@ -827,7 +1169,12 @@ function isTireRotationPlanItem(item: MaintenancePlanItem): boolean {
 
 /**
  * Evaluates every manufacturer-recommended maintenance schedule item for a single vehicle,
- * calculating exact distance & time remaining to the next service (e.g., distance to next oil change).
+ * calculating exact distance & time remaining to the next service.
+ * Status tiers:
+ * - overdue: <= 0 km or < 0 days
+ * - due_soon: <= 1,000 km or <= 30 days
+ * - upcoming: <= 2,500 km or <= 60 days
+ * - ok: further out
  */
 export function calculateVehicleMaintenancePlanStatuses(
   vehicle: Vehicle,
@@ -853,10 +1200,11 @@ export function calculateVehicleMaintenancePlanStatuses(
 
   const itemsForVehicle = planItems
     .filter((p) => p.vehicleId === vehicle.id)
-    .sort((a, b) => (a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.title.localeCompare(b.title)));
+    .sort((a, b) =>
+      a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.title.localeCompare(b.title)
+    );
 
   return itemsForVehicle.map((item) => {
-    // 1. Find most recent matching maintenance expense
     let latestExp: Expense | null = null;
     for (const exp of vehicleMaintExpenses) {
       if (matchesMaintenancePlanItem(item, exp)) {
@@ -864,13 +1212,11 @@ export function calculateVehicleMaintenancePlanStatuses(
       }
     }
 
-    // 2. For tire rotation plan items, also check most recent tire rotation/swap event
     const latestTireRot: TireEvent | null =
       isTireRotationPlanItem(item) && vehicleRotationEvents.length > 0
         ? vehicleRotationEvents[vehicleRotationEvents.length - 1]
         : null;
 
-    // 3. Pick whichever completed record is most recent (expense vs tire event vs manual baseline)
     type Candidate = {
       source: MaintenancePlanItemStatus['lastSource'];
       odo: number | null;
@@ -928,7 +1274,6 @@ export function calculateVehicleMaintenancePlanStatuses(
     const lastDoneOdometer = winner ? winner.odo : null;
     const lastDoneDate = winner ? winner.date : null;
 
-    // 4. Compute Next Due Odometer & km remaining (explicit user override takes top precedence)
     const hasOdoOverride =
       typeof item.overrideNextDueOdometer === 'number' &&
       Number.isFinite(item.overrideNextDueOdometer) &&
@@ -942,7 +1287,6 @@ export function calculateVehicleMaintenancePlanStatuses(
       if (lastDoneOdometer !== null) {
         nextDueOdometer = Math.round(lastDoneOdometer + item.intervalKm);
       } else {
-        // Estimate next factory milestone multiple from current odometer / vehicle baseline
         const anchor = Math.max(0, latestOdo);
         if (anchor === 0) {
           nextDueOdometer = item.intervalKm;
@@ -956,7 +1300,6 @@ export function calculateVehicleMaintenancePlanStatuses(
     const kmRemaining =
       nextDueOdometer !== null ? Math.round(nextDueOdometer - latestOdo) : null;
 
-    // 5. Compute Next Due Date & days remaining (explicit user override takes top precedence)
     const hasDateOverride = Boolean(
       item.overrideNextDueDate && /^\d{4}-\d{2}-\d{2}$/.test(item.overrideNextDueDate)
     );
@@ -965,20 +1308,21 @@ export function calculateVehicleMaintenancePlanStatuses(
       nextDueDate = item.overrideNextDueDate!;
     } else if (winner?.explicitNextDate) {
       nextDueDate = winner.explicitNextDate;
-    } else if (item.intervalMonths && item.intervalMonths >= 1 && lastDoneDate) {
-      nextDueDate = addMonthsToIsoDate(lastDoneDate, item.intervalMonths);
+    } else if (item.intervalMonths && item.intervalMonths >= 1) {
+      const dateAnchor = lastDoneDate || vehicle.initialOdometerDate || vehicle.purchaseDate || null;
+      if (dateAnchor) {
+        nextDueDate = addMonthsToIsoDate(dateAnchor, item.intervalMonths);
+      }
     }
 
     const daysRemaining = nextDueDate ? daysBetweenIsoDates(todayIso, nextDueDate) : null;
 
-    // 6. Project calendar date when nextDueOdometer will be hit based on driving pace
     let estimatedDateByUsage: string | null = null;
     if (kmRemaining !== null && kmRemaining > 0 && kmPerDay && kmPerDay > 1) {
       const estDays = Math.min(3650, Math.round(kmRemaining / kmPerDay));
       estimatedDateByUsage = addDaysToIsoDate(todayIso, estDays);
     }
 
-    // 7. Compute interval progress % (taking the tighter of distance vs time progress)
     let kmPct = 0;
     if (item.intervalKm && item.intervalKm > 0 && kmRemaining !== null) {
       const usedKm = item.intervalKm - kmRemaining;
@@ -992,7 +1336,6 @@ export function calculateVehicleMaintenancePlanStatuses(
     }
     const progressPct = Math.max(kmPct, timePct);
 
-    // 8. Determine status
     let status: MaintenancePlanItemStatus['status'] = 'ok';
     if (
       (kmRemaining !== null && kmRemaining <= 0) ||
@@ -1004,6 +1347,11 @@ export function calculateVehicleMaintenancePlanStatuses(
       (daysRemaining !== null && daysRemaining <= 30)
     ) {
       status = 'due_soon';
+    } else if (
+      (kmRemaining !== null && kmRemaining <= 2500) ||
+      (daysRemaining !== null && daysRemaining <= 60)
+    ) {
+      status = 'upcoming';
     }
 
     return {
@@ -1030,13 +1378,9 @@ export function calculateVehicleMaintenancePlanStatuses(
 }
 
 /**
- * Evaluates upcoming maintenance intervals (nextDueOdometer / nextDueDate),
- * maintenance warranties (warrantyExpires), mounted tire rotation intervals,
- * and manufacturer maintenance plan milestones per active vehicle.
- *
- * Flags:
- * - Overdue / Expired: latestOdometer >= nextDueOdometer, or today > nextDueDate / warrantyExpires
- * - Due Soon: within 1,000 km or within 30 days
+ * Unified upcoming maintenance alerts shared by Dashboard and Browser Notifications.
+ * Uses identical baseline fallback logic to `calculateVehicleMaintenancePlanStatuses`
+ * and surfaces `overdue`, `due_soon`, and `upcoming` plan milestones.
  */
 export function calculateUpcomingMaintenanceAlerts(
   vehicles: Vehicle[],
@@ -1048,7 +1392,7 @@ export function calculateUpcomingMaintenanceAlerts(
   maintenancePlans: MaintenancePlanItem[] = []
 ): MaintenanceAlertItem[] {
   const scopedVehicles = vehicles.filter((v) => {
-    if (v.isActive === false) return false;
+    if (v.isActive === false || v.vehicleType === 'trailer') return false;
     if (vehicleScope !== 'all' && vehicleScope !== 'compare') {
       return v.id === vehicleScope;
     }
@@ -1063,7 +1407,6 @@ export function calculateUpcomingMaintenanceAlerts(
       .filter((e) => e.vehicleId === vehicle.id && e.type === 'maintenance')
       .sort(compareExpensesAsc);
 
-    // Track newest service date/odometer per subCategory so superseded past intervals don't stay stuck overdue
     const latestServiceBySubCat = new Map<string, Expense>();
     for (const exp of vehicleMaint) {
       const key = (exp.subCategory || 'Other').toLowerCase();
@@ -1154,13 +1497,17 @@ export function calculateUpcomingMaintenanceAlerts(
       }
     }
 
-    // Mounted tire set rotation reminders
     const mountedSets = tireSets.filter(
       (s) => s.vehicleId === vehicle.id && s.status === 'mounted'
     );
     for (const set of mountedSets) {
       const stats = calculateTireSetStats(set, tireEvents, latestOdo);
-      if (stats.rotationDueInKm !== null && (stats.rotationStatus === 'overdue' || stats.rotationStatus === 'due_soon')) {
+      if (
+        stats.rotationDueInKm !== null &&
+        (stats.rotationStatus === 'overdue' ||
+          stats.rotationStatus === 'due_soon' ||
+          stats.rotationDueInKm <= 2500)
+      ) {
         alerts.push({
           id: `tire-rot:${set.id}`,
           vehicleId: vehicle.id,
@@ -1169,7 +1516,12 @@ export function calculateUpcomingMaintenanceAlerts(
           source: 'tire_rotation',
           title: `Tire Rotation · ${set.name}`,
           subtitle: `Every ${formatNumber(set.rotationIntervalKm)} km`,
-          status: stats.rotationStatus === 'overdue' ? 'overdue' : 'due_soon',
+          status:
+            stats.rotationStatus === 'overdue'
+              ? 'overdue'
+              : stats.rotationStatus === 'due_soon'
+              ? 'due_soon'
+              : 'upcoming',
           tireSetId: set.id,
           latestOdometer: latestOdo,
           nextDueOdometer: latestOdo + stats.rotationDueInKm,
@@ -1178,7 +1530,7 @@ export function calculateUpcomingMaintenanceAlerts(
       }
     }
 
-    // Manufacturer maintenance plan reminders (overdue or due soon, deduplicated against linked expense alerts)
+    // Manufacturer maintenance plan reminders (overdue, due_soon, AND upcoming)
     const vehiclePlanItems = maintenancePlans.filter(
       (p) => p.vehicleId === vehicle.id && p.isEnabled !== false
     );
@@ -1216,7 +1568,7 @@ export function calculateUpcomingMaintenanceAlerts(
             ps.lastSource === 'factory_milestone'
               ? 'Manufacturer Plan (milestone estimate)'
               : 'Manufacturer Maintenance Plan',
-          status: ps.status === 'overdue' ? 'overdue' : 'due_soon',
+          status: ps.status,
           planItemId: ps.item.id,
           serviceDate: ps.lastDoneDate ?? undefined,
           latestOdometer: latestOdo,
@@ -1265,24 +1617,13 @@ export function findDateRangeCandidateExpenses(
     .sort(compareExpensesAsc);
 }
 
-/**
- * Isolated Trip analytics:
- * - Combines assigned Fuel and Operating records for a single trip.
- * - Prefers explicit startOdometer/endOdometer bounds when both are set; otherwise anchors
- *   the first trip fill-up to startOdometer or the immediately preceding vehicle odometer reading
- *   so the first tank of a road trip counts accurately toward total distance and L/100km.
- */
 export function calculateTripStats(
   trip: Trip,
   allExpenses: Expense[],
   vehicle?: Vehicle
 ): TripSummaryStats {
   const assigned = allExpenses
-    .filter(
-      (e) =>
-        e.tripId === trip.id &&
-        (e.type === 'fuel' || e.type === 'operating')
-    )
+    .filter((e) => e.tripId === trip.id && (e.type === 'fuel' || e.type === 'operating'))
     .sort(compareExpensesAsc);
 
   const tripFuel = assigned
@@ -1313,16 +1654,18 @@ export function calculateTripStats(
 
   const totalSpend = fuelSpend + operatingSpend;
 
-  // Determine natural pre-trip odometer anchor
   const firstTripFuel = tripFuel[0];
   let anchorOdometer: number | null = null;
   let hasExplicitStart = false;
 
-  if (typeof trip.startOdometer === 'number' && Number.isFinite(trip.startOdometer) && trip.startOdometer >= 0) {
+  if (
+    typeof trip.startOdometer === 'number' &&
+    Number.isFinite(trip.startOdometer) &&
+    trip.startOdometer >= 0
+  ) {
     anchorOdometer = trip.startOdometer;
     hasExplicitStart = true;
   } else if (firstTripFuel) {
-    // Look for immediately preceding full-tank fuel reading for this vehicle before the first trip fill-up
     const priorFullFuel = allExpenses
       .filter(
         (e) =>
@@ -1349,7 +1692,6 @@ export function calculateTripStats(
     }
   }
 
-  // Per-stop fuel economy calculation inside the trip
   const economyPoints: FuelEconomyPoint[] = [];
   const economyByExpenseId: Record<string, FuelEconomyPoint> = {};
 
@@ -1360,10 +1702,20 @@ export function calculateTripStats(
   let accumulatedLitres = 0;
   let accumulatedPartials = false;
   let accumulatedTowing = false;
+  let accumulatedOffRoad = false;
 
   for (const entry of tripFuel) {
     const isFull = entry.isFullTank !== false;
     const litres = entry.litres || 0;
+
+    if (entry.missedFillUp) {
+      lastFullOdometer = isFull ? entry.odometer : null;
+      accumulatedLitres = 0;
+      accumulatedPartials = false;
+      accumulatedTowing = false;
+      accumulatedOffRoad = false;
+      continue;
+    }
 
     if (lastFullOdometer === null) {
       if (isFull) {
@@ -1371,6 +1723,7 @@ export function calculateTripStats(
         accumulatedLitres = 0;
         accumulatedPartials = false;
         accumulatedTowing = false;
+        accumulatedOffRoad = false;
       }
       continue;
     }
@@ -1379,16 +1732,23 @@ export function calculateTripStats(
       accumulatedLitres += litres;
       accumulatedPartials = true;
       if (entry.towing) accumulatedTowing = true;
+      if (entry.isOffRoad) accumulatedOffRoad = true;
       continue;
     }
 
     const distanceKm = entry.odometer - lastFullOdometer;
     const litresUsed = accumulatedLitres + litres;
-    const isTowing = Boolean(entry.towing || accumulatedTowing);
+    const isTowing = Boolean(entry.towing || accumulatedTowing || trip.towing);
+    const isOffRoad = Boolean(entry.isOffRoad || accumulatedOffRoad || trip.isOffRoad);
 
     if (distanceKm > 5 && litresUsed > 0) {
       const lPer100Km = (litresUsed / distanceKm) * 100;
       if (lPer100Km >= 2 && lPer100Km <= 60) {
+        const grossPpl =
+          entry.pricePerLitre && entry.pricePerLitre > 0
+            ? entry.pricePerLitre
+            : Number((entry.totalCost / litres).toFixed(4));
+        const effPpl = getEffectivePricePerLitre(entry) ?? grossPpl;
         const pt: FuelEconomyPoint = {
           expenseId: entry.id,
           vehicleId: trip.vehicleId,
@@ -1399,12 +1759,12 @@ export function calculateTripStats(
           distanceKm,
           litresUsed,
           lPer100Km: Number(lPer100Km.toFixed(2)),
+          mpgUs: lPer100KmToMpgUs(lPer100Km),
           towing: isTowing,
+          isOffRoad,
           hadPartialFillUps: accumulatedPartials,
-          costPerLitre:
-            entry.pricePerLitre && entry.pricePerLitre > 0
-              ? entry.pricePerLitre
-              : Number((entry.totalCost / litres).toFixed(3)),
+          costPerLitre: Number(grossPpl.toFixed(3)),
+          effectivePricePerLitre: Number(effPpl.toFixed(3)),
         };
         economyPoints.push(pt);
         economyByExpenseId[entry.id] = pt;
@@ -1415,14 +1775,16 @@ export function calculateTripStats(
     accumulatedLitres = 0;
     accumulatedPartials = false;
     accumulatedTowing = false;
+    accumulatedOffRoad = false;
   }
 
-  // Compute Trip Distance
   const positiveAssignedOdos = assigned
     .map((e) => e.odometer)
     .filter((o) => typeof o === 'number' && o > 0);
   const hasExplicitEnd =
-    typeof trip.endOdometer === 'number' && Number.isFinite(trip.endOdometer) && trip.endOdometer > 0;
+    typeof trip.endOdometer === 'number' &&
+    Number.isFinite(trip.endOdometer) &&
+    trip.endOdometer > 0;
 
   let distanceKm = 0;
   let distanceSource: TripSummaryStats['distanceSource'] = 'none';
@@ -1455,7 +1817,6 @@ export function calculateTripStats(
     }
   }
 
-  // Distance-weighted L/100km
   const weightedAvg = (pts: FuelEconomyPoint[]): number | null => {
     if (pts.length === 0) return null;
     const dist = pts.reduce((acc, p) => acc + p.distanceKm, 0);
@@ -1472,8 +1833,9 @@ export function calculateTripStats(
     }
   }
 
-  const unloadedPts = economyPoints.filter((p) => !p.towing);
+  const unloadedPts = economyPoints.filter((p) => !p.towing && !p.isOffRoad);
   const towingPts = economyPoints.filter((p) => p.towing);
+  const offRoadPts = economyPoints.filter((p) => p.isOffRoad && !p.towing);
 
   const unloadedLPer100Km = weightedAvg(unloadedPts);
   const unloadedMinLPer100Km =
@@ -1487,12 +1849,19 @@ export function calculateTripStats(
   const towingMaxLPer100Km =
     towingPts.length > 0 ? Math.max(...towingPts.map((p) => p.lPer100Km)) : null;
 
-  // Trip calendar duration (inclusive days)
+  const offRoadLPer100Km = weightedAvg(offRoadPts);
+  const offRoadMinLPer100Km =
+    offRoadPts.length > 0 ? Math.min(...offRoadPts.map((p) => p.lPer100Km)) : null;
+  const offRoadMaxLPer100Km =
+    offRoadPts.length > 0 ? Math.max(...offRoadPts.map((p) => p.lPer100Km)) : null;
+
   const startMs = parseUtcDateMs(trip.startDate);
   const latestAssignedDate = assigned.length > 0 ? assigned[assigned.length - 1].date : null;
   const effectiveEndDate =
     trip.endDate ||
-    (latestAssignedDate && latestAssignedDate >= trip.startDate ? latestAssignedDate : trip.startDate);
+    (latestAssignedDate && latestAssignedDate >= trip.startDate
+      ? latestAssignedDate
+      : trip.startDate);
   const endMs = parseUtcDateMs(effectiveEndDate);
 
   let tripDays = 1;
@@ -1528,6 +1897,10 @@ export function calculateTripStats(
     towingMinLPer100Km,
     towingMaxLPer100Km,
     towingSpanCount: towingPts.length,
+    offRoadLPer100Km,
+    offRoadMinLPer100Km,
+    offRoadMaxLPer100Km,
+    offRoadSpanCount: offRoadPts.length,
     fuelCostPerKm,
     totalCostPerKm,
     avgCostPerFillUp,
@@ -1558,17 +1931,25 @@ export function exportExpensesToCsv(
     'Date',
     'Time',
     'Vehicle',
+    'Trailer',
     'Trip',
     'Type',
     'SubCategory',
     'Odometer_km',
-    'TotalCost',
-    'Currency',
+    'TotalCost_CAD',
+    'EntryCurrency',
+    'OriginalTotalCost',
+    'ExchangeRateToCAD',
     'Litres',
+    'OriginalVolume',
+    'OriginalVolumeUnit',
     'PricePerLitre',
+    'PumpDiscountPerLitre',
     'FullTank',
+    'MissedFillUp',
     'FuelGrade',
     'Towing',
+    'OffRoad',
     'CoverageMonths',
     'NextDueOdometer_km',
     'NextDueDate',
@@ -1588,17 +1969,25 @@ export function exportExpensesToCsv(
         e.date,
         e.time || '',
         vehicleMap.get(e.vehicleId) || e.vehicleId,
+        e.trailerId ? vehicleMap.get(e.trailerId) || e.trailerId : '',
         e.tripId ? tripMap.get(e.tripId) || e.tripId : '',
         e.type,
         e.subCategory || '',
         e.odometer,
         e.totalCost.toFixed(2),
         e.currency || 'CAD',
+        e.originalTotalCost !== undefined ? e.originalTotalCost.toFixed(2) : '',
+        e.exchangeRateToCad ?? '',
         e.litres ?? '',
-        e.pricePerLitre ?? '',
+        e.originalVolume ?? '',
+        e.originalVolumeUnit || '',
+        e.pricePerLitre !== undefined ? e.pricePerLitre.toFixed(3) : '',
+        e.pumpDiscountPerLitre !== undefined ? e.pumpDiscountPerLitre.toFixed(3) : '',
         e.type === 'fuel' ? (e.isFullTank !== false ? 'Yes' : 'No') : '',
+        e.type === 'fuel' ? (e.missedFillUp ? 'Yes' : 'No') : '',
         e.fuelGrade || '',
         e.type === 'fuel' ? (e.towing ? 'Yes' : 'No') : '',
+        e.type === 'fuel' ? (e.isOffRoad ? 'Yes' : 'No') : '',
         e.coverageMonths ?? '',
         e.type === 'maintenance' ? e.nextDueOdometer ?? '' : '',
         e.type === 'maintenance' ? e.nextDueDate || '' : '',
@@ -1628,7 +2017,9 @@ export function exportTripReportToCsv(
     ['Trip Report', trip.name],
     ['Vehicle', vehicle?.name || trip.vehicleId],
     ['Category', TRIP_CATEGORY_META[trip.category].label],
-    ['Status', trip.status === 'active' ? 'Active' : 'Completed'],
+    ['Status', trip.status],
+    ['Towing', trip.towing ? 'Yes' : 'No'],
+    ['Off-Road', trip.isOffRoad ? 'Yes' : 'No'],
     ['Dates', `${trip.startDate} to ${trip.endDate || 'Ongoing'}`],
     ['Trip Distance (km)', stats.distanceKm],
     ['Total Trip Cost', stats.totalSpend.toFixed(2)],
@@ -1656,6 +2047,7 @@ export function exportTripReportToCsv(
     'Currency',
     'FullTank',
     'Towing',
+    'OffRoad',
     'Vendor',
     'Brand',
     'Latitude',
@@ -1678,12 +2070,13 @@ export function exportTripReportToCsv(
         e.odometer,
         pt ? pt.distanceKm : '',
         e.litres ?? '',
-        e.pricePerLitre ?? '',
+        e.pricePerLitre !== undefined ? e.pricePerLitre.toFixed(3) : '',
         pt ? pt.lPer100Km.toFixed(2) : '',
         e.totalCost.toFixed(2),
         e.currency || 'CAD',
         e.type === 'fuel' ? (e.isFullTank !== false ? 'Yes' : 'No') : '',
         e.type === 'fuel' ? (e.towing ? 'Yes' : 'No') : '',
+        e.type === 'fuel' ? (e.isOffRoad ? 'Yes' : 'No') : '',
         e.vendor,
         e.brand || '',
         e.latitude ?? '',
@@ -1715,6 +2108,7 @@ export function exportVehicleReportToCsv(
     ['Generated On', reportDate],
     ['Vehicle', vehicle.name],
     ['Year / Make / Model', `${vehicle.year} ${vehicle.make} ${vehicle.model}`],
+    ['Tank Capacity (L)', vehicle.fuelTankCapacityLitres ?? ''],
     ['Purchase Date', vehicle.purchaseDate || ''],
     [
       'Purchase Price',
@@ -1759,7 +2153,13 @@ export function exportVehicleReportToCsv(
       .map((s) => [
         s.item.title,
         s.item.subCategory,
-        s.status === 'overdue' ? 'Overdue' : s.status === 'due_soon' ? 'Due Soon' : 'On Track',
+        s.status === 'overdue'
+          ? 'Overdue'
+          : s.status === 'due_soon'
+          ? 'Due Soon'
+          : s.status === 'upcoming'
+          ? 'Upcoming'
+          : 'On Track',
         s.hasDueOverride ? 'Yes' : 'No',
         s.item.intervalKm ?? '',
         s.item.intervalMonths ?? '',

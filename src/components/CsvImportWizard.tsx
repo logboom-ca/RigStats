@@ -35,11 +35,16 @@ const FIELD_DEFINITIONS: { key: CsvMappableField; label: string; required?: bool
   { key: 'odometer', label: 'Odometer (km)' },
   { key: 'totalCost', label: 'Total Cost', required: true },
   { key: 'currency', label: 'Currency (CAD/USD)' },
-  { key: 'litres', label: 'Volume / Litres (L)' },
+  { key: 'exchangeRateToCad', label: 'FX Rate to CAD' },
+  { key: 'litres', label: 'Volume (L / gal)' },
+  { key: 'volumeUnit', label: 'Volume Unit (L/gal)' },
   { key: 'pricePerLitre', label: 'Price / Litre ($)' },
+  { key: 'pumpDiscountPerLitre', label: 'Pump Discount ($/L)' },
   { key: 'isFullTank', label: 'Full Tank / Partial' },
+  { key: 'missedFillUp', label: 'Missed Fill-Up' },
   { key: 'fuelGrade', label: 'Fuel Grade' },
   { key: 'towing', label: 'Towing (Yes/No)' },
+  { key: 'isOffRoad', label: 'Off-Road (Yes/No)' },
   { key: 'coverageMonths', label: 'Coverage Months' },
   { key: 'nextDueOdometer', label: 'Next Due Odometer (km)' },
   { key: 'nextDueDate', label: 'Next Due Date' },
@@ -61,11 +66,16 @@ const EMPTY_MAPPING: ColumnMapping = {
   odometer: '',
   totalCost: '',
   currency: '',
+  exchangeRateToCad: '',
   litres: '',
+  volumeUnit: '',
   pricePerLitre: '',
+  pumpDiscountPerLitre: '',
   isFullTank: '',
+  missedFillUp: '',
   fuelGrade: '',
   towing: '',
+  isOffRoad: '',
   coverageMonths: '',
   nextDueOdometer: '',
   nextDueDate: '',
@@ -79,14 +89,23 @@ const EMPTY_MAPPING: ColumnMapping = {
 };
 
 export const CsvImportWizard: React.FC = () => {
-  const { vehicles, driverDisplayName, addExpensesBatch, editVehicle } = useApp();
+  const {
+    motorizedVehicles: vehicles,
+    activeVehicleId,
+    expenses,
+    driverDisplayName,
+    addExpensesBatch,
+    editVehicle,
+  } = useApp();
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [dragOver, setDragOver] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const [parsed, setParsed] = useState<ParsedCsvResult | null>(null);
   const [mapping, setMapping] = useState<ColumnMapping>(EMPTY_MAPPING);
-  const [defaultVehicleId, setDefaultVehicleId] = useState<string>(vehicles[0]?.id || '');
+  const [defaultVehicleId, setDefaultVehicleId] = useState<string>(
+    activeVehicleId || vehicles[0]?.id || ''
+  );
   const [vehicleValueMap, setVehicleValueMap] = useState<Record<string, string>>({});
   const [applyBaselineToVehicle, setApplyBaselineToVehicle] = useState<boolean>(true);
   const [validatedRows, setValidatedRows] = useState<ValidatedCsvRow[]>([]);
@@ -152,8 +171,10 @@ export const CsvImportWizard: React.FC = () => {
       parsed.rows,
       mapping,
       vehicleValueMap,
-      defaultVehicleId || vehicles[0]?.id || '',
-      driverDisplayName
+      defaultVehicleId || activeVehicleId || vehicles[0]?.id || '',
+      driverDisplayName,
+      expenses,
+      vehicles
     );
     setValidatedRows(results);
     setStep(3);
@@ -169,8 +190,10 @@ export const CsvImportWizard: React.FC = () => {
     const valid = validatedRows.filter((r) => r.status === 'valid').length;
     const warning = validatedRows.filter((r) => r.status === 'warning').length;
     const error = validatedRows.filter((r) => r.status === 'error').length;
+    const duplicates = validatedRows.filter((r) => Boolean(r.duplicateMatch)).length;
+    const skippedDuplicates = validatedRows.filter((r) => Boolean(r.duplicateMatch) && !r.include).length;
     const selected = validatedRows.filter((r) => r.include && r.draft).length;
-    return { valid, warning, error, selected };
+    return { valid, warning, error, duplicates, skippedDuplicates, selected };
   }, [validatedRows]);
 
   const targetBaselineVehicleId = useMemo(() => {
@@ -370,6 +393,14 @@ export const CsvImportWizard: React.FC = () => {
                     <span>{parsed.skippedEmptyRows} blank template rows ignored</span>
                   )}
                 </div>
+                {parsed.ignoredComputedHeaders.length > 0 && (
+                  <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] pt-1">
+                    Ignored pre-calculated columns (recomputed dynamically from raw odometer &amp; fuel):{' '}
+                    <span className="font-mono text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      {parsed.ignoredComputedHeaders.join(', ')}
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
 
@@ -517,6 +548,14 @@ export const CsvImportWizard: React.FC = () => {
               <span className="text-[#87968D] font-semibold">{stats.valid} valid</span>
               <span>·</span>
               <span className="text-[#C96F43] font-semibold">{stats.warning} warnings</span>
+              {stats.duplicates > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="text-[#C96F43] font-semibold">
+                    {stats.skippedDuplicates}/{stats.duplicates} duplicates skipped
+                  </span>
+                </>
+              )}
               <span>·</span>
               <span className="text-red-600 dark:text-red-400 font-semibold">
                 {stats.error} errors (skipped)
@@ -526,6 +565,16 @@ export const CsvImportWizard: React.FC = () => {
               {stats.selected} ready to import
             </span>
           </div>
+
+          {stats.duplicates > 0 && (
+            <div className="rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3.5 py-2.5 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]">
+              <strong className="text-[#C96F43]">
+                {stats.duplicates} potential duplicate{stats.duplicates === 1 ? '' : 's'} detected
+              </strong>{' '}
+              and automatically unchecked to prevent double-importing. Check any row below if you
+              intentionally want to import it anyway.
+            </div>
+          )}
 
           <div className="max-h-80 overflow-auto rounded-lg border border-[#D4CEC2] dark:border-[#343A35]">
             <table className="w-full min-w-[740px] text-left border-collapse text-xs">
@@ -611,7 +660,20 @@ export const CsvImportWizard: React.FC = () => {
                         : '—'}
                     </td>
                     <td className="py-2 px-2.5 text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                      {row.messages.length > 0 ? row.messages.join(' · ') : 'Ready'}
+                      <div>{row.messages.length > 0 ? row.messages.join(' · ') : 'Ready'}</div>
+                      {row.duplicateMatch?.existingExpense && (
+                        <div className="mt-1 font-mono text-[10px] text-[#C96F43]">
+                          Existing: {row.duplicateMatch.existingExpense.date} ·{' '}
+                          {row.duplicateMatch.existingExpense.odometer.toLocaleString()} km ·{' '}
+                          {formatCurrency(
+                            row.duplicateMatch.existingExpense.totalCost,
+                            row.duplicateMatch.existingExpense.currency || 'CAD'
+                          )}
+                          {row.duplicateMatch.existingExpense.vendor
+                            ? ` · ${row.duplicateMatch.existingExpense.vendor}`
+                            : ''}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}

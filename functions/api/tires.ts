@@ -1,5 +1,5 @@
 import { isValidId, jsonResponse, requireHouseholdAuth } from './_auth';
-import type { PagesContext } from './_types';
+import type { PagesContext, SyncConflictRecord } from './_types';
 
 interface TireSetRow {
   id: string;
@@ -16,8 +16,13 @@ interface TireSetRow {
   warrantyKm: number | null;
   rotationIntervalKm: number;
   initialTreadDepthMm: number | null;
+  installedDate: string | null;
+  installedTime: string | null;
+  installedOdometer: number | null;
   status: string;
   notes: string;
+  version: number;
+  deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -38,6 +43,7 @@ interface TireEventRow {
   rotationPattern: string | null;
   notes: string;
   submittedBy: string;
+  deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -55,26 +61,8 @@ function parseOptionalTread(val: unknown): number | null {
   return Number(n.toFixed(1));
 }
 
-export async function onRequestGet(context: PagesContext): Promise<Response> {
-  const auth = await requireHouseholdAuth(context.request, context.env);
-  if ('response' in auth) return auth.response;
-
-  const householdId = auth.household.householdId;
-
-  const [setsRes, eventsRes] = await Promise.all([
-    context.env.DB.prepare(
-      'SELECT * FROM tire_sets WHERE householdId = ? ORDER BY name ASC'
-    )
-      .bind(householdId)
-      .all<TireSetRow>(),
-    context.env.DB.prepare(
-      'SELECT * FROM tire_events WHERE householdId = ? ORDER BY date DESC, time DESC, odometer DESC'
-    )
-      .bind(householdId)
-      .all<TireEventRow>(),
-  ]);
-
-  const tireSets = (setsRes.results || []).map((row) => ({
+function mapTireSetRow(row: TireSetRow) {
+  return {
     id: row.id,
     householdId: row.householdId,
     vehicleId: row.vehicleId,
@@ -97,14 +85,26 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     ...(row.initialTreadDepthMm !== null && row.initialTreadDepthMm !== undefined
       ? { initialTreadDepthMm: Number(row.initialTreadDepthMm) }
       : {}),
+    ...(row.installedDate && ISO_DATE_RE.test(row.installedDate)
+      ? { installedDate: row.installedDate }
+      : {}),
+    ...(row.installedTime && TIME_RE.test(row.installedTime)
+      ? { installedTime: row.installedTime }
+      : {}),
+    ...(row.installedOdometer !== null && row.installedOdometer !== undefined
+      ? { installedOdometer: Math.max(0, Math.round(Number(row.installedOdometer))) }
+      : {}),
     status: VALID_STATUSES.has(row.status) ? row.status : 'stored',
     notes: row.notes || '',
+    version: Math.max(1, Math.round(Number(row.version) || 1)),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     syncStatus: 'synced' as const,
-  }));
+  };
+}
 
-  const tireEvents = (eventsRes.results || []).map((row) => ({
+function mapTireEventRow(row: TireEventRow) {
+  return {
     id: row.id,
     householdId: row.householdId,
     vehicleId: row.vehicleId,
@@ -131,18 +131,54 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     syncStatus: 'synced' as const,
-  }));
+  };
+}
 
-  return jsonResponse({ tireSets, tireEvents });
+export async function onRequestGet(context: PagesContext): Promise<Response> {
+  const auth = await requireHouseholdAuth(context.request, context.env);
+  if ('response' in auth) return auth.response;
+
+  const householdId = auth.household.householdId;
+
+  const [setsRes, eventsRes] = await Promise.all([
+    context.env.DB.prepare('SELECT * FROM tire_sets WHERE householdId = ? ORDER BY name ASC')
+      .bind(householdId)
+      .all<TireSetRow>(),
+    context.env.DB.prepare(
+      'SELECT * FROM tire_events WHERE householdId = ? ORDER BY date DESC, time DESC, odometer DESC'
+    )
+      .bind(householdId)
+      .all<TireEventRow>(),
+  ]);
+
+  const tireSets = [];
+  const deletedTireSetIds: string[] = [];
+  for (const row of setsRes.results || []) {
+    if (row.deletedAt) deletedTireSetIds.push(row.id);
+    else tireSets.push(mapTireSetRow(row));
+  }
+
+  const tireEvents = [];
+  const deletedTireEventIds: string[] = [];
+  for (const row of eventsRes.results || []) {
+    if (row.deletedAt) deletedTireEventIds.push(row.id);
+    else tireEvents.push(mapTireEventRow(row));
+  }
+
+  return jsonResponse({ tireSets, tireEvents, deletedTireSetIds, deletedTireEventIds });
 }
 
 export async function onRequestPost(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
   if ('response' in auth) return auth.response;
 
-  let body: { tireSets?: unknown[]; tireEvents?: unknown[] };
+  let body: { tireSets?: unknown[]; tireEvents?: unknown[]; forceOverwriteIds?: unknown[] };
   try {
-    body = (await context.request.json()) as { tireSets?: unknown[]; tireEvents?: unknown[] };
+    body = (await context.request.json()) as {
+      tireSets?: unknown[];
+      tireEvents?: unknown[];
+      forceOverwriteIds?: unknown[];
+    };
   } catch {
     return jsonResponse({ error: 'Invalid JSON body.' }, 400);
   }
@@ -151,17 +187,41 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const rawEvents = Array.isArray(body?.tireEvents) ? body.tireEvents : [];
 
   if (rawSets.length + rawEvents.length === 0) {
-    return jsonResponse({ syncedSetIds: [], syncedEventIds: [] });
+    return jsonResponse({
+      syncedSetIds: [],
+      syncedEventIds: [],
+      updatedSetVersions: {},
+      conflicts: [],
+    });
   }
   if (rawSets.length + rawEvents.length > 50) {
     return jsonResponse({ error: 'Batch limit exceeded (max 50 tire records per request).' }, 400);
   }
 
+  const forceOverwrite = new Set(
+    Array.isArray(body.forceOverwriteIds)
+      ? (body.forceOverwriteIds.filter(isValidId) as string[])
+      : []
+  );
+
   const householdId = auth.household.householdId;
   const now = new Date().toISOString();
+
+  const existingSetsRes = await context.env.DB.prepare(
+    'SELECT * FROM tire_sets WHERE householdId = ?'
+  )
+    .bind(householdId)
+    .all<TireSetRow>();
+  const existingSetById = new Map<string, TireSetRow>();
+  for (const r of existingSetsRes.results || []) {
+    existingSetById.set(r.id, r);
+  }
+
   const statements = [];
   const syncedSetIds: string[] = [];
   const syncedEventIds: string[] = [];
+  const updatedSetVersions: Record<string, number> = {};
+  const conflicts: SyncConflictRecord[] = [];
 
   for (const item of rawSets) {
     if (!item || typeof item !== 'object') {
@@ -175,6 +235,27 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     if (!name) {
       return jsonResponse({ error: 'Tire set name is required.' }, 400);
     }
+
+    const existing = existingSetById.get(s.id);
+    const clientVersion = Math.max(1, Math.round(Number(s.version) || 1));
+    if (existing && !existing.deletedAt && !forceOverwrite.has(s.id)) {
+      const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+      if (clientVersion < serverVersion) {
+        conflicts.push({
+          id: s.id,
+          entityType: 'tireSet',
+          localVersion: clientVersion,
+          serverVersion,
+          localRecord: s,
+          serverRecord: mapTireSetRow(existing),
+        });
+        continue;
+      }
+    }
+
+    const nextVersion = existing
+      ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+      : 1;
 
     const season = VALID_SEASONS.has(String(s.season)) ? String(s.season) : 'all_season';
     const brand = String(s.brand || '').trim().slice(0, 60);
@@ -204,10 +285,24 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         : null;
     const rotRaw = Number(s.rotationIntervalKm);
     const rotationIntervalKm =
-      Number.isFinite(rotRaw) && rotRaw >= 1000
-        ? Math.min(100_000, Math.round(rotRaw))
-        : 10000;
+      Number.isFinite(rotRaw) && rotRaw >= 1000 ? Math.min(100_000, Math.round(rotRaw)) : 10000;
     const initialTreadDepthMm = parseOptionalTread(s.initialTreadDepthMm);
+    const installedDate =
+      typeof s.installedDate === 'string' && ISO_DATE_RE.test(s.installedDate.trim())
+        ? s.installedDate.trim()
+        : null;
+    const installedTime =
+      typeof s.installedTime === 'string' && TIME_RE.test(s.installedTime.trim())
+        ? s.installedTime.trim()
+        : null;
+    const instOdoRaw =
+      s.installedOdometer !== undefined && s.installedOdometer !== null && s.installedOdometer !== ''
+        ? Number(s.installedOdometer)
+        : NaN;
+    const installedOdometer =
+      Number.isFinite(instOdoRaw) && instOdoRaw >= 0
+        ? Math.min(5_000_000, Math.round(instOdoRaw))
+        : null;
     const status = VALID_STATUSES.has(String(s.status)) ? String(s.status) : 'stored';
     const notes = String(s.notes || '').trim().slice(0, 500);
     const createdAt = typeof s.createdAt === 'string' && s.createdAt ? s.createdAt : now;
@@ -218,8 +313,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         `INSERT INTO tire_sets (
           id, householdId, vehicleId, name, season, brand, model, size, dotCode,
           purchaseDate, purchaseCost, warrantyKm, rotationIntervalKm, initialTreadDepthMm,
-          status, notes, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          installedDate, installedTime, installedOdometer,
+          status, notes, version, deletedAt, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleId = excluded.vehicleId,
           name = excluded.name,
@@ -233,8 +329,13 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           warrantyKm = excluded.warrantyKm,
           rotationIntervalKm = excluded.rotationIntervalKm,
           initialTreadDepthMm = excluded.initialTreadDepthMm,
+          installedDate = excluded.installedDate,
+          installedTime = excluded.installedTime,
+          installedOdometer = excluded.installedOdometer,
           status = excluded.status,
           notes = excluded.notes,
+          version = excluded.version,
+          deletedAt = NULL,
           updatedAt = excluded.updatedAt
         WHERE tire_sets.householdId = excluded.householdId`
       ).bind(
@@ -246,19 +347,24 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         brand,
         model,
         size,
-        dotCode,
-        purchaseDate,
-        purchaseCost,
-        warrantyKm,
+        dotCode ?? null,
+        purchaseDate ?? null,
+        purchaseCost ?? null,
+        warrantyKm ?? null,
         rotationIntervalKm,
-        initialTreadDepthMm,
+        initialTreadDepthMm ?? null,
+        installedDate ?? null,
+        installedTime ?? null,
+        installedOdometer ?? null,
         status,
         notes,
+        nextVersion,
         createdAt,
         updatedAt
       )
     );
     syncedSetIds.push(s.id);
+    updatedSetVersions[s.id] = nextVersion;
   }
 
   for (const item of rawEvents) {
@@ -267,13 +373,18 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     }
     const ev = item as Record<string, unknown>;
     if (!isValidId(ev.id) || !isValidId(ev.vehicleId) || !isValidId(ev.tireSetId)) {
-      return jsonResponse({ error: 'Each tire event requires valid id, vehicleId, and tireSetId.' }, 400);
+      return jsonResponse(
+        { error: 'Each tire event requires valid id, vehicleId, and tireSetId.' },
+        400
+      );
     }
     const date = String(ev.date || '').trim();
     if (!ISO_DATE_RE.test(date)) {
       return jsonResponse({ error: `Invalid YYYY-MM-DD date on tire event ${ev.id}.` }, 400);
     }
-    const eventType = VALID_EVENT_TYPES.has(String(ev.eventType)) ? String(ev.eventType) : 'inspect';
+    const eventType = VALID_EVENT_TYPES.has(String(ev.eventType))
+      ? String(ev.eventType)
+      : 'inspect';
     const time =
       typeof ev.time === 'string' && TIME_RE.test(ev.time.trim()) ? ev.time.trim() : null;
     const odometer = Math.max(0, Math.round(Number(ev.odometer) || 0));
@@ -295,8 +406,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         `INSERT INTO tire_events (
           id, householdId, vehicleId, tireSetId, eventType, date, time, odometer,
           treadDepthFL, treadDepthFR, treadDepthRL, treadDepthRR, rotationPattern,
-          notes, submittedBy, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          notes, submittedBy, deletedAt, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleId = excluded.vehicleId,
           tireSetId = excluded.tireSetId,
@@ -311,6 +422,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           rotationPattern = excluded.rotationPattern,
           notes = excluded.notes,
           submittedBy = excluded.submittedBy,
+          deletedAt = NULL,
           updatedAt = excluded.updatedAt
         WHERE tire_events.householdId = excluded.householdId`
       ).bind(
@@ -320,13 +432,13 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         ev.tireSetId,
         eventType,
         date,
-        time,
+        time ?? null,
         odometer,
-        treadDepthFL,
-        treadDepthFR,
-        treadDepthRL,
-        treadDepthRR,
-        rotationPattern,
+        treadDepthFL ?? null,
+        treadDepthFR ?? null,
+        treadDepthRL ?? null,
+        treadDepthRR ?? null,
+        rotationPattern ?? null,
         notes,
         submittedBy,
         createdAt,
@@ -336,8 +448,14 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     syncedEventIds.push(ev.id);
   }
 
-  await context.env.DB.batch(statements);
-  return jsonResponse({ syncedSetIds, syncedEventIds });
+  if (statements.length > 0) {
+    await context.env.DB.batch(statements);
+  }
+
+  return jsonResponse(
+    { syncedSetIds, syncedEventIds, updatedSetVersions, conflicts },
+    conflicts.length > 0 ? 409 : 200
+  );
 }
 
 export async function onRequestDelete(context: PagesContext): Promise<Response> {
@@ -363,21 +481,25 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
   }
 
   const householdId = auth.household.householdId;
+  const now = new Date().toISOString();
 
   if (kind === 'set') {
     await context.env.DB.batch([
-      context.env.DB.prepare('DELETE FROM tire_events WHERE tireSetId = ? AND householdId = ?').bind(
-        id,
-        householdId
-      ),
-      context.env.DB.prepare('DELETE FROM tire_sets WHERE id = ? AND householdId = ?').bind(
-        id,
-        householdId
-      ),
+      context.env.DB.prepare(
+        'UPDATE tire_events SET deletedAt = ?, updatedAt = ? WHERE tireSetId = ? AND householdId = ?'
+      ).bind(now, now, id, householdId),
+      context.env.DB.prepare(
+        'UPDATE tire_sets SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+      ).bind(now, now, id, householdId),
+      context.env.DB.prepare(
+        "UPDATE attachments SET deletedAt = ? WHERE entityType = 'tire_set' AND entityId = ? AND householdId = ?"
+      ).bind(now, id, householdId),
     ]);
   } else {
-    await context.env.DB.prepare('DELETE FROM tire_events WHERE id = ? AND householdId = ?')
-      .bind(id, householdId)
+    await context.env.DB.prepare(
+      'UPDATE tire_events SET deletedAt = ?, updatedAt = ? WHERE id = ? AND householdId = ?'
+    )
+      .bind(now, now, id, householdId)
       .run();
   }
 

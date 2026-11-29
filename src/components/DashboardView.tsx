@@ -10,12 +10,24 @@ import {
   ClipboardCheck,
   Clock,
   Gauge,
+  Mountain,
   Plus,
   ShieldCheck,
   SlidersHorizontal,
   Truck,
   Wrench,
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { useApp } from '../context/AppContext';
 import {
   clearSentNotificationHistory,
@@ -32,16 +44,20 @@ import {
 } from '../services/maintenanceNotifications';
 import {
   calculateCategoryBreakdown,
+  calculateCumulativeCostPerKmSeries,
   calculateFuelEconomySeries,
   calculateKpis,
   calculateMonthlyOperatingCosts,
   calculateUpcomingMaintenanceAlerts,
-  calculateVehicleComparison,
+  calculateVehicleMileageBreakdown,
   filterExpenses,
   formatCurrency,
   formatNumber,
+  formatPricePerLitre,
   getAvailableYears,
   getDateRangeBounds,
+  getLatestOdometer,
+  lPer100KmToMpgUs,
 } from '../utils/calculations';
 import { FuelEconomyChart } from './charts/FuelEconomyChart';
 import { MonthlyCostsChart } from './charts/MonthlyCostsChart';
@@ -56,6 +72,8 @@ import {
   type VehicleReportTab,
 } from '../types';
 
+type PrimaryChartMode = 'economy' | 'cost_per_km' | 'maint_vs_fuel';
+
 interface DashboardViewProps {
   onQuickAdd: () => void;
   onEditExpense?: (expense: Expense) => void;
@@ -67,8 +85,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onEditExpense,
   onOpenReport,
 }) => {
-  const { vehicles, expenses, tireSets, tireEvents, maintenancePlans, dataLoading, pushToast } =
-    useApp();
+  const {
+    motorizedVehicles: vehicles,
+    activeVehicleId,
+    activeVehicle,
+    trips,
+    expenses,
+    tireSets,
+    tireEvents,
+    maintenancePlans,
+    dataLoading,
+    theme,
+    pushToast,
+  } = useApp();
+
+  const [chartMode, setChartMode] = useState<PrimaryChartMode>('economy');
 
   const [notifPrefs, setNotifPrefs] = useState<MaintenanceNotificationPrefs>(() =>
     loadNotificationPrefs()
@@ -114,26 +145,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   };
 
+  const effectiveVehicleScope = activeVehicleId || vehicles[0]?.id || 'all';
+
+  const scopedFilters = useMemo<DashboardFilters>(
+    () => ({
+      ...filters,
+      vehicleScope: effectiveVehicleScope,
+    }),
+    [filters, effectiveVehicleScope]
+  );
+
   const filteredExpenses = useMemo(
-    () => filterExpenses(expenses, filters),
-    [expenses, filters]
+    () => filterExpenses(expenses, scopedFilters),
+    [expenses, scopedFilters]
   );
 
   const dateBounds = useMemo(
-    () => getDateRangeBounds(filters.dateRange, filters.specificYear),
-    [filters.dateRange, filters.specificYear]
+    () => getDateRangeBounds(scopedFilters.dateRange, scopedFilters.specificYear),
+    [scopedFilters.dateRange, scopedFilters.specificYear]
   );
 
   const scopedAllExpenses = useMemo(() => {
-    if (filters.vehicleScope !== 'all' && filters.vehicleScope !== 'compare') {
-      return expenses.filter((e) => e.vehicleId === filters.vehicleScope);
+    if (effectiveVehicleScope !== 'all') {
+      return expenses.filter((e) => e.vehicleId === effectiveVehicleScope);
     }
     return expenses;
-  }, [expenses, filters.vehicleScope]);
+  }, [expenses, effectiveVehicleScope]);
 
   const kpis = useMemo(
-    () => calculateKpis(filteredExpenses, expenses, vehicles, filters),
-    [filteredExpenses, expenses, vehicles, filters]
+    () => calculateKpis(filteredExpenses, expenses, vehicles, scopedFilters),
+    [filteredExpenses, expenses, vehicles, scopedFilters]
   );
 
   const fuelEconomyPoints = useMemo(
@@ -141,9 +182,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [scopedAllExpenses, vehicles, dateBounds]
   );
 
+  const cumulativeCostSeries = useMemo(
+    () => calculateCumulativeCostPerKmSeries(filteredExpenses, activeVehicle || undefined),
+    [filteredExpenses, activeVehicle]
+  );
+
   const monthlyData = useMemo(
-    () => calculateMonthlyOperatingCosts(expenses, filters),
-    [expenses, filters]
+    () => calculateMonthlyOperatingCosts(expenses, scopedFilters),
+    [expenses, scopedFilters]
   );
 
   const categoryData = useMemo(
@@ -151,9 +197,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [filteredExpenses]
   );
 
-  const comparisonRows = useMemo(
-    () => calculateVehicleComparison(expenses, vehicles, filters),
-    [expenses, vehicles, filters]
+  const activeMileageBreakdown = useMemo(
+    () =>
+      activeVehicle
+        ? calculateVehicleMileageBreakdown(activeVehicle, trips, expenses)
+        : null,
+    [activeVehicle, trips, expenses]
+  );
+
+  const activeLatestOdometer = useMemo(
+    () =>
+      activeVehicle
+        ? getLatestOdometer(expenses, activeVehicle.id, activeVehicle.initialOdometer, tireEvents)
+        : 0,
+    [activeVehicle, expenses, tireEvents]
   );
 
   const maintenanceAlerts = useMemo(
@@ -163,11 +220,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         expenses,
         tireSets,
         tireEvents,
-        filters.vehicleScope,
+        effectiveVehicleScope,
         undefined,
         maintenancePlans
       ),
-    [vehicles, expenses, tireSets, tireEvents, filters.vehicleScope, maintenancePlans]
+    [vehicles, expenses, tireSets, tireEvents, effectiveVehicleScope, maintenancePlans]
   );
 
   const alertCounts = useMemo(() => {
@@ -236,49 +293,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 space-y-3"
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3">
-          {/* Vehicle Scope Selector — horizontal scroll on mobile, inline on tablet/desktop */}
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] overflow-x-auto max-w-full">
-            <button
-              type="button"
-              onClick={() => setFilters((f) => ({ ...f, vehicleScope: 'all' }))}
-              className={`min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                filters.vehicleScope === 'all'
-                  ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs'
-                  : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-              }`}
-            >
-              All Vehicles
-            </button>
-            {vehicles.map((v) => (
-              <button
-                key={v.id}
-                type="button"
-                onClick={() => setFilters((f) => ({ ...f, vehicleScope: v.id }))}
-                className={`min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
-                  filters.vehicleScope === v.id
-                    ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs'
-                    : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-                }`}
-              >
+          {/* Active Vehicle Scope Context */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            {activeVehicle ? (
+              <>
                 <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: v.color }}
+                  className="w-3 h-3 rounded-full shrink-0"
+                  style={{ backgroundColor: activeVehicle.color }}
                 />
-                <span>{v.name}</span>
-              </button>
-            ))}
-            {vehicles.length >= 2 && (
-              <button
-                type="button"
-                onClick={() => setFilters((f) => ({ ...f, vehicleScope: 'compare' }))}
-                className={`min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  filters.vehicleScope === 'compare'
-                    ? 'bg-[#C96F43] text-white'
-                    : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-                }`}
-              >
-                Side-by-Side
-              </button>
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                    {activeVehicle.name}
+                  </p>
+                  <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] truncate">
+                    {activeVehicle.year} {activeVehicle.make} {activeVehicle.model} ·{' '}
+                    {formatNumber(activeLatestOdometer)} km
+                    {activeVehicle.fuelTankCapacityLitres
+                      ? ` · ${activeVehicle.fuelTankCapacityLitres} L tank`
+                      : ''}
+                  </p>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                No motorized vehicle selected
+              </p>
             )}
           </div>
 
@@ -423,9 +462,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </p>
           <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+            {kpis.avgMpgUs !== null ? `${kpis.avgMpgUs.toFixed(1)} MPG (US)` : `${kpis.fuelEconomyPointsCount} full-tank spans`}
             {kpis.towingLPer100Km !== null
-              ? `Unloaded ${kpis.unloadedLPer100Km?.toFixed(1) ?? '—'} · Tow ${kpis.towingLPer100Km.toFixed(1)}`
-              : `${kpis.fuelEconomyPointsCount} full-tank spans`}
+              ? ` · Tow ${kpis.towingLPer100Km.toFixed(1)}`
+              : ''}
           </p>
         </div>
 
@@ -441,7 +481,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </p>
           <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
-            {kpis.fuelCostPerKm !== null
+            {kpis.avgEffectivePricePerLitre !== null
+              ? `Avg ${formatPricePerLitre(kpis.avgEffectivePricePerLitre)}`
+              : kpis.fuelCostPerKm !== null
               ? `${(kpis.fuelCostPerKm * 100).toFixed(1)}¢ per km`
               : 'Needs odometer span'}
           </p>
@@ -593,13 +635,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {onOpenReport && (
                 <button
                   type="button"
-                  onClick={() =>
-                    onOpenReport(
-                      filters.vehicleScope !== 'all' && filters.vehicleScope !== 'compare'
-                        ? filters.vehicleScope
-                        : undefined
-                    )
-                  }
+                  onClick={() => onOpenReport(activeVehicleId || undefined)}
                   className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/60 dark:bg-[#181A18]/60 hover:border-[#87968D] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors whitespace-nowrap"
                 >
                   <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43]" />
@@ -779,12 +815,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           aria-label="Towing economy and trip pace summary"
           className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5"
         >
-          {/* Towing vs. Unloaded Min / Avg / Max L/100km */}
+          {/* Driving Condition Economy Range (Unloaded / Towing / Off-Road) */}
           <div className="xl:col-span-7 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5">
             <div className="flex items-center justify-between gap-2 mb-3.5">
               <div>
                 <h2 className="text-sm sm:text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                  Towing vs. Unloaded Economy (L/100km)
+                  Economy by Driving Condition (L/100km)
                 </h2>
                 <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
                   Min, distance-weighted average, and max full-tank consumption
@@ -793,13 +829,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Gauge className="w-4 h-4 text-[#87968D] shrink-0 hidden sm:block" />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div
+              className={`grid grid-cols-1 gap-3 ${
+                kpis.offRoadSpanCount > 0 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'
+              }`}
+            >
               {/* Not Towing (Unloaded) */}
               <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3.5">
                 <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                     <span className="w-2 h-2 rounded-full bg-[#87968D]" />
-                    Not Towing
+                    Unloaded
                   </span>
                   <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
                     {kpis.unloadedSpanCount} {kpis.unloadedSpanCount === 1 ? 'span' : 'spans'}
@@ -837,6 +877,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </span>
                   </div>
                 </div>
+                {kpis.unloadedLPer100Km !== null && (
+                  <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] mt-2">
+                    {lPer100KmToMpgUs(kpis.unloadedLPer100Km).toFixed(1)} MPG (US) avg
+                  </p>
+                )}
               </div>
 
               {/* Towing */}
@@ -880,7 +925,62 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </span>
                   </div>
                 </div>
+                {kpis.towingLPer100Km !== null && (
+                  <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] mt-2">
+                    {lPer100KmToMpgUs(kpis.towingLPer100Km).toFixed(1)} MPG (US) avg
+                  </p>
+                )}
               </div>
+
+              {/* Off-Road (shown when logged) */}
+              {kpis.offRoadSpanCount > 0 && (
+                <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3.5">
+                  <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      <Mountain className="w-3.5 h-3.5 text-[#4B6B7A]" />
+                      Off-Road
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                      {kpis.offRoadSpanCount} {kpis.offRoadSpanCount === 1 ? 'span' : 'spans'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                    <div>
+                      <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                        Min
+                      </span>
+                      <span className="text-base sm:text-lg font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {kpis.offRoadMinLPer100Km !== null
+                          ? kpis.offRoadMinLPer100Km.toFixed(1)
+                          : '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                        Avg
+                      </span>
+                      <span className="text-base sm:text-lg font-bold text-[#4B6B7A]">
+                        {kpis.offRoadLPer100Km !== null ? kpis.offRoadLPer100Km.toFixed(1) : '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                        Max
+                      </span>
+                      <span className="text-base sm:text-lg font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {kpis.offRoadMaxLPer100Km !== null
+                          ? kpis.offRoadMaxLPer100Km.toFixed(1)
+                          : '—'}
+                      </span>
+                    </div>
+                  </div>
+                  {kpis.offRoadLPer100Km !== null && (
+                    <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] mt-2">
+                      {lPer100KmToMpgUs(kpis.offRoadLPer100Km).toFixed(1)} MPG (US) avg
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -949,24 +1049,212 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </section>
       )}
 
-      {/* Primary Charts Row: Full width on Mobile/Tablet, 2-col on Desktop (>= 1280px) */}
+      {/* Primary Charts Row: 3-Way Analytics Switcher + Monthly Operating Costs */}
       <section className="grid grid-cols-1 xl:grid-cols-2 gap-5">
         <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5">
-          <div className="mb-4">
-            <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-              Fuel Economy Trend (L/100km)
-            </h2>
-            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-              Full-tank intervals with partial fills rolled forward · Lower is more efficient
-            </p>
+          <div className="mb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+            <div>
+              <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {chartMode === 'economy'
+                  ? 'Fuel Economy Trend (L/100km)'
+                  : chartMode === 'cost_per_km'
+                  ? 'Cumulative Cost / km Trend'
+                  : 'Maintenance vs. Fuel Spend'}
+              </h2>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                {chartMode === 'economy'
+                  ? 'Full-tank intervals with partial fills rolled forward · Lower is more efficient'
+                  : chartMode === 'cost_per_km'
+                  ? 'Running all-in CAD/km vs fuel-only CAD/km across tracked mileage'
+                  : 'Side-by-side monthly fuel expenditure compared with maintenance costs'}
+              </p>
+            </div>
+
+            <div className="inline-flex items-center p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] shrink-0">
+              {(
+                [
+                  { id: 'economy', label: 'Economy' },
+                  { id: 'cost_per_km', label: 'Cost / km' },
+                  { id: 'maint_vs_fuel', label: 'Maint vs Fuel' },
+                ] as { id: PrimaryChartMode; label: string }[]
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setChartMode(tab.id)}
+                  className={`min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    chartMode === tab.id
+                      ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs'
+                      : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <FuelEconomyChart
-            points={fuelEconomyPoints}
-            vehicles={vehicles}
-            showComparisonOverlay={
-              filters.vehicleScope === 'all' || filters.vehicleScope === 'compare'
-            }
-          />
+
+          {chartMode === 'economy' ? (
+            <FuelEconomyChart
+              points={fuelEconomyPoints}
+              vehicles={activeVehicle ? [activeVehicle] : vehicles}
+              showComparisonOverlay={false}
+            />
+          ) : chartMode === 'cost_per_km' ? (
+            cumulativeCostSeries.length < 2 ? (
+              <div className="h-[260px] flex flex-col items-center justify-center text-center px-4">
+                <p className="text-sm font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+                  Not enough odometer span yet
+                </p>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1 max-w-xs">
+                  Log at least two entries spanning 50+ km to plot cumulative CAD/km trends.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center gap-4 text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#C96F43]" />
+                    Total $/km
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#87968D]" />
+                    Fuel $/km
+                  </span>
+                </div>
+                <div className="h-[220px] sm:h-[260px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={cumulativeCostSeries}
+                      margin={{ top: 10, right: 10, left: -6, bottom: 4 }}
+                    >
+                      <CartesianGrid
+                        strokeDasharray="3 3"
+                        stroke={theme === 'dark' ? 'rgba(242,239,233,0.08)' : 'rgba(26,29,26,0.08)'}
+                        vertical={false}
+                      />
+                      <XAxis
+                        dataKey="date"
+                        tick={{ fill: theme === 'dark' ? '#9FA6A0' : '#555B55', fontSize: 11 }}
+                        tickLine={false}
+                        minTickGap={24}
+                      />
+                      <YAxis
+                        width={46}
+                        tick={{ fill: theme === 'dark' ? '#9FA6A0' : '#555B55', fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        tickFormatter={(v: number) => `$${v.toFixed(2)}`}
+                      />
+                      <Tooltip
+                        content={({ active, payload }) => {
+                          if (!active || !payload || payload.length === 0) return null;
+                          const pt = payload[0].payload as (typeof cumulativeCostSeries)[number];
+                          return (
+                            <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] px-3 py-2 shadow-sm text-xs font-mono tabular-nums space-y-1">
+                              <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                                {pt.date} · {formatNumber(pt.odometer)} km
+                              </p>
+                              <p className="text-[#C96F43]">
+                                Total: ${pt.cumulativeCostPerKm.toFixed(3)}/km
+                              </p>
+                              <p className="text-[#87968D]">
+                                Fuel: ${pt.fuelOnlyCostPerKm.toFixed(3)}/km
+                              </p>
+                              <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                                {formatCurrency(pt.cumulativeSpend)} over{' '}
+                                {formatNumber(pt.cumulativeDistanceKm)} km
+                              </p>
+                            </div>
+                          );
+                        }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="cumulativeCostPerKm"
+                        name="Total $/km"
+                        stroke="#C96F43"
+                        strokeWidth={2.2}
+                        dot={false}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="fuelOnlyCostPerKm"
+                        name="Fuel $/km"
+                        stroke="#87968D"
+                        strokeWidth={2}
+                        dot={false}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            )
+          ) : monthlyData.length === 0 ? (
+            <div className="h-[260px] flex items-center justify-center text-xs text-[#555B55] dark:text-[#9FA6A0]">
+              No monthly fuel or maintenance spend logged in this date range.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center gap-4 text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-[2px] bg-[#87968D]" />
+                  Fuel
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-[2px] bg-[#C96F43]" />
+                  Maintenance
+                </span>
+              </div>
+              <div className="h-[220px] sm:h-[260px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={monthlyData} margin={{ top: 10, right: 10, left: -6, bottom: 4 }}>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke={theme === 'dark' ? 'rgba(242,239,233,0.08)' : 'rgba(26,29,26,0.08)'}
+                      vertical={false}
+                    />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fill: theme === 'dark' ? '#9FA6A0' : '#555B55', fontSize: 11 }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      width={48}
+                      tick={{ fill: theme === 'dark' ? '#9FA6A0' : '#555B55', fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      tickFormatter={(v: number) => `$${v}`}
+                    />
+                    <Tooltip
+                      content={({ active, payload }) => {
+                        if (!active || !payload || payload.length === 0) return null;
+                        const row = payload[0].payload as (typeof monthlyData)[number];
+                        return (
+                          <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] px-3 py-2 shadow-sm text-xs font-mono tabular-nums space-y-1">
+                            <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                              {row.monthKey}
+                            </p>
+                            <p className="text-[#87968D]">Fuel: {formatCurrency(row.fuel)}</p>
+                            <p className="text-[#C96F43]">
+                              Maintenance: {formatCurrency(row.maintenance)}
+                            </p>
+                          </div>
+                        );
+                      }}
+                    />
+                    <Bar dataKey="fuel" name="Fuel" fill="#87968D" radius={[3, 3, 0, 0]} />
+                    <Bar
+                      dataKey="maintenance"
+                      name="Maintenance"
+                      fill="#C96F43"
+                      radius={[3, 3, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5">
@@ -982,7 +1270,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </section>
 
-      {/* Secondary Row: Full width on Mobile/Tablet, 12-col split on Desktop (>= 1280px) */}
+      {/* Secondary Row: Cost Breakdown + Active Vehicle Mileage & Cost Profile */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-5 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5">
           <div className="mb-4">
@@ -996,150 +1284,98 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <CostBreakdownChart data={categoryData} totalSpend={kpis.totalSpend} />
         </div>
 
-        {/* Vehicle Comparison: Stacked Cards on Mobile (< 640px), Full Table on Tablet & Desktop */}
-        <div className="xl:col-span-7 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5">
-          <div className="mb-4 flex items-center justify-between gap-2">
+        {/* Active Vehicle Lifetime Mileage & Operating Breakdown */}
+        <div className="xl:col-span-7 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                Vehicle Comparison
+                {activeVehicle ? `${activeVehicle.name} — Operating Profile` : 'Operating Profile'}
               </h2>
               <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                Side-by-side efficiency and per-kilometre operating metrics
+                Cumulative driving condition split and spend efficiency for the active vehicle
               </p>
             </div>
+            {onOpenReport && activeVehicle && (
+              <button
+                type="button"
+                onClick={() => onOpenReport(activeVehicle.id)}
+                className="min-h-[34px] px-3 py-1.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#87968D] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap shrink-0"
+              >
+                Full Report
+              </button>
+            )}
           </div>
 
-          {/* Mobile Stacked Vehicle Comparison Cards (< 640px) */}
-          <div className="sm:hidden divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
-            {comparisonRows.map((row) => (
-              <div key={row.vehicleId} className="py-3.5 first:pt-0 last:pb-0 space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: row.color }}
-                    />
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                        {row.vehicleName}
-                      </p>
-                      <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-                        {formatNumber(row.distanceKm)} km · {row.entryCount} logs
-                      </p>
-                    </div>
-                  </div>
-                  <div className="text-right font-mono tabular-nums shrink-0">
-                    <p className="text-sm font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                      {formatCurrency(row.totalSpend)}
-                    </p>
-                    <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                      {formatCurrency(row.annualizedCost)}/yr
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2 pt-1 text-xs font-mono tabular-nums">
-                  <div className="rounded-lg bg-[#EBE7DF]/55 dark:bg-[#181A18]/55 px-2.5 py-2">
-                    <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
-                      Avg L/100km
-                    </span>
-                    <span className="font-semibold text-[#C96F43]">
-                      {row.avgLPer100Km !== null ? row.avgLPer100Km.toFixed(1) : '—'}
-                    </span>
-                    {row.towingLPer100Km !== null && (
-                      <span className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
-                        Tow {row.towingLPer100Km.toFixed(1)}
-                      </span>
-                    )}
-                  </div>
-                  <div className="rounded-lg bg-[#EBE7DF]/55 dark:bg-[#181A18]/55 px-2.5 py-2">
-                    <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
-                      Fuel / km
-                    </span>
-                    <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                      {row.fuelCostPerKm !== null ? `$${row.fuelCostPerKm.toFixed(2)}` : '—'}
-                    </span>
-                  </div>
-                  <div className="rounded-lg bg-[#EBE7DF]/55 dark:bg-[#181A18]/55 px-2.5 py-2">
-                    <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
-                      Total / km
-                    </span>
-                    <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                      {row.totalCostPerKm !== null ? `$${row.totalCostPerKm.toFixed(2)}` : '—'}
-                    </span>
-                  </div>
-                </div>
+          {activeMileageBreakdown ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Tracked Lifetime
+                </span>
+                <span className="text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] mt-1 block">
+                  {formatNumber(activeMileageBreakdown.totalTrackedKm)} km
+                </span>
               </div>
-            ))}
-          </div>
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Paved Unladen
+                </span>
+                <span className="text-base font-bold text-[#87968D] mt-1 block">
+                  {formatNumber(activeMileageBreakdown.pavedUnladenKm)} km
+                </span>
+              </div>
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Towing Mileage
+                </span>
+                <span className="text-base font-bold text-[#C96F43] mt-1 block">
+                  {formatNumber(activeMileageBreakdown.towingKm)} km
+                </span>
+              </div>
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Off-Road / 4x4
+                </span>
+                <span className="text-base font-bold text-[#4B6B7A] mt-1 block">
+                  {formatNumber(activeMileageBreakdown.offRoadKm)} km
+                </span>
+              </div>
+            </div>
+          ) : null}
 
-          {/* Tablet & Desktop Vehicle Comparison Table (>= 640px) */}
-          <div className="hidden sm:block overflow-x-auto -mx-2 px-2">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
-              <thead>
-                <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-                  <th className="py-2.5 pr-3">Vehicle</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">Total Spend</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">Annualized</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">Avg L/100km</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">Fuel $/km</th>
-                  <th className="py-2.5 px-2 text-right whitespace-nowrap">Maint $/km</th>
-                  <th className="py-2.5 pl-2 text-right whitespace-nowrap">Total $/km</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
-                {comparisonRows.map((row) => (
-                  <tr
-                    key={row.vehicleId}
-                    className="hover:bg-[#EBE7DF]/50 dark:hover:bg-[#1E211F]/60 transition-colors"
-                  >
-                    <td className="py-3 pr-3">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: row.color }}
-                        />
-                        <div>
-                          <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap">
-                            {row.vehicleName}
-                          </p>
-                          <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-                            {formatNumber(row.distanceKm)} km · {row.entryCount} logs
-                          </p>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-3 px-2 text-right font-mono font-semibold tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap">
-                      {formatCurrency(row.totalSpend)}
-                    </td>
-                    <td className="py-3 px-2 text-right font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap">
-                      {formatCurrency(row.annualizedCost)}
-                    </td>
-                    <td className="py-3 px-2 text-right font-mono tabular-nums whitespace-nowrap">
-                      <span className="font-semibold text-[#C96F43]">
-                        {row.avgLPer100Km !== null ? row.avgLPer100Km.toFixed(1) : '—'}
-                      </span>
-                      {row.towingLPer100Km !== null && (
-                        <span className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
-                          Tow {row.towingLPer100Km.toFixed(1)}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 px-2 text-right font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap">
-                      {row.fuelCostPerKm !== null ? `$${row.fuelCostPerKm.toFixed(2)}` : '—'}
-                    </td>
-                    <td className="py-3 px-2 text-right font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap">
-                      {row.maintenanceCostPerKm !== null
-                        ? `$${row.maintenanceCostPerKm.toFixed(2)}`
-                        : '—'}
-                    </td>
-                    <td className="py-3 pl-2 text-right font-mono font-semibold tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] whitespace-nowrap">
-                      {row.totalCostPerKm !== null ? `$${row.totalCostPerKm.toFixed(2)}` : '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 font-mono tabular-nums text-xs">
+            <div>
+              <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Fuel Spend
+              </span>
+              <span className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {formatCurrency(kpis.fuelSpend)}
+              </span>
+            </div>
+            <div>
+              <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Maintenance
+              </span>
+              <span className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {formatCurrency(kpis.maintenanceSpend)}
+              </span>
+            </div>
+            <div>
+              <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Insurance
+              </span>
+              <span className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {formatCurrency(kpis.insuranceSpend)}
+              </span>
+            </div>
+            <div>
+              <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Operating / Other
+              </span>
+              <span className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {formatCurrency(kpis.operatingSpend)}
+              </span>
+            </div>
           </div>
         </div>
       </section>
