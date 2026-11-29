@@ -30,6 +30,7 @@ import {
   triggerFileDownload,
 } from '../utils/calculations';
 import { formatCoordinates, getLocalDateString } from '../utils/telemetry';
+import { findNearestKnownCity } from '../data/locationCatalog';
 import {
   TRIP_CATEGORY_META,
   type Expense,
@@ -1195,11 +1196,15 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
                               <div className="flex items-center gap-2 text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5 truncate">
                                 {exp.latitude !== undefined && exp.longitude !== undefined && (
                                   <span
-                                    className="inline-flex items-center gap-0.5 font-mono tabular-nums shrink-0"
+                                    className="inline-flex items-center gap-0.5 tabular-nums shrink-0"
                                     title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
                                   >
                                     <MapPin className="w-3 h-3 text-[#87968D]" />
-                                    {exp.latitude.toFixed(3)}, {exp.longitude.toFixed(3)}
+                                    {findNearestKnownCity(exp.latitude, exp.longitude)?.label || (
+                                      <span className="font-mono">
+                                        {exp.latitude.toFixed(3)}, {exp.longitude.toFixed(3)}
+                                      </span>
+                                    )}
                                   </span>
                                 )}
                                 {exp.notes && <span className="truncate">{exp.notes}</span>}

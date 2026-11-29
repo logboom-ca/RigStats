@@ -26,6 +26,7 @@ import {
   triggerFileDownload,
 } from '../utils/calculations';
 import { formatCoordinates } from '../utils/telemetry';
+import { findNearestKnownCity } from '../data/locationCatalog';
 import { CATEGORY_META, type Expense, type ExpenseType } from '../types';
 
 interface LedgerViewProps {
@@ -386,11 +387,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                             )}
                             {exp.latitude !== undefined && exp.longitude !== undefined && (
                               <span
-                                className="inline-flex items-center gap-0.5 font-mono tabular-nums shrink-0"
+                                className="inline-flex items-center gap-0.5 tabular-nums shrink-0"
                                 title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
                               >
                                 <MapPin className="w-3 h-3 text-[#87968D]" />
-                                {exp.latitude.toFixed(3)}, {exp.longitude.toFixed(3)}
+                                {findNearestKnownCity(exp.latitude, exp.longitude)?.label || (
+                                  <span className="font-mono">
+                                    {exp.latitude.toFixed(3)}, {exp.longitude.toFixed(3)}
+                                  </span>
+                                )}
                               </span>
                             )}
                             {exp.notes && <span className="truncate">{exp.notes}</span>}
@@ -554,9 +559,13 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                   {exp.latitude !== undefined && exp.longitude !== undefined && (
                     <>
                       <span>·</span>
-                      <span className="inline-flex items-center gap-0.5">
+                      <span
+                        className="inline-flex items-center gap-0.5"
+                        title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
+                      >
                         <MapPin className="w-3 h-3 text-[#87968D]" />
-                        {exp.latitude.toFixed(3)}, {exp.longitude.toFixed(3)}
+                        {findNearestKnownCity(exp.latitude, exp.longitude)?.label ||
+                          `${exp.latitude.toFixed(3)}, ${exp.longitude.toFixed(3)}`}
                       </span>
                     </>
                   )}

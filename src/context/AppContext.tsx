@@ -214,7 +214,7 @@ interface AppContextValue {
   applyMaintenancePreset: (
     vehicleId: string,
     preset: MaintenancePlanPreset,
-    options?: { replaceExisting?: boolean }
+    options?: { replaceExisting?: boolean; preserveCustomItems?: boolean }
   ) => Promise<number>;
   clearDemoHistory: () => void;
   resetDemoHistory: () => void;
@@ -2207,11 +2207,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (
       vehicleId: string,
       preset: MaintenancePlanPreset,
-      options?: { replaceExisting?: boolean }
+      options?: { replaceExisting?: boolean; preserveCustomItems?: boolean }
     ): Promise<number> => {
       const now = new Date().toISOString();
       const replaceExisting = options?.replaceExisting !== false;
+      const preserveCustomItems = options?.preserveCustomItems === true;
       const existingForVehicle = maintenancePlans.filter((p) => p.vehicleId === vehicleId);
+      const toRemove = replaceExisting
+        ? existingForVehicle.filter((p) => (preserveCustomItems ? Boolean(p.presetId) : true))
+        : [];
+      const toRemoveIds = new Set(toRemove.map((p) => p.id));
+      const keptForVehicle = existingForVehicle.filter((p) => !toRemoveIds.has(p.id));
       const householdId =
         modeRef.current === 'demo'
           ? DEMO_HOUSEHOLD_ID
@@ -2238,18 +2244,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
 
       if (modeRef.current === 'demo') {
-        const remaining = replaceExisting
-          ? maintenancePlans.filter((p) => p.vehicleId !== vehicleId)
-          : maintenancePlans;
+        const remaining = maintenancePlans.filter((p) => !toRemoveIds.has(p.id));
         const nextPlans = sortMaintenancePlans([...remaining, ...created]);
         setMaintenancePlans(nextPlans);
         saveDemoState(vehicles, expenses, trips, tireSets, tireEvents, nextPlans);
-        pushToast(`Applied ${preset.name} (${created.length} intervals).`);
+        pushToast(
+          preserveCustomItems && keptForVehicle.length > 0
+            ? `Switched to ${preset.name} (${created.length} intervals; kept ${keptForVehicle.length} custom).`
+            : `Applied ${preset.name} (${created.length} intervals).`
+        );
         return created.length;
       }
 
-      if (replaceExisting && existingForVehicle.length > 0) {
-        for (const old of existingForVehicle) {
+      if (toRemove.length > 0) {
+        for (const old of toRemove) {
           await deleteMaintenancePlanLocal(old.id);
           await putPendingDeleteLocal('maintenancePlan', old.id);
         }

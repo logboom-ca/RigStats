@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -12,13 +12,26 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from './context/AppContext';
-import { DashboardView } from './components/DashboardView';
-import { VehicleReportView } from './components/VehicleReportView';
-import { BatchEntryView } from './components/BatchEntryView';
-import { TripsView } from './components/TripsView';
-import { LedgerView } from './components/LedgerView';
-import { SettingsView } from './components/SettingsView';
 import { QuickAddDrawer, type QuickAddDefaults } from './components/QuickAddDrawer';
+
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const VehicleReportView = lazy(() =>
+  import('./components/VehicleReportView').then((m) => ({ default: m.VehicleReportView }))
+);
+const BatchEntryView = lazy(() =>
+  import('./components/BatchEntryView').then((m) => ({ default: m.BatchEntryView }))
+);
+const TripsView = lazy(() =>
+  import('./components/TripsView').then((m) => ({ default: m.TripsView }))
+);
+const LedgerView = lazy(() =>
+  import('./components/LedgerView').then((m) => ({ default: m.LedgerView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
 import { ChangelogModal } from './components/ChangelogModal';
 import { HouseholdSetupModal } from './components/HouseholdSetupModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
@@ -298,26 +311,34 @@ export default function App() {
 
         {/* Active View Viewport */}
         <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10 print:max-w-none print:p-0">
-          {activeView === 'dashboard' && (
-            <DashboardView
-              onQuickAdd={() => openQuickAdd()}
-              onEditExpense={openEditExpense}
-              onOpenReport={openVehicleReport}
-            />
-          )}
-          {activeView === 'reports' && (
-            <VehicleReportView
-              initialVehicleId={reportNav.vehicleId}
-              initialTab={reportNav.tab}
-              navigationSeq={reportNav.seq}
-              onEditExpense={openEditExpense}
-              onQuickLogExpense={(opts) => openQuickAdd(opts)}
-            />
-          )}
-          {activeView === 'entry' && <BatchEntryView />}
-          {activeView === 'trips' && <TripsView onEditExpense={openEditExpense} />}
-          {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
-          {activeView === 'settings' && <SettingsView onOpenChangelog={openChangelog} />}
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-sm text-[#555B55] dark:text-[#9FA6A0]">
+                Loading view...
+              </div>
+            }
+          >
+            {activeView === 'dashboard' && (
+              <DashboardView
+                onQuickAdd={() => openQuickAdd()}
+                onEditExpense={openEditExpense}
+                onOpenReport={openVehicleReport}
+              />
+            )}
+            {activeView === 'reports' && (
+              <VehicleReportView
+                initialVehicleId={reportNav.vehicleId}
+                initialTab={reportNav.tab}
+                navigationSeq={reportNav.seq}
+                onEditExpense={openEditExpense}
+                onQuickLogExpense={(opts) => openQuickAdd(opts)}
+              />
+            )}
+            {activeView === 'entry' && <BatchEntryView />}
+            {activeView === 'trips' && <TripsView onEditExpense={openEditExpense} />}
+            {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
+            {activeView === 'settings' && <SettingsView onOpenChangelog={openChangelog} />}
+          </Suspense>
         </main>
       </div>
 

@@ -33,6 +33,15 @@ import {
   getLocalTimeString,
 } from '../utils/telemetry';
 import {
+  REGION_OPTIONS,
+  findNearestKnownCity,
+  formatLocationLabel,
+  lookupCityProvinceOnline,
+  resolveCityProvinceOffline,
+  searchLocationCatalog,
+  type KnownLocation,
+} from '../data/locationCatalog';
+import {
   ACCESSORY_ITEM_PRESETS,
   CONSUMABLE_ITEM_PRESETS,
   CURRENCY_CODES,
@@ -58,7 +67,7 @@ interface ExpenseFormProps {
 }
 
 type FuelCalcField = 'litres' | 'pricePerLitre' | 'totalCost';
-type GpsState = 'idle' | 'locating' | 'locked' | 'unavailable';
+type GpsState = 'idle' | 'locating' | 'locked' | 'override' | 'unavailable';
 
 export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   initialExpense,
@@ -171,9 +180,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       : 'idle'
   );
   const [gpsHint, setGpsHint] = useState<string | null>(null);
-  const [showManualGps, setShowManualGps] = useState<boolean>(
-    Boolean(initialExpense?.latitude !== undefined || initialExpense?.longitude !== undefined)
-  );
+  const [showLocationOverride, setShowLocationOverride] = useState<boolean>(false);
+  const [showRawCoords, setShowRawCoords] = useState<boolean>(false);
+  const [overrideCity, setOverrideCity] = useState<string>(() => {
+    if (initialExpense?.latitude !== undefined && initialExpense?.longitude !== undefined) {
+      const nearest = findNearestKnownCity(initialExpense.latitude, initialExpense.longitude);
+      if (nearest) return nearest.location.city;
+    }
+    return '';
+  });
+  const [overrideRegion, setOverrideRegion] = useState<string>(() => {
+    if (initialExpense?.latitude !== undefined && initialExpense?.longitude !== undefined) {
+      const nearest = findNearestKnownCity(initialExpense.latitude, initialExpense.longitude);
+      if (nearest) return nearest.location.region;
+    }
+    return '';
+  });
+  const [overrideLabel, setOverrideLabel] = useState<string | null>(null);
+  const [lookingUpLocation, setLookingUpLocation] = useState<boolean>(false);
+  const [overrideStatusMsg, setOverrideStatusMsg] = useState<string | null>(null);
   const [notes, setNotes] = useState<string>(initialExpense?.notes || '');
   const [tripId, setTripId] = useState<string>(initialExpense?.tripId || '');
   const [tripTouchedByUser, setTripTouchedByUser] = useState<boolean>(Boolean(initialExpense));
@@ -292,14 +317,18 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
   const requestGpsFix = useCallback((isManualTrigger = false) => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsState('unavailable');
-      if (isManualTrigger) {
-        setGpsHint('Location services are unavailable in this browser.');
-      }
+      setShowLocationOverride(true);
+      setGpsHint(
+        isManualTrigger
+          ? 'Location services are unavailable — enter City & Province below to set location.'
+          : 'GPS unavailable — enter City & Province below if you want to tag location.'
+      );
       return;
     }
 
     setGpsState('locating');
     setGpsHint(null);
+    setOverrideStatusMsg(null);
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -310,18 +339,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
         setGpsAccuracy(
           Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : null
         );
+        const nearest = findNearestKnownCity(lat, lon);
+        if (nearest) {
+          setOverrideCity(nearest.location.city);
+          setOverrideRegion(nearest.location.region);
+          setOverrideLabel(nearest.label);
+        } else {
+          setOverrideLabel(null);
+        }
         setGpsState('locked');
         setGpsHint(null);
       },
       (err) => {
         setGpsState('unavailable');
-        if (isManualTrigger) {
-          setGpsHint(
-            err.code === err.PERMISSION_DENIED
-              ? 'Location permission denied — enter coordinates manually if needed.'
-              : 'Could not acquire GPS fix — enter manually or try again.'
-          );
-        }
+        setShowLocationOverride(true);
+        setGpsHint(
+          err.code === err.PERMISSION_DENIED
+            ? 'GPS permission denied — enter City & Province below to override location.'
+            : 'Could not acquire GPS fix — enter City & Province below to set location.'
+        );
       },
       {
         enableHighAccuracy: true,
@@ -418,6 +454,86 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     setGpsAccuracy(null);
     setGpsState('idle');
     setGpsHint(null);
+    setOverrideCity('');
+    setOverrideRegion('');
+    setOverrideLabel(null);
+    setOverrideStatusMsg(null);
+  };
+
+  const locationSuggestions = useMemo(() => {
+    if (!showLocationOverride) return [];
+    const q = overrideCity.trim();
+    if (q.length < 2 && !overrideRegion.trim()) return [];
+    return searchLocationCatalog(q, overrideRegion, 6);
+  }, [showLocationOverride, overrideCity, overrideRegion]);
+
+  const applyKnownLocationOverride = (loc: KnownLocation) => {
+    const label = formatLocationLabel(loc.city, loc.region);
+    setLatitude(loc.lat.toFixed(6));
+    setLongitude(loc.lon.toFixed(6));
+    setGpsAccuracy(null);
+    setGpsState('override');
+    setGpsHint(null);
+    setOverrideCity(loc.city);
+    setOverrideRegion(loc.region);
+    setOverrideLabel(label);
+    setOverrideStatusMsg(`Location set to ${label}`);
+  };
+
+  const handleResolveCityProvince = async () => {
+    const cityTrim = overrideCity.trim();
+    const regionTrim = overrideRegion.trim();
+    if (!cityTrim) {
+      setOverrideStatusMsg('Enter a city (e.g. Hope) and province/state (e.g. BC).');
+      return;
+    }
+
+    setOverrideStatusMsg(null);
+    // 1. Instant offline catalog recognition
+    const offlineMatch = resolveCityProvinceOffline(cityTrim, regionTrim);
+    if (offlineMatch) {
+      setLatitude(offlineMatch.latitude.toFixed(6));
+      setLongitude(offlineMatch.longitude.toFixed(6));
+      setGpsAccuracy(null);
+      setGpsState('override');
+      setGpsHint(null);
+      setOverrideCity(offlineMatch.city);
+      setOverrideRegion(offlineMatch.region);
+      setOverrideLabel(offlineMatch.label);
+      setOverrideStatusMsg(`Recognized ${offlineMatch.label} (offline catalog)`);
+      return;
+    }
+
+    // 2. Online lookup fallback for smaller towns not in built-in catalog
+    if (!isOnline) {
+      setOverrideStatusMsg(
+        'Not in offline city catalog while offline — pick a nearby city from suggestions or enter raw coordinates below.'
+      );
+      setShowRawCoords(true);
+      return;
+    }
+
+    setLookingUpLocation(true);
+    try {
+      const onlineMatch = await lookupCityProvinceOnline(cityTrim, regionTrim);
+      if (onlineMatch) {
+        setLatitude(onlineMatch.latitude.toFixed(6));
+        setLongitude(onlineMatch.longitude.toFixed(6));
+        setGpsAccuracy(null);
+        setGpsState('override');
+        setGpsHint(null);
+        setOverrideCity(onlineMatch.city);
+        setOverrideRegion(onlineMatch.region);
+        setOverrideLabel(onlineMatch.label);
+        setOverrideStatusMsg(`Recognized ${onlineMatch.label}`);
+      } else {
+        setOverrideStatusMsg(
+          'Could not find that city/province — check spelling, pick a nearby city, or enter raw coordinates below.'
+        );
+      }
+    } finally {
+      setLookingUpLocation(false);
+    }
   };
 
   // Update default subCategory cleanly when switching category type
@@ -522,8 +638,17 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       }
     }
 
-    const parsedLat = latitude.trim() ? parseFloat(latitude) : undefined;
-    const parsedLon = longitude.trim() ? parseFloat(longitude) : undefined;
+    let parsedLat = latitude.trim() ? parseFloat(latitude) : undefined;
+    let parsedLon = longitude.trim() ? parseFloat(longitude) : undefined;
+    if (parsedLat === undefined && parsedLon === undefined && overrideCity.trim()) {
+      const resolved =
+        resolveCityProvinceOffline(overrideCity, overrideRegion) ||
+        (isOnline ? await lookupCityProvinceOnline(overrideCity, overrideRegion) : null);
+      if (resolved) {
+        parsedLat = resolved.latitude;
+        parsedLon = resolved.longitude;
+      }
+    }
     if (
       parsedLat !== undefined &&
       (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90)
@@ -632,8 +757,18 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
           if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
           return null;
         });
+        setOverrideCity('');
+        setOverrideRegion('');
+        setOverrideLabel(null);
+        setOverrideStatusMsg(null);
+        setShowLocationOverride(false);
         if (autoCaptureGps) {
           requestGpsFix(false);
+        } else {
+          setLatitude('');
+          setLongitude('');
+          setGpsAccuracy(null);
+          setGpsState('idle');
         }
       }
       onSuccess?.();
@@ -662,6 +797,13 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     longitude.trim() !== '' &&
     Number.isFinite(parseFloat(latitude)) &&
     Number.isFinite(parseFloat(longitude));
+
+  const recognizedLocationLabel = useMemo(() => {
+    if (overrideLabel && hasCoords) return overrideLabel;
+    if (!hasCoords) return null;
+    const nearest = findNearestKnownCity(parseFloat(latitude), parseFloat(longitude));
+    return nearest ? nearest.label : null;
+  }, [overrideLabel, hasCoords, latitude, longitude]);
 
   return (
     <>
@@ -1309,24 +1451,40 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
       <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 text-xs">
-            {gpsState === 'locating' ? (
+            {gpsState === 'locating' || lookingUpLocation ? (
               <Loader2 className="w-3.5 h-3.5 text-[#C96F43] animate-spin shrink-0" />
             ) : (
               <MapPin
                 className={`w-3.5 h-3.5 shrink-0 ${
-                  hasCoords ? 'text-[#87968D]' : 'text-[#555B55] dark:text-[#9FA6A0]'
+                  gpsState === 'override'
+                    ? 'text-[#C96F43]'
+                    : hasCoords
+                    ? 'text-[#87968D]'
+                    : 'text-[#555B55] dark:text-[#9FA6A0]'
                 }`}
               />
             )}
-            <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">GPS Location</span>
-            <span className="font-mono tabular-nums text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
-              {gpsState === 'locating'
-                ? 'Acquiring coordinates…'
-                : hasCoords
-                ? `${formatCoordinates(parseFloat(latitude), parseFloat(longitude))}${
-                    gpsAccuracy !== null ? ` (±${gpsAccuracy}m)` : ''
-                  }`
-                : 'Not set'}
+            <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] shrink-0">
+              {gpsState === 'override' ? 'Location Override' : 'GPS Location'}
+            </span>
+            <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+              {gpsState === 'locating' ? (
+                'Acquiring coordinates…'
+              ) : hasCoords ? (
+                <>
+                  {recognizedLocationLabel && (
+                    <strong className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] mr-1.5">
+                      {recognizedLocationLabel}
+                    </strong>
+                  )}
+                  <span className="font-mono tabular-nums">
+                    {formatCoordinates(parseFloat(latitude), parseFloat(longitude))}
+                    {gpsAccuracy !== null ? ` (±${gpsAccuracy}m)` : ''}
+                  </span>
+                </>
+              ) : (
+                'Not set'
+              )}
             </span>
           </div>
 
@@ -1338,31 +1496,35 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
               className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[11px] font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] disabled:opacity-50"
             >
               {hasCoords ? <RefreshCw className="w-3 h-3" /> : <Crosshair className="w-3 h-3" />}
-              {hasCoords ? 'Refresh' : 'Locate'}
+              {hasCoords ? 'GPS' : 'Locate'}
             </button>
-            {hasCoords && (
-              <button
-                type="button"
-                onClick={handleClearGps}
-                aria-label="Clear GPS coordinates"
-                className="min-h-[34px] px-2 rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43]"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
             <button
               type="button"
-              onClick={() => setShowManualGps((prev) => !prev)}
-              aria-label="Toggle manual coordinates"
-              className="min-h-[34px] inline-flex items-center gap-0.5 px-2 rounded-md text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]"
+              onClick={() => setShowLocationOverride((prev) => !prev)}
+              aria-expanded={showLocationOverride}
+              className={`min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-md border text-[11px] font-medium transition-colors ${
+                showLocationOverride || gpsState === 'override'
+                  ? 'border-[#C96F43] bg-[#C96F43]/12 text-[#C96F43]'
+                  : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+              }`}
             >
-              <span>Coords</span>
-              {showManualGps ? (
+              <span>City / Prov</span>
+              {showLocationOverride ? (
                 <ChevronUp className="w-3.5 h-3.5" />
               ) : (
                 <ChevronDown className="w-3.5 h-3.5" />
               )}
             </button>
+            {hasCoords && (
+              <button
+                type="button"
+                onClick={handleClearGps}
+                aria-label="Clear location"
+                className="min-h-[34px] px-2 rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -1396,56 +1558,183 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
           </div>
         )}
 
-        {showManualGps && (
-          <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
-            <div>
-              <label
-                htmlFor="exp-lat"
-                className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+        {showLocationOverride && (
+          <div className="space-y-2.5 pt-2.5 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+            <div className="grid grid-cols-1 sm:grid-cols-[1fr_130px_auto] gap-2 items-end">
+              <div>
+                <label
+                  htmlFor="exp-override-city"
+                  className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                >
+                  City (or &ldquo;City, Province&rdquo;)
+                </label>
+                <input
+                  id="exp-override-city"
+                  type="text"
+                  maxLength={80}
+                  placeholder="e.g. Hope, BC or Kamloops"
+                  value={overrideCity}
+                  onChange={(e) => {
+                    setOverrideCity(e.target.value);
+                    setOverrideStatusMsg(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleResolveCityProvince();
+                    }
+                  }}
+                  className={`${inputClass} h-9 text-xs`}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="exp-override-region"
+                  className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                >
+                  Province / State
+                </label>
+                <input
+                  id="exp-override-region"
+                  type="text"
+                  list="rigstats-region-list"
+                  maxLength={30}
+                  placeholder="BC, AB, WA…"
+                  value={overrideRegion}
+                  onChange={(e) => {
+                    setOverrideRegion(e.target.value);
+                    setOverrideStatusMsg(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleResolveCityProvince();
+                    }
+                  }}
+                  className={`${inputClass} h-9 text-xs uppercase`}
+                />
+                <datalist id="rigstats-region-list">
+                  {REGION_OPTIONS.map((r) => (
+                    <option key={r.code} value={r.code}>
+                      {r.name}
+                    </option>
+                  ))}
+                </datalist>
+              </div>
+
+              <button
+                type="button"
+                disabled={lookingUpLocation || !overrideCity.trim()}
+                onClick={() => void handleResolveCityProvince()}
+                className="h-9 px-3 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                Latitude
-              </label>
-              <input
-                id="exp-lat"
-                type="number"
-                inputMode="decimal"
-                step="0.000001"
-                min="-90"
-                max="90"
-                placeholder="49.282700"
-                value={latitude}
-                onChange={(e) => {
-                  setLatitude(e.target.value);
-                  setGpsAccuracy(null);
-                  setGpsState(e.target.value.trim() ? 'locked' : 'idle');
-                }}
-                className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
-              />
+                {lookingUpLocation ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Finding…
+                  </>
+                ) : (
+                  'Set Location'
+                )}
+              </button>
             </div>
-            <div>
-              <label
-                htmlFor="exp-lon"
-                className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+
+            {/* Instant Recognized City Suggestions (Offline Catalog) */}
+            {locationSuggestions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Matches:
+                </span>
+                {locationSuggestions.map((loc) => {
+                  const label = formatLocationLabel(loc.city, loc.region);
+                  const isSelected = overrideLabel === label && gpsState === 'override';
+                  return (
+                    <button
+                      key={`${loc.city}-${loc.region}`}
+                      type="button"
+                      onClick={() => applyKnownLocationOverride(loc)}
+                      className={`px-2 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                        isSelected
+                          ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                          : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#C96F43]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-[#555B55] dark:text-[#9FA6A0]">
+                {overrideStatusMsg ||
+                  'Works offline for 180+ Canadian & US cities, with online lookup for smaller towns.'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowRawCoords((prev) => !prev)}
+                className="font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] underline underline-offset-2 shrink-0"
               >
-                Longitude
-              </label>
-              <input
-                id="exp-lon"
-                type="number"
-                inputMode="decimal"
-                step="0.000001"
-                min="-180"
-                max="180"
-                placeholder="-123.120700"
-                value={longitude}
-                onChange={(e) => {
-                  setLongitude(e.target.value);
-                  setGpsAccuracy(null);
-                  setGpsState(e.target.value.trim() ? 'locked' : 'idle');
-                }}
-                className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
-              />
+                {showRawCoords ? 'Hide raw lat/lng' : 'Edit raw lat/lng'}
+              </button>
             </div>
+
+            {showRawCoords && (
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <div>
+                  <label
+                    htmlFor="exp-lat"
+                    className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                  >
+                    Latitude
+                  </label>
+                  <input
+                    id="exp-lat"
+                    type="number"
+                    inputMode="decimal"
+                    step="0.000001"
+                    min="-90"
+                    max="90"
+                    placeholder="49.282700"
+                    value={latitude}
+                    onChange={(e) => {
+                      setLatitude(e.target.value);
+                      setGpsAccuracy(null);
+                      setOverrideLabel(null);
+                      setGpsState(e.target.value.trim() ? 'override' : 'idle');
+                    }}
+                    className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="exp-lon"
+                    className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                  >
+                    Longitude
+                  </label>
+                  <input
+                    id="exp-lon"
+                    type="number"
+                    inputMode="decimal"
+                    step="0.000001"
+                    min="-180"
+                    max="180"
+                    placeholder="-123.120700"
+                    value={longitude}
+                    onChange={(e) => {
+                      setLongitude(e.target.value);
+                      setGpsAccuracy(null);
+                      setOverrideLabel(null);
+                      setGpsState(e.target.value.trim() ? 'override' : 'idle');
+                    }}
+                    className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

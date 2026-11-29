@@ -26,6 +26,8 @@ import {
 import { useApp } from '../context/AppContext';
 import {
   MANUFACTURER_MAINTENANCE_PRESETS,
+  getToyotaDutyPair,
+  isPresetRecommendedForVehicle,
   suggestPresetForVehicle,
 } from '../data/maintenancePresets';
 import {
@@ -360,14 +362,23 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     [selectedVehicle]
   );
 
-  const activePresetLabel = useMemo(() => {
+  const activePresetId = useMemo(() => {
     const presetIds = new Set(vehiclePlanItems.map((p) => p.presetId).filter(Boolean));
     if (presetIds.size === 1) {
-      const id = Array.from(presetIds)[0];
-      return MANUFACTURER_MAINTENANCE_PRESETS.find((p) => p.id === id)?.name || null;
+      return Array.from(presetIds)[0] || null;
     }
     return null;
   }, [vehiclePlanItems]);
+
+  const activePresetLabel = useMemo(() => {
+    if (!activePresetId) return null;
+    return MANUFACTURER_MAINTENANCE_PRESETS.find((p) => p.id === activePresetId)?.name || null;
+  }, [activePresetId]);
+
+  const toyotaDutyPair = useMemo(
+    () => getToyotaDutyPair(selectedVehicle, activePresetId),
+    [selectedVehicle, activePresetId]
+  );
 
   // Helper to find matching manufacturer preset default for a plan item
   const findPresetDefaultForItem = (item: MaintenancePlanItem) => {
@@ -773,10 +784,14 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     }
   };
 
-  const handleApplyPreset = async (preset: MaintenancePlanPreset) => {
+  const handleApplyPreset = async (
+    preset: MaintenancePlanPreset,
+    options?: { preserveCustomItems?: boolean; replaceExisting?: boolean }
+  ) => {
     if (!selectedVehicle) return;
     await applyMaintenancePreset(selectedVehicle.id, preset, {
-      replaceExisting: replaceOnPreset,
+      replaceExisting: options?.replaceExisting ?? replaceOnPreset,
+      preserveCustomItems: options?.preserveCustomItems ?? false,
     });
     setPresetModalOpen(false);
   };
@@ -1298,13 +1313,65 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
         className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-4"
       >
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-              Manufacturer Recommended Maintenance Schedule
-            </h2>
-            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-              Automatically matched against your logged maintenance expenses & tire rotations
-            </p>
+          <div className="space-y-1.5">
+            <div>
+              <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                Manufacturer Recommended Maintenance Schedule
+              </h2>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                Automatically matched against your logged maintenance expenses & tire rotations
+              </p>
+            </div>
+
+            {toyotaDutyPair && vehiclePlanItems.length > 0 && !editPlanMode && (
+              <div className="print:hidden flex flex-wrap items-center gap-2 pt-0.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-[#555B55] dark:text-[#9FA6A0]">
+                  Toyota Service Duty:
+                </span>
+                <div
+                  role="group"
+                  aria-label="Toyota manufacturer schedule duty level"
+                  className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activePresetId !== toyotaDutyPair.standard.id) {
+                        void handleApplyPreset(toyotaDutyPair.standard, {
+                          replaceExisting: true,
+                          preserveCustomItems: true,
+                        });
+                      }
+                    }}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      activePresetId === toyotaDutyPair.standard.id
+                        ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs font-semibold'
+                        : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                    }`}
+                  >
+                    {toyotaDutyPair.standardLabel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activePresetId !== toyotaDutyPair.severe.id) {
+                        void handleApplyPreset(toyotaDutyPair.severe, {
+                          replaceExisting: true,
+                          preserveCustomItems: true,
+                        });
+                      }
+                    }}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      activePresetId === toyotaDutyPair.severe.id
+                        ? 'bg-[#C96F43] text-white shadow-xs font-semibold'
+                        : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                    }`}
+                  >
+                    {toyotaDutyPair.severeLabel}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {vehiclePlanItems.length > 0 && (
@@ -1431,11 +1498,20 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => handleApplyPreset(suggestedPreset)}
+                onClick={() => void handleApplyPreset(suggestedPreset)}
                 className="min-h-[40px] px-4 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold transition-colors whitespace-nowrap"
               >
                 Apply {suggestedPreset.name}
               </button>
+              {toyotaDutyPair && suggestedPreset.id !== toyotaDutyPair.severe.id && (
+                <button
+                  type="button"
+                  onClick={() => void handleApplyPreset(toyotaDutyPair.severe)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-[#C96F43] text-[#C96F43] hover:bg-[#C96F43]/10 text-xs font-semibold transition-colors whitespace-nowrap"
+                >
+                  Apply {toyotaDutyPair.severe.name}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setPresetModalOpen(true)}
@@ -2451,18 +2527,28 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
               )}
 
               {MANUFACTURER_MAINTENANCE_PRESETS.map((preset) => {
-                const isRecommended = preset.id === suggestedPreset.id;
+                const isRecommended = isPresetRecommendedForVehicle(preset, selectedVehicle);
+                const isActivePreset = activePresetId === preset.id;
                 return (
                   <div
                     key={preset.id}
-                    className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    className={`rounded-lg border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      isActivePreset
+                        ? 'border-[#C96F43] bg-[#C96F43]/8 dark:bg-[#C96F43]/10'
+                        : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/50'
+                    }`}
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                           {preset.name}
                         </h3>
-                        {isRecommended && (
+                        {isActivePreset && (
+                          <span className="text-xs font-semibold text-[#4B7B58] dark:text-[#86B392]">
+                            Current Plan
+                          </span>
+                        )}
+                        {!isActivePreset && isRecommended && (
                           <span className="text-xs font-semibold text-[#C96F43]">
                             Recommended for {selectedVehicle.make}
                           </span>
@@ -2477,10 +2563,10 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleApplyPreset(preset)}
+                      onClick={() => void handleApplyPreset(preset)}
                       className="min-h-[38px] px-4 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
                     >
-                      Apply Plan
+                      {isActivePreset ? 'Re-apply Defaults' : 'Apply Plan'}
                     </button>
                   </div>
                 );

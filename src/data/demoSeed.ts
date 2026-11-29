@@ -1020,16 +1020,18 @@ export function createDemoTireEvents(): TireEvent[] {
 
 export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
   const now = new Date().toISOString();
-  const toyotaPreset = MANUFACTURER_MAINTENANCE_PRESETS[0];
+  const tundraPreset = MANUFACTURER_MAINTENANCE_PRESETS[0];
+  const fourRunnerPreset =
+    MANUFACTURER_MAINTENANCE_PRESETS.find((p) => p.id === 'toyota-4runner-v6') || tundraPreset;
   const items: MaintenancePlanItem[] = [];
 
-  // 2026 Tundra — Toyota Standard Schedule
-  toyotaPreset.items.forEach((tpl, idx) => {
+  // 2026 Tundra — Toyota Canada Standard Schedule (16,000 km oil, 8,000 km rotations, 64k turbo plugs)
+  tundraPreset.items.forEach((tpl, idx) => {
     items.push({
       id: `mplan-tundra-${idx + 1}`,
       householdId: DEMO_HOUSEHOLD_ID,
       vehicleId: 'veh-tundra-2026',
-      presetId: toyotaPreset.id,
+      presetId: tundraPreset.id,
       title: tpl.title,
       subCategory: tpl.subCategory,
       intervalKm: tpl.intervalKm,
@@ -1044,8 +1046,8 @@ export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
     });
   });
 
-  // 2012 4Runner — Toyota Standard Schedule with realistic prior baselines for high-mileage vehicle
-  toyotaPreset.items.forEach((tpl, idx) => {
+  // 2012 4Runner — Toyota Canada 5th-Gen 4Runner 4.0L V6 Schedule (8,000 km oil & driveshaft grease, 192k plugs)
+  fourRunnerPreset.items.forEach((tpl, idx) => {
     let lastDoneOdometer: number | undefined;
     let lastDoneDate: string | undefined;
 
@@ -1073,7 +1075,7 @@ export function createDemoMaintenancePlans(): MaintenancePlanItem[] {
       id: `mplan-4r-${idx + 1}`,
       householdId: DEMO_HOUSEHOLD_ID,
       vehicleId: 'veh-4runner-2012',
-      presetId: toyotaPreset.id,
+      presetId: fourRunnerPreset.id,
       title: tpl.title,
       subCategory: tpl.subCategory,
       intervalKm: tpl.intervalKm,
