@@ -10,6 +10,7 @@ import React, {
 import {
   checkLocalBootstrapStatus,
   createLocalPreviewHousehold,
+  formatApiErrorMessage,
   logoutHouseholdSession,
   verifyHouseholdPin,
 } from '../services/apiClient';
@@ -516,8 +517,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
           );
         }
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'Unable to sync with household database.';
+        const msg = formatApiErrorMessage(err, 'Unable to sync with household database.');
         setSyncError(msg);
         if (!options?.silent) {
           pushToast(msg, 'error');

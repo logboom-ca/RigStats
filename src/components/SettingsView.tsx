@@ -512,8 +512,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
         )}
 
         {syncError && (
-          <div className="rounded-lg border border-[#C96F43] bg-[#C96F43]/10 p-3 text-xs text-[#C96F43]">
-            Sync notice: {syncError}
+          <div
+            role="alert"
+            className="rounded-lg border border-[#C96F43] bg-[#C96F43]/10 p-3 text-xs leading-relaxed break-words text-[#C96F43]"
+          >
+            <span className="font-semibold">Sync notice:</span> {syncError}
           </div>
         )}
 

@@ -773,7 +773,7 @@ export async function executeSyncCycle(
     }
   }
 
-  // 6c. Push pending inspection checklist templates & runs
+  // 6c. Push pending inspection checklist templates first, then runs (50/batch)
   const [localChecklistTemplates, localChecklistRuns] = await Promise.all([
     local.getAllChecklistTemplatesLocal(),
     local.getAllChecklistRunsLocal(),
@@ -781,15 +781,11 @@ export async function executeSyncCycle(
   const pendingChecklistTemplates = localChecklistTemplates.filter(
     (t) => t.syncStatus === 'pending'
   );
-  const pendingChecklistRuns = localChecklistRuns.filter((r) => r.syncStatus === 'pending');
-  if (pendingChecklistTemplates.length > 0 || pendingChecklistRuns.length > 0) {
-    const res = await api.upsertChecklistsRemote(pin, {
-      templates: pendingChecklistTemplates,
-      runs: pendingChecklistRuns,
-    });
+  for (let i = 0; i < pendingChecklistTemplates.length; i += BATCH_CHUNK_SIZE) {
+    const chunk = pendingChecklistTemplates.slice(i, i + BATCH_CHUNK_SIZE);
+    const res = await api.upsertChecklistsRemote(pin, { templates: chunk });
     const syncedTplSet = new Set(res.syncedTemplateIds);
-    const syncedRunSet = new Set(res.syncedRunIds);
-    const syncedTpls = pendingChecklistTemplates
+    const syncedTpls = chunk
       .filter((t) => syncedTplSet.has(t.id))
       .map((t) => ({
         ...t,
@@ -797,7 +793,25 @@ export async function executeSyncCycle(
         version: res.updatedTemplateVersions[t.id] ?? t.version ?? 1,
         syncStatus: 'synced' as const,
       }));
-    const syncedRuns = pendingChecklistRuns
+    if (syncedTpls.length > 0) {
+      await local.putChecklistTemplatesBulkLocal(syncedTpls);
+      hadLocalChanges = true;
+    }
+    for (const c of res.conflicts) {
+      const localRec = chunk.find((t) => t.id === c.id);
+      detectedConflicts.push({
+        ...c,
+        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+      });
+    }
+  }
+
+  const pendingChecklistRuns = localChecklistRuns.filter((r) => r.syncStatus === 'pending');
+  for (let i = 0; i < pendingChecklistRuns.length; i += BATCH_CHUNK_SIZE) {
+    const chunk = pendingChecklistRuns.slice(i, i + BATCH_CHUNK_SIZE);
+    const res = await api.upsertChecklistsRemote(pin, { runs: chunk });
+    const syncedRunSet = new Set(res.syncedRunIds);
+    const syncedRuns = chunk
       .filter((r) => syncedRunSet.has(r.id))
       .map((r) => ({
         ...r,
@@ -805,19 +819,12 @@ export async function executeSyncCycle(
         version: res.updatedRunVersions[r.id] ?? r.version ?? 1,
         syncStatus: 'synced' as const,
       }));
-    if (syncedTpls.length > 0) {
-      await local.putChecklistTemplatesBulkLocal(syncedTpls);
-      hadLocalChanges = true;
-    }
     if (syncedRuns.length > 0) {
       await local.putChecklistRunsBulkLocal(syncedRuns);
       hadLocalChanges = true;
     }
     for (const c of res.conflicts) {
-      const localRec =
-        c.entityType === 'checklistTemplate'
-          ? pendingChecklistTemplates.find((t) => t.id === c.id)
-          : pendingChecklistRuns.find((r) => r.id === c.id);
+      const localRec = chunk.find((r) => r.id === c.id);
       detectedConflicts.push({
         ...c,
         localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,

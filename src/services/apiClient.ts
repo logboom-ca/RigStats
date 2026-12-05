@@ -16,40 +16,135 @@ import type {
   VehicleIssue,
 } from '../types';
 
+export interface ApiErrorOptions {
+  conflicts?: SyncConflict[];
+  retryAfter?: number;
+  code?: string;
+  hint?: string;
+  endpoint?: string;
+}
+
 export class ApiError extends Error {
   status: number;
   conflicts?: SyncConflict[];
   retryAfter?: number;
-  constructor(message: string, status: number, conflicts?: SyncConflict[], retryAfter?: number) {
+  code?: string;
+  hint?: string;
+  endpoint?: string;
+  constructor(
+    message: string,
+    status: number,
+    conflictsOrOptions?: SyncConflict[] | ApiErrorOptions,
+    retryAfter?: number
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
-    this.conflicts = conflicts;
-    this.retryAfter = retryAfter;
+    if (Array.isArray(conflictsOrOptions)) {
+      this.conflicts = conflictsOrOptions;
+      this.retryAfter = retryAfter;
+    } else if (conflictsOrOptions && typeof conflictsOrOptions === 'object') {
+      this.conflicts = conflictsOrOptions.conflicts;
+      this.retryAfter = conflictsOrOptions.retryAfter ?? retryAfter;
+      this.code = conflictsOrOptions.code;
+      this.hint = conflictsOrOptions.hint;
+      this.endpoint = conflictsOrOptions.endpoint;
+    } else {
+      this.retryAfter = retryAfter;
+    }
   }
 }
 
-async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-  let body: Record<string, unknown> | null = null;
-  try {
-    body = (await res.json()) as Record<string, unknown>;
-  } catch {
-    // non-json response
+export function formatApiErrorMessage(
+  err: unknown,
+  fallback = 'Unable to sync with household database.'
+): string {
+  if (err instanceof ApiError) {
+    const base = err.message.trim() || fallback;
+    const hint = err.hint?.trim();
+    if (hint && !base.includes(hint)) {
+      return `${base} ${hint}`;
+    }
+    return base;
   }
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  return fallback;
+}
+
+async function readResponsePayload(
+  res: Response
+): Promise<{ body: Record<string, unknown> | null; rawText: string }> {
+  let rawText = '';
+  try {
+    rawText = await res.text();
+  } catch {
+    return { body: null, rawText: '' };
+  }
+  if (!rawText.trim()) return { body: null, rawText };
+  try {
+    const parsed = JSON.parse(rawText);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { body: parsed as Record<string, unknown>, rawText };
+    }
+  } catch {
+    // non-json response (e.g. Cloudflare Error 1101 HTML page)
+  }
+  return { body: null, rawText };
+}
+
+function buildApiError(
+  res: Response,
+  body: Record<string, unknown> | null,
+  rawText: string,
+  endpoint?: string
+): ApiError {
+  const retryAfterHeader = res.headers.get('Retry-After');
+  const retryAfter =
+    typeof body?.retryAfter === 'number'
+      ? body.retryAfter
+      : retryAfterHeader && Number.isFinite(Number(retryAfterHeader))
+      ? Number(retryAfterHeader)
+      : undefined;
+  const conflicts =
+    body && Array.isArray(body.conflicts) ? (body.conflicts as SyncConflict[]) : undefined;
+  const resolvedEndpoint =
+    (body && typeof body.endpoint === 'string' && body.endpoint.trim()) || endpoint;
+  let code = body && typeof body.code === 'string' && body.code.trim() ? body.code.trim() : undefined;
+  let hint = body && typeof body.hint === 'string' && body.hint.trim() ? body.hint.trim() : undefined;
+
+  let msg: string;
+  if (body && typeof body.error === 'string' && body.error.trim()) {
+    msg = body.error.trim();
+  } else if (/error\s*1101|worker threw exception/i.test(rawText)) {
+    const target = resolvedEndpoint ? ` on ${resolvedEndpoint}` : '';
+    msg = `Server function failed${target} (Cloudflare Error 1101 / HTTP ${res.status}).`;
+    code = code || 'WORKER_EXCEPTION';
+    hint =
+      hint ||
+      'Check Cloudflare Pages Function bindings and verify remote D1 migrations are applied.';
+  } else if (res.status === 503) {
+    const target = resolvedEndpoint ? ` (${resolvedEndpoint})` : '';
+    msg = `Database service temporarily unavailable${target} (HTTP 503).`;
+  } else {
+    const target = resolvedEndpoint ? ` to ${resolvedEndpoint}` : '';
+    msg = `Request${target} failed with status ${res.status}.`;
+  }
+
+  return new ApiError(msg, res.status, {
+    conflicts,
+    retryAfter,
+    code,
+    hint,
+    endpoint: resolvedEndpoint,
+  });
+}
+
+async function parseJsonOrThrow<T>(res: Response, endpoint?: string): Promise<T> {
+  const { body, rawText } = await readResponsePayload(res);
   if (!res.ok) {
-    const retryAfterHeader = res.headers.get('Retry-After');
-    const retryAfter =
-      typeof body?.retryAfter === 'number'
-        ? body.retryAfter
-        : retryAfterHeader && Number.isFinite(Number(retryAfterHeader))
-        ? Number(retryAfterHeader)
-        : undefined;
-    const msg =
-      (body && typeof body.error === 'string' && body.error) ||
-      `Request failed with status ${res.status}`;
-    const conflicts =
-      body && Array.isArray(body.conflicts) ? (body.conflicts as SyncConflict[]) : undefined;
-    throw new ApiError(msg, res.status, conflicts, retryAfter);
+    throw buildApiError(res, body, rawText, endpoint);
   }
   return (body ?? {}) as T;
 }
@@ -58,18 +153,10 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
  * Parses upsert responses that may legitimately return HTTP 200 or HTTP 409 Conflict
  * when one or more rows have a stale optimistic-concurrency `version`.
  */
-async function parseUpsertResponse(res: Response): Promise<RemoteUpsertResult> {
-  let body: Record<string, unknown> | null = null;
-  try {
-    body = (await res.json()) as Record<string, unknown>;
-  } catch {
-    // non-json
-  }
+async function parseUpsertResponse(res: Response, endpoint?: string): Promise<RemoteUpsertResult> {
+  const { body, rawText } = await readResponsePayload(res);
   if (!res.ok && res.status !== 409) {
-    const msg =
-      (body && typeof body.error === 'string' && body.error) ||
-      `Request failed with status ${res.status}`;
-    throw new ApiError(msg, res.status);
+    throw buildApiError(res, body, rawText, endpoint);
   }
   return {
     syncedIds: Array.isArray(body?.syncedIds) ? (body!.syncedIds as string[]) : [],
@@ -123,14 +210,14 @@ export async function verifyHouseholdPin(pin?: string): Promise<VerifiedHousehol
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pin: trimmed }),
     });
-    return parseJsonOrThrow<VerifiedHouseholdInfo>(res);
+    return parseJsonOrThrow<VerifiedHouseholdInfo>(res, '/api/auth/verify');
   }
 
   const res = await fetch('/api/auth/verify', {
     method: 'GET',
     credentials: 'include',
   });
-  return parseJsonOrThrow<VerifiedHouseholdInfo>(res);
+  return parseJsonOrThrow<VerifiedHouseholdInfo>(res, '/api/auth/verify');
 }
 
 export async function logoutHouseholdSession(): Promise<void> {
@@ -154,7 +241,7 @@ export async function updateHouseholdPreferencesRemote(
     headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(prefs),
   });
-  return parseJsonOrThrow<VerifiedHouseholdInfo>(res);
+  return parseJsonOrThrow<VerifiedHouseholdInfo>(res, '/api/auth/verify');
 }
 
 export async function checkLocalBootstrapStatus(): Promise<{
@@ -188,7 +275,8 @@ export async function createLocalPreviewHousehold(
     body: JSON.stringify({ householdName, pin }),
   });
   return parseJsonOrThrow<{ householdId: string; householdName: string; sessionActive?: boolean }>(
-    res
+    res,
+    '/api/auth/bootstrap'
   );
 }
 
@@ -206,7 +294,7 @@ export async function fetchVehiclesRemote(
     records?: Vehicle[];
     deletedIds?: string[];
     serverTime?: string;
-  }>(res);
+  }>(res, '/api/vehicles');
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
@@ -226,7 +314,7 @@ export async function upsertVehiclesRemote(
     headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
-  return parseUpsertResponse(res);
+  return parseUpsertResponse(res, '/api/vehicles');
 }
 
 export async function deleteVehicleRemote(pin: string, id: string): Promise<void> {
@@ -235,7 +323,7 @@ export async function deleteVehicleRemote(pin: string, id: string): Promise<void
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/vehicles');
 }
 
 // --- Trips ---
@@ -252,7 +340,7 @@ export async function fetchTripsRemote(
     records?: Trip[];
     deletedIds?: string[];
     serverTime?: string;
-  }>(res);
+  }>(res, '/api/trips');
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
@@ -272,7 +360,7 @@ export async function upsertTripsRemote(
     headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
-  return parseUpsertResponse(res);
+  return parseUpsertResponse(res, '/api/trips');
 }
 
 export async function deleteTripRemote(pin: string, id: string): Promise<void> {
@@ -281,7 +369,7 @@ export async function deleteTripRemote(pin: string, id: string): Promise<void> {
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/trips');
 }
 
 // --- Expenses (joined with fuel_details) ---
@@ -298,7 +386,7 @@ export async function fetchExpensesRemote(
     records?: Expense[];
     deletedIds?: string[];
     serverTime?: string;
-  }>(res);
+  }>(res, '/api/expenses');
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
@@ -318,7 +406,7 @@ export async function upsertExpensesRemote(
     headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
-  return parseUpsertResponse(res);
+  return parseUpsertResponse(res, '/api/expenses');
 }
 
 export async function deleteExpenseRemote(pin: string, id: string): Promise<void> {
@@ -327,7 +415,7 @@ export async function deleteExpenseRemote(pin: string, id: string): Promise<void
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/expenses');
 }
 
 // --- Tires (Sets & Mount/Remove/Rotation Events) ---
@@ -352,7 +440,7 @@ export async function fetchTiresRemote(
     deletedTireSetIds?: string[];
     deletedTireEventIds?: string[];
     serverTime?: string;
-  }>(res);
+  }>(res, '/api/tires');
   return {
     tireSets: Array.isArray(data.tireSets) ? data.tireSets : [],
     tireEvents: Array.isArray(data.tireEvents) ? data.tireEvents : [],
@@ -393,17 +481,9 @@ export async function upsertTiresRemote(
       forceOverwriteIds: payload.forceOverwriteIds,
     }),
   });
-  let body: Record<string, unknown> | null = null;
-  try {
-    body = (await res.json()) as Record<string, unknown>;
-  } catch {
-    // non-json
-  }
+  const { body, rawText } = await readResponsePayload(res);
   if (!res.ok && res.status !== 409) {
-    const msg =
-      (body && typeof body.error === 'string' && body.error) ||
-      `Request failed with status ${res.status}`;
-    throw new ApiError(msg, res.status);
+    throw buildApiError(res, body, rawText, '/api/tires');
   }
   return {
     syncedSetIds: Array.isArray(body?.syncedSetIds) ? (body!.syncedSetIds as string[]) : [],
@@ -426,7 +506,7 @@ export async function deleteTireSetRemote(pin: string, id: string): Promise<void
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/tires');
 }
 
 export async function deleteTireEventRemote(pin: string, id: string): Promise<void> {
@@ -435,7 +515,7 @@ export async function deleteTireEventRemote(pin: string, id: string): Promise<vo
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/tires');
 }
 
 // --- Manufacturer Maintenance Plans ---
@@ -452,7 +532,7 @@ export async function fetchMaintenancePlansRemote(
     records?: MaintenancePlanItem[];
     deletedIds?: string[];
     serverTime?: string;
-  }>(res);
+  }>(res, '/api/maintenance-plans');
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
@@ -472,7 +552,7 @@ export async function upsertMaintenancePlansRemote(
     headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
-  return parseUpsertResponse(res);
+  return parseUpsertResponse(res, '/api/maintenance-plans');
 }
 
 export async function deleteMaintenancePlanRemote(pin: string, id: string): Promise<void> {
@@ -481,7 +561,7 @@ export async function deleteMaintenancePlanRemote(pin: string, id: string): Prom
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/maintenance-plans');
 }
 
 // --- Vehicle & Trailer Issues / Snag Tracking ---
@@ -498,7 +578,7 @@ export async function fetchVehicleIssuesRemote(
     records?: VehicleIssue[];
     deletedIds?: string[];
     serverTime?: string;
-  }>(res);
+  }>(res, '/api/issues');
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
@@ -518,7 +598,7 @@ export async function upsertVehicleIssuesRemote(
     headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
-  return parseUpsertResponse(res);
+  return parseUpsertResponse(res, '/api/issues');
 }
 
 export async function deleteVehicleIssueRemote(pin: string, id: string): Promise<void> {
@@ -527,7 +607,7 @@ export async function deleteVehicleIssueRemote(pin: string, id: string): Promise
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/issues');
 }
 
 // --- Inspection Checklists & Seasonal Reports ---
@@ -552,7 +632,7 @@ export async function fetchChecklistsRemote(
     deletedTemplateIds?: string[];
     deletedRunIds?: string[];
     serverTime?: string;
-  }>(res);
+  }>(res, '/api/checklists');
   return {
     templates: Array.isArray(data.templates) ? data.templates : [],
     runs: Array.isArray(data.runs) ? data.runs : [],
@@ -597,17 +677,9 @@ export async function upsertChecklistsRemote(
       forceOverwriteIds: payload.forceOverwriteIds,
     }),
   });
-  let body: Record<string, unknown> | null = null;
-  try {
-    body = (await res.json()) as Record<string, unknown>;
-  } catch {
-    // non-json
-  }
+  const { body, rawText } = await readResponsePayload(res);
   if (!res.ok && res.status !== 409) {
-    const msg =
-      (body && typeof body.error === 'string' && body.error) ||
-      `Request failed with status ${res.status}`;
-    throw new ApiError(msg, res.status);
+    throw buildApiError(res, body, rawText, '/api/checklists');
   }
   return {
     syncedTemplateIds: Array.isArray(body?.syncedTemplateIds)
@@ -636,7 +708,7 @@ export async function deleteChecklistRemote(
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/checklists');
 }
 
 // --- AI Receipt Scanning & Polymorphic R2 Attachments ---
@@ -652,7 +724,7 @@ export async function scanReceiptRemote(
     headers: authHeaders(pin),
     body: form,
   });
-  const data = await parseJsonOrThrow<{ extracted: ScannedReceiptData }>(res);
+  const data = await parseJsonOrThrow<{ extracted: ScannedReceiptData }>(res, '/api/scan-receipt');
   return data.extracted;
 }
 
@@ -673,7 +745,7 @@ export async function fetchAttachmentsRemote(
     records?: Attachment[];
     deletedIds?: string[];
     serverTime?: string;
-  }>(res);
+  }>(res, '/api/receipts');
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
@@ -703,7 +775,7 @@ export async function uploadAttachmentRemote(
     headers: authHeaders(pin),
     body: form,
   });
-  const data = await parseJsonOrThrow<{ attachment: Attachment }>(res);
+  const data = await parseJsonOrThrow<{ attachment: Attachment }>(res, '/api/receipts');
   return data.attachment;
 }
 
@@ -717,7 +789,7 @@ export async function fetchAttachmentBlobRemote(
     headers: authHeaders(pin),
   });
   if (!res.ok) {
-    await parseJsonOrThrow(res);
+    await parseJsonOrThrow(res, '/api/receipts');
   }
   const blob = await res.blob();
   const contentType = res.headers.get('Content-Type') || blob.type || 'application/octet-stream';
@@ -730,7 +802,7 @@ export async function deleteAttachmentRemote(pin: string, attachmentId: string):
     credentials: 'include',
     headers: authHeaders(pin),
   });
-  await parseJsonOrThrow(res);
+  await parseJsonOrThrow(res, '/api/receipts');
 }
 
 // Legacy single-receipt wrappers routed through polymorphic /api/receipts
@@ -759,7 +831,7 @@ export async function fetchReceiptRemote(
     headers: authHeaders(pin),
   });
   if (!res.ok) {
-    await parseJsonOrThrow(res);
+    await parseJsonOrThrow(res, '/api/receipts');
   }
   const blob = await res.blob();
   const contentType = res.headers.get('Content-Type') || blob.type || 'application/octet-stream';

@@ -356,6 +356,14 @@ export interface RemoteUpsertResult {
   conflicts: SyncConflict[];
 }
 
+export interface ApiErrorDetails {
+  status: number;
+  message: string;
+  code?: string;
+  hint?: string;
+  endpoint?: string;
+}
+
 export type TripCategory = 'road_trip' | 'business' | 'towing' | 'personal';
 export type TripStatus = 'planned' | 'active' | 'completed';
 

@@ -1,5 +1,17 @@
-import { isValidId, jsonResponse, parseUpdatedAfterParam, requireHouseholdAuth } from './_auth';
+import {
+  bindValues,
+  isValidId,
+  jsonResponse,
+  parseJsonBody,
+  parseRequestUrl,
+  parseUpdatedAfterParam,
+  requireDbBinding,
+  requireHouseholdAuth,
+  withApiErrorHandling,
+} from './_auth';
 import type { PagesContext, SyncConflictRecord } from './_types';
+
+const ENDPOINT = '/api/trips';
 
 interface TripRow {
   id: string;
@@ -102,244 +114,307 @@ function mapTripRow(row: TripRow) {
   };
 }
 
-export async function onRequestGet(context: PagesContext): Promise<Response> {
-  const auth = await requireHouseholdAuth(context.request, context.env);
-  if ('response' in auth) return auth.response;
+export const onRequestGet = withApiErrorHandling(
+  ENDPOINT,
+  async (context: PagesContext): Promise<Response> => {
+    const auth = await requireHouseholdAuth(context.request, context.env);
+    if ('response' in auth) return auth.response;
 
-  const url = new URL(context.request.url);
-  const updatedAfterCheck = parseUpdatedAfterParam(url.searchParams.get('updatedAfter'));
-  if (!updatedAfterCheck.valid) {
-    return jsonResponse({ error: updatedAfterCheck.error }, 400);
-  }
+    const dbCheck = requireDbBinding(context.env, ENDPOINT);
+    if ('response' in dbCheck) return dbCheck.response;
+    const db = dbCheck.db;
 
-  const serverTime = new Date().toISOString();
-  const stmt = updatedAfterCheck.value
-    ? context.env.DB.prepare(
-        'SELECT * FROM trips WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY startDate DESC, createdAt DESC'
-      ).bind(auth.household.householdId, updatedAfterCheck.value, updatedAfterCheck.value)
-    : context.env.DB.prepare(
-        'SELECT * FROM trips WHERE householdId = ? ORDER BY startDate DESC, createdAt DESC'
-      ).bind(auth.household.householdId);
-
-  const { results } = await stmt.all<TripRow>();
-
-  const records = [];
-  const deletedIds: string[] = [];
-
-  for (const row of results || []) {
-    if (row.deletedAt) {
-      deletedIds.push(row.id);
-    } else {
-      records.push(mapTripRow(row));
-    }
-  }
-
-  return jsonResponse({ records, deletedIds, serverTime });
-}
-
-export async function onRequestPost(context: PagesContext): Promise<Response> {
-  const auth = await requireHouseholdAuth(context.request, context.env);
-  if ('response' in auth) return auth.response;
-
-  let body: { records?: unknown[]; forceOverwriteIds?: unknown[] } | Record<string, unknown>;
-  try {
-    body = (await context.request.json()) as {
-      records?: unknown[];
-      forceOverwriteIds?: unknown[];
-    };
-  } catch {
-    return jsonResponse({ error: 'Invalid JSON body.' }, 400);
-  }
-
-  const rawList = Array.isArray((body as { records?: unknown[] }).records)
-    ? (body as { records: unknown[] }).records
-    : [body];
-
-  if (rawList.length === 0) {
-    return jsonResponse({ syncedIds: [], updatedVersions: {}, conflicts: [] });
-  }
-  if (rawList.length > 50) {
-    return jsonResponse({ error: 'Batch limit exceeded (max 50 trips per request).' }, 400);
-  }
-
-  const forceOverwrite = new Set(
-    Array.isArray((body as { forceOverwriteIds?: unknown[] }).forceOverwriteIds)
-      ? ((body as { forceOverwriteIds: unknown[] }).forceOverwriteIds.filter(isValidId) as string[])
-      : []
-  );
-
-  const now = new Date().toISOString();
-  const householdId = auth.household.householdId;
-
-  const existingRes = await context.env.DB.prepare('SELECT * FROM trips WHERE householdId = ?')
-    .bind(householdId)
-    .all<TripRow>();
-  const existingById = new Map<string, TripRow>();
-  for (const r of existingRes.results || []) {
-    existingById.set(r.id, r);
-  }
-
-  const statements = [];
-  const syncedIds: string[] = [];
-  const updatedVersions: Record<string, number> = {};
-  const conflicts: SyncConflictRecord[] = [];
-
-  for (const item of rawList) {
-    if (!item || typeof item !== 'object') {
-      return jsonResponse({ error: 'Each trip record must be an object.' }, 400);
-    }
-    const t = item as Record<string, unknown>;
-    if (!isValidId(t.id) || !isValidId(t.vehicleId)) {
-      return jsonResponse({ error: 'Each trip requires valid id and vehicleId.' }, 400);
+    const url = parseRequestUrl(context.request);
+    if (!url) {
+      return jsonResponse({ error: 'Invalid request URL.', code: 'INVALID_URL', endpoint: ENDPOINT }, 400);
     }
 
-    const name = String(t.name || '').trim().slice(0, 100);
-    const startDate = String(t.startDate || '').trim();
-    if (!name || !ISO_DATE_RE.test(startDate)) {
-      return jsonResponse({ error: 'Trip name and YYYY-MM-DD startDate are required.' }, 400);
+    const updatedAfterCheck = parseUpdatedAfterParam(url.searchParams.get('updatedAfter'));
+    if (!updatedAfterCheck.valid) {
+      return jsonResponse({ error: updatedAfterCheck.error, code: 'INVALID_QUERY', endpoint: ENDPOINT }, 400);
     }
 
-    const existing = existingById.get(t.id);
-    const clientVersion = Math.max(1, Math.round(Number(t.version) || 1));
-    if (existing && !existing.deletedAt && !forceOverwrite.has(t.id)) {
-      const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
-      if (clientVersion < serverVersion) {
-        conflicts.push({
-          id: t.id,
-          entityType: 'trip',
-          localVersion: clientVersion,
-          serverVersion,
-          localRecord: t,
-          serverRecord: mapTripRow(existing),
-        });
-        continue;
+    const serverTime = new Date().toISOString();
+    const stmt = updatedAfterCheck.value
+      ? bindValues(
+          db.prepare(
+            'SELECT * FROM trips WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY startDate DESC, createdAt DESC'
+          ),
+          auth.household.householdId,
+          updatedAfterCheck.value,
+          updatedAfterCheck.value
+        )
+      : bindValues(
+          db.prepare('SELECT * FROM trips WHERE householdId = ? ORDER BY startDate DESC, createdAt DESC'),
+          auth.household.householdId
+        );
+
+    const { results } = await stmt.all<TripRow>();
+
+    const records = [];
+    const deletedIds: string[] = [];
+
+    for (const row of results || []) {
+      if (row.deletedAt) {
+        deletedIds.push(row.id);
+      } else {
+        records.push(mapTripRow(row));
       }
     }
 
-    const nextVersion = existing
-      ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
-      : 1;
-
-    const category = VALID_CATEGORIES.has(String(t.category)) ? String(t.category) : 'road_trip';
-    const status = VALID_STATUSES.has(String(t.status)) ? String(t.status) : 'active';
-    const endDate =
-      typeof t.endDate === 'string' && ISO_DATE_RE.test(t.endDate) ? t.endDate : null;
-    const startOdometer =
-      t.startOdometer !== undefined &&
-      t.startOdometer !== null &&
-      t.startOdometer !== '' &&
-      Number.isFinite(Number(t.startOdometer))
-        ? Math.max(0, Math.round(Number(t.startOdometer)))
-        : null;
-    const endOdometer =
-      t.endOdometer !== undefined &&
-      t.endOdometer !== null &&
-      t.endOdometer !== '' &&
-      Number.isFinite(Number(t.endOdometer))
-        ? Math.max(0, Math.round(Number(t.endOdometer)))
-        : null;
-    const towing = t.towing === true || t.towing === 1 || category === 'towing' ? 1 : 0;
-    const trailerId = towing === 1 && isValidId(t.trailerId) ? t.trailerId : null;
-    const isOffRoad = t.isOffRoad === true || t.isOffRoad === 1 ? 1 : 0;
-    const waypointsJson = sanitizeWaypointsJson(t.waypointsJson);
-    const notes = String(t.notes || '').trim().slice(0, 1500);
-    const createdAt = typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now;
-    const updatedAt = typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now;
-
-    statements.push(
-      context.env.DB.prepare(
-        `INSERT INTO trips (
-          id, householdId, vehicleId, trailerId, name, category, status,
-          startDate, endDate, startOdometer, endOdometer, towing, isOffRoad,
-          waypointsJson, notes, version, deletedAt, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          vehicleId = excluded.vehicleId,
-          trailerId = excluded.trailerId,
-          name = excluded.name,
-          category = excluded.category,
-          status = excluded.status,
-          startDate = excluded.startDate,
-          endDate = excluded.endDate,
-          startOdometer = excluded.startOdometer,
-          endOdometer = excluded.endOdometer,
-          towing = excluded.towing,
-          isOffRoad = excluded.isOffRoad,
-          waypointsJson = excluded.waypointsJson,
-          notes = excluded.notes,
-          version = excluded.version,
-          deletedAt = NULL,
-          updatedAt = excluded.updatedAt
-        WHERE trips.householdId = excluded.householdId`
-      ).bind(
-        t.id,
-        householdId,
-        t.vehicleId,
-        trailerId ?? null,
-        name,
-        category,
-        status,
-        startDate,
-        endDate ?? null,
-        startOdometer ?? null,
-        endOdometer ?? null,
-        towing,
-        isOffRoad,
-        waypointsJson ?? null,
-        notes,
-        nextVersion,
-        createdAt,
-        updatedAt
-      )
-    );
-    syncedIds.push(t.id);
-    updatedVersions[t.id] = nextVersion;
+    return jsonResponse({ records, deletedIds, serverTime });
   }
+);
 
-  if (statements.length > 0) {
-    await context.env.DB.batch(statements);
-  }
+export const onRequestPost = withApiErrorHandling(
+  ENDPOINT,
+  async (context: PagesContext): Promise<Response> => {
+    const auth = await requireHouseholdAuth(context.request, context.env);
+    if ('response' in auth) return auth.response;
 
-  return jsonResponse(
-    { syncedIds, updatedVersions, conflicts },
-    conflicts.length > 0 ? 409 : 200
-  );
-}
+    const dbCheck = requireDbBinding(context.env, ENDPOINT);
+    if ('response' in dbCheck) return dbCheck.response;
+    const db = dbCheck.db;
 
-export async function onRequestDelete(context: PagesContext): Promise<Response> {
-  const auth = await requireHouseholdAuth(context.request, context.env);
-  if ('response' in auth) return auth.response;
+    const parsed = await parseJsonBody<Record<string, unknown>>(context.request, ENDPOINT);
+    if ('response' in parsed) return parsed.response;
+    const body = parsed.data;
 
-  const url = new URL(context.request.url);
-  let id = url.searchParams.get('id');
+    const rawList = Array.isArray(body.records) ? body.records : [body];
 
-  if (!id) {
-    try {
-      const body = (await context.request.json()) as { id?: string };
-      id = body?.id || null;
-    } catch {
-      // ignore empty body
+    if (rawList.length === 0) {
+      return jsonResponse({ syncedIds: [], updatedVersions: {}, conflicts: [] });
     }
+    if (rawList.length > 50) {
+      return jsonResponse(
+        {
+          error: 'Batch limit exceeded (max 50 trips per request).',
+          code: 'BATCH_LIMIT_EXCEEDED',
+          endpoint: ENDPOINT,
+        },
+        400
+      );
+    }
+
+    const forceOverwrite = new Set(
+      Array.isArray(body.forceOverwriteIds)
+        ? (body.forceOverwriteIds.filter(isValidId) as string[])
+        : []
+    );
+
+    const now = new Date().toISOString();
+    const householdId = auth.household.householdId;
+
+    const existingRes = await bindValues(
+      db.prepare('SELECT * FROM trips WHERE householdId = ?'),
+      householdId
+    ).all<TripRow>();
+    const existingById = new Map<string, TripRow>();
+    for (const r of existingRes.results || []) {
+      existingById.set(r.id, r);
+    }
+
+    const statements = [];
+    const syncedIds: string[] = [];
+    const updatedVersions: Record<string, number> = {};
+    const conflicts: SyncConflictRecord[] = [];
+
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return jsonResponse(
+          { error: 'Each trip record must be an object.', code: 'INVALID_RECORD', endpoint: ENDPOINT },
+          400
+        );
+      }
+      const t = item as Record<string, unknown>;
+      if (!isValidId(t.id) || !isValidId(t.vehicleId)) {
+        return jsonResponse(
+          { error: 'Each trip requires valid id and vehicleId.', code: 'INVALID_ID', endpoint: ENDPOINT },
+          400
+        );
+      }
+
+      const name = String(t.name || '').trim().slice(0, 100);
+      const startDate = String(t.startDate || '').trim();
+      if (!name || !ISO_DATE_RE.test(startDate)) {
+        return jsonResponse(
+          {
+            error: 'Trip name and YYYY-MM-DD startDate are required.',
+            code: 'INVALID_TRIP_FIELDS',
+            endpoint: ENDPOINT,
+          },
+          400
+        );
+      }
+
+      const existing = existingById.get(t.id);
+      const clientVersion = Math.max(1, Math.round(Number(t.version) || 1));
+      if (existing && !existing.deletedAt && !forceOverwrite.has(t.id)) {
+        const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+        if (clientVersion < serverVersion) {
+          conflicts.push({
+            id: t.id,
+            entityType: 'trip',
+            localVersion: clientVersion,
+            serverVersion,
+            localRecord: t,
+            serverRecord: mapTripRow(existing),
+          });
+          continue;
+        }
+      }
+
+      const nextVersion = existing
+        ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+        : 1;
+
+      const category = VALID_CATEGORIES.has(String(t.category)) ? String(t.category) : 'road_trip';
+      const status = VALID_STATUSES.has(String(t.status)) ? String(t.status) : 'active';
+      const endDate =
+        typeof t.endDate === 'string' && ISO_DATE_RE.test(t.endDate) ? t.endDate : null;
+      const startOdometer =
+        t.startOdometer !== undefined &&
+        t.startOdometer !== null &&
+        t.startOdometer !== '' &&
+        Number.isFinite(Number(t.startOdometer))
+          ? Math.max(0, Math.round(Number(t.startOdometer)))
+          : null;
+      const endOdometer =
+        t.endOdometer !== undefined &&
+        t.endOdometer !== null &&
+        t.endOdometer !== '' &&
+        Number.isFinite(Number(t.endOdometer))
+          ? Math.max(0, Math.round(Number(t.endOdometer)))
+          : null;
+      const towing = t.towing === true || t.towing === 1 || category === 'towing' ? 1 : 0;
+      const trailerId = towing === 1 && isValidId(t.trailerId) ? t.trailerId : null;
+      const isOffRoad = t.isOffRoad === true || t.isOffRoad === 1 ? 1 : 0;
+      const waypointsJson = sanitizeWaypointsJson(t.waypointsJson);
+      const notes = String(t.notes || '').trim().slice(0, 1500);
+      const createdAt = typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now;
+      const updatedAt = typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now;
+
+      statements.push(
+        bindValues(
+          db.prepare(
+            `INSERT INTO trips (
+              id, householdId, vehicleId, trailerId, name, category, status,
+              startDate, endDate, startOdometer, endOdometer, towing, isOffRoad,
+              waypointsJson, notes, version, deletedAt, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              vehicleId = excluded.vehicleId,
+              trailerId = excluded.trailerId,
+              name = excluded.name,
+              category = excluded.category,
+              status = excluded.status,
+              startDate = excluded.startDate,
+              endDate = excluded.endDate,
+              startOdometer = excluded.startOdometer,
+              endOdometer = excluded.endOdometer,
+              towing = excluded.towing,
+              isOffRoad = excluded.isOffRoad,
+              waypointsJson = excluded.waypointsJson,
+              notes = excluded.notes,
+              version = excluded.version,
+              deletedAt = NULL,
+              updatedAt = excluded.updatedAt
+            WHERE trips.householdId = excluded.householdId`
+          ),
+          t.id,
+          householdId,
+          t.vehicleId,
+          trailerId ?? null,
+          name,
+          category,
+          status,
+          startDate,
+          endDate ?? null,
+          startOdometer ?? null,
+          endOdometer ?? null,
+          towing,
+          isOffRoad,
+          waypointsJson ?? null,
+          notes,
+          nextVersion,
+          createdAt,
+          updatedAt
+        )
+      );
+      syncedIds.push(t.id);
+      updatedVersions[t.id] = nextVersion;
+    }
+
+    if (statements.length > 0) {
+      await db.batch(statements);
+    }
+
+    return jsonResponse(
+      { syncedIds, updatedVersions, conflicts },
+      conflicts.length > 0 ? 409 : 200
+    );
   }
+);
 
-  if (!isValidId(id)) {
-    return jsonResponse({ error: 'Valid trip id is required.' }, 400);
+export const onRequestDelete = withApiErrorHandling(
+  ENDPOINT,
+  async (context: PagesContext): Promise<Response> => {
+    const auth = await requireHouseholdAuth(context.request, context.env);
+    if ('response' in auth) return auth.response;
+
+    const dbCheck = requireDbBinding(context.env, ENDPOINT);
+    if ('response' in dbCheck) return dbCheck.response;
+    const db = dbCheck.db;
+
+    const url = parseRequestUrl(context.request);
+    if (!url) {
+      return jsonResponse({ error: 'Invalid request URL.', code: 'INVALID_URL', endpoint: ENDPOINT }, 400);
+    }
+
+    let id = url.searchParams.get('id');
+    if (!id) {
+      const parsed = await parseJsonBody<{ id?: string }>(context.request, ENDPOINT);
+      if ('data' in parsed && typeof parsed.data.id === 'string') {
+        id = parsed.data.id;
+      }
+    }
+
+    if (!isValidId(id)) {
+      return jsonResponse(
+        { error: 'Valid trip id is required.', code: 'INVALID_ID', endpoint: ENDPOINT },
+        400
+      );
+    }
+
+    const now = new Date().toISOString();
+    const householdId = auth.household.householdId;
+
+    await db.batch([
+      bindValues(
+        db.prepare('UPDATE expenses SET tripId = NULL, updatedAt = ? WHERE tripId = ? AND householdId = ?'),
+        now,
+        id,
+        householdId
+      ),
+      bindValues(
+        db.prepare(
+          'UPDATE trips SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+        ),
+        now,
+        now,
+        id,
+        householdId
+      ),
+      bindValues(
+        db.prepare(
+          "UPDATE attachments SET deletedAt = ? WHERE entityType = 'trip' AND entityId = ? AND householdId = ?"
+        ),
+        now,
+        id,
+        householdId
+      ),
+    ]);
+
+    return jsonResponse({ deletedId: id });
   }
-
-  const now = new Date().toISOString();
-  const householdId = auth.household.householdId;
-
-  await context.env.DB.batch([
-    context.env.DB.prepare(
-      'UPDATE expenses SET tripId = NULL, updatedAt = ? WHERE tripId = ? AND householdId = ?'
-    ).bind(now, id, householdId),
-    context.env.DB.prepare(
-      'UPDATE trips SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
-    ).bind(now, now, id, householdId),
-    context.env.DB.prepare(
-      "UPDATE attachments SET deletedAt = ? WHERE entityType = 'trip' AND entityId = ? AND householdId = ?"
-    ).bind(now, id, householdId),
-  ]);
-
-  return jsonResponse({ deletedId: id });
-}
+);

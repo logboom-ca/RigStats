@@ -2443,6 +2443,17 @@ async function startServer() {
       await withStoreLock(async () => {
         const store = await readStore();
 
+        const householdVehicleIds = new Set(
+          store.vehicles
+            .filter((v) => v.householdId === householdId)
+            .map((v) => String(v.id))
+        );
+        const householdTemplateIds = new Set(
+          store.checklistTemplates
+            .filter((tpl) => tpl.householdId === householdId)
+            .map((tpl) => String(tpl.id))
+        );
+
         for (const item of rawTemplates as unknown[]) {
           if (!item || typeof item !== 'object') throw new Error('Invalid checklist template.');
           const t = item as Record<string, unknown>;
@@ -2482,11 +2493,15 @@ async function startServer() {
           const intervalMonths = parseOptionalIntRange(t.intervalMonths, 1, 120);
           const intervalKm = parseOptionalIntRange(t.intervalKm, 100, 1_000_000);
           const dueMonth = parseOptionalIntRange(t.dueMonth, 1, 12);
+          const resolvedVehicleId =
+            isValidId(t.vehicleId) && householdVehicleIds.has(String(t.vehicleId))
+              ? String(t.vehicleId)
+              : undefined;
 
           const record: Record<string, unknown> = {
             id: t.id,
             householdId,
-            ...(isValidId(t.vehicleId) ? { vehicleId: t.vehicleId } : {}),
+            ...(resolvedVehicleId ? { vehicleId: resolvedVehicleId } : {}),
             title,
             category: VALID_CHECKLIST_CATEGORIES.has(String(t.category))
               ? String(t.category)
@@ -2507,6 +2522,7 @@ async function startServer() {
 
           if (existingIdx >= 0) store.checklistTemplates[existingIdx] = record;
           else store.checklistTemplates.push(record);
+          householdTemplateIds.add(String(t.id));
           syncedTemplateIds.push(t.id);
           updatedTemplateVersions[t.id] = nextVersion;
         }
@@ -2516,6 +2532,16 @@ async function startServer() {
           const r = item as Record<string, unknown>;
           if (!isValidId(r.id) || !isValidId(r.templateId) || !isValidId(r.vehicleId)) {
             throw new Error('Each checklist run requires valid id, templateId, and vehicleId.');
+          }
+          if (!householdVehicleIds.has(String(r.vehicleId))) {
+            throw new Error(
+              `Checklist run ${r.id} references vehicle ${r.vehicleId}, which was not found in this household.`
+            );
+          }
+          if (!householdTemplateIds.has(String(r.templateId))) {
+            throw new Error(
+              `Checklist run ${r.id} references template ${r.templateId}, which was not found in this household.`
+            );
           }
           const title = String(r.title || '').trim().slice(0, 120);
           if (!title) throw new Error('Checklist run title is required.');
@@ -3044,11 +3070,48 @@ async function startServer() {
     }
   );
 
-  // Multer file-size error handler
-  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  // Return JSON 404 for unknown /api/* routes instead of falling through to SPA HTML
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.path}`,
+      code: 'NOT_FOUND',
+      endpoint: req.path,
+    });
+  });
+
+  // Structured JSON error handler for Multer limits, malformed JSON bodies, and /api/* errors
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
     if (err && typeof err === 'object' && 'code' in err && err.code === 'LIMIT_FILE_SIZE') {
       res.status(413).json({
         error: 'File exceeds the maximum upload limit (15 MB for photos/PDFs, 25 MB for videos).',
+        code: 'FILE_TOO_LARGE',
+        endpoint: req.path,
+      });
+      return;
+    }
+    if (
+      err instanceof SyntaxError &&
+      'status' in err &&
+      (err as { status?: number }).status === 400 &&
+      'body' in err
+    ) {
+      res.status(400).json({
+        error: 'Invalid or malformed JSON request body.',
+        code: 'INVALID_JSON',
+        endpoint: req.path,
+      });
+      return;
+    }
+    if (req.path.startsWith('/api/')) {
+      console.error(`[RigStats API Error] ${req.method} ${req.path}`, err);
+      res.status(500).json({
+        error: 'An unexpected server error occurred. Please try again.',
+        code: 'INTERNAL_ERROR',
+        endpoint: req.path,
       });
       return;
     }

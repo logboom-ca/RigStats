@@ -15,7 +15,7 @@ import type {
 } from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 9;
+const DB_VERSION = 10;
 export const CURRENT_SYNC_SCHEMA_VERSION = DB_VERSION;
 
 export interface SyncWatermark {
@@ -113,9 +113,12 @@ function openDb(): Promise<IDBDatabase> {
       ensureIndex(vehicleIssuesStore, 'vehicleId', 'vehicleId');
       ensureIndex(vehicleIssuesStore, 'status', 'status');
 
-      if (!db.objectStoreNames.contains(STORES.checklistTemplates)) {
-        db.createObjectStore(STORES.checklistTemplates, { keyPath: 'id' });
-      }
+      const checklistTemplatesStore = db.objectStoreNames.contains(STORES.checklistTemplates)
+        ? tx!.objectStore(STORES.checklistTemplates)
+        : db.createObjectStore(STORES.checklistTemplates, { keyPath: 'id' });
+      ensureIndex(checklistTemplatesStore, 'vehicleId', 'vehicleId');
+      ensureIndex(checklistTemplatesStore, 'category', 'category');
+
       const checklistRunsStore = db.objectStoreNames.contains(STORES.checklistRuns)
         ? tx!.objectStore(STORES.checklistRuns)
         : db.createObjectStore(STORES.checklistRuns, { keyPath: 'id' });
@@ -142,8 +145,29 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORES.metadata, { keyPath: 'key' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error || new Error('Failed to open IndexedDB.'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error || new Error('Failed to open IndexedDB.'));
+    };
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(
+        new Error(
+          'Local offline storage upgrade is blocked by another open RigStats tab. Close other tabs and retry.'
+        )
+      );
+    };
   });
   return dbPromise;
 }

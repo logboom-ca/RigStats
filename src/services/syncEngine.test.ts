@@ -15,6 +15,7 @@ import type {
   Vehicle,
   VehicleIssue,
 } from '../types';
+import { ApiError, formatApiErrorMessage } from './apiClient';
 import { CURRENT_SYNC_SCHEMA_VERSION, type SyncWatermark } from './localDb';
 import {
   computeNextWatermark,
@@ -685,3 +686,125 @@ describe('syncEngine — HTTP 409 conflict preservation & resolution', () => {
     expect(s2.expenses.get('e-conflict')?.syncStatus).toBe('synced');
   });
 });
+
+describe('syncEngine — checklist batching & 503 schema-out-of-date handling', () => {
+  it('chunks pending checklist templates before runs in batches of 50 to stay within API limits', async () => {
+    const templates = new Map<string, ChecklistTemplate>();
+    const runs = new Map<string, ChecklistRun>();
+
+    for (let i = 0; i < 65; i += 1) {
+      const id = `tpl-${i}`;
+      templates.set(id, {
+        id,
+        householdId: 'hh-1',
+        title: `Template ${i}`,
+        category: 'seasonal',
+        assetScope: 'all',
+        itemsJson: '[]',
+        isPreset: false,
+        version: 1,
+        syncStatus: 'pending',
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      });
+    }
+    for (let i = 0; i < 55; i += 1) {
+      const id = `run-${i}`;
+      runs.set(id, {
+        id,
+        householdId: 'hh-1',
+        templateId: 'tpl-0',
+        vehicleId: 'v-1',
+        title: `Run ${i}`,
+        status: 'in_progress',
+        startedDate: '2026-06-01',
+        resultsJson: '[]',
+        notes: '',
+        completedBy: 'Michael',
+        version: 1,
+        syncStatus: 'pending',
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      });
+    }
+
+    const { state, local } = createInMemoryLocalDeps({
+      checklistTemplates: templates,
+      checklistRuns: runs,
+    });
+
+    const callOrder: { templates: number; runs: number }[] = [];
+    const api = createMockApiDeps({
+      upsertChecklistsRemote: vi.fn(async (_pin, payload) => {
+        const tList: ChecklistTemplate[] = payload.templates || [];
+        const rList: ChecklistRun[] = payload.runs || [];
+        callOrder.push({ templates: tList.length, runs: rList.length });
+        return {
+          syncedTemplateIds: tList.map((t) => t.id),
+          syncedRunIds: rList.map((r) => r.id),
+          updatedTemplateVersions: Object.fromEntries(tList.map((t) => [t.id, 2])),
+          updatedRunVersions: Object.fromEntries(rList.map((r) => [r.id, 2])),
+          conflicts: [],
+        };
+      }),
+    });
+
+    await executeSyncCycle({}, { api, local });
+
+    // Templates pushed in 2 chunks (50, 15) BEFORE runs pushed in 2 chunks (50, 5)
+    expect(callOrder).toEqual([
+      { templates: 50, runs: 0 },
+      { templates: 15, runs: 0 },
+      { templates: 0, runs: 50 },
+      { templates: 0, runs: 5 },
+    ]);
+    expect(Array.from(state.checklistTemplates.values()).every((t) => t.syncStatus === 'synced')).toBe(
+      true
+    );
+    expect(Array.from(state.checklistRuns.values()).every((r) => r.syncStatus === 'synced')).toBe(
+      true
+    );
+  });
+
+  it('halts sync without advancing watermark on 503 SCHEMA_OUT_OF_DATE and formats migration hint clearly', async () => {
+    const initialWatermark: SyncWatermark = {
+      householdId: 'hh-1',
+      lastSyncedAt: '2026-06-01T10:00:00.000Z',
+      dbSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+      updatedAt: '2026-06-01T10:00:00.000Z',
+    };
+    const { state, local } = createInMemoryLocalDeps({
+      watermarks: new Map([['hh-1', initialWatermark]]),
+    });
+
+    const schemaError = new ApiError(
+      'Database table "checklist_templates" is missing on /api/checklists.',
+      503,
+      {
+        code: 'SCHEMA_OUT_OF_DATE',
+        hint: 'Apply pending Cloudflare D1 migrations with: wrangler d1 migrations apply rigstats-db --remote',
+        endpoint: '/api/checklists',
+      }
+    );
+
+    const api = createMockApiDeps({
+      fetchChecklistsRemote: vi.fn(async () => {
+        throw schemaError;
+      }),
+    });
+
+    let caught: unknown;
+    try {
+      await executeSyncCycle({}, { api, local });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ApiError);
+    expect(state.watermarks.get('hh-1')?.lastSyncedAt).toBe('2026-06-01T10:00:00.000Z');
+    const formatted = formatApiErrorMessage(caught);
+    expect(formatted).toContain('checklist_templates');
+    expect(formatted).toContain('wrangler d1 migrations apply rigstats-db --remote');
+  });
+});
+

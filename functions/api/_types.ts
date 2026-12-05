@@ -36,9 +36,9 @@ export interface R2Bucket {
 }
 
 export interface Env {
-  DB: D1Database;
-  RECEIPTS_BUCKET: R2Bucket;
-  GEMINI_API_KEY: string;
+  DB?: D1Database;
+  RECEIPTS_BUCKET?: R2Bucket;
+  GEMINI_API_KEY?: string;
   SESSION_SECRET?: string;
 }
 
@@ -47,6 +47,7 @@ export interface PagesContext {
   env: Env;
   params: Record<string, string | string[]>;
   waitUntil(promise: Promise<unknown>): void;
+  next?: () => Promise<Response>;
 }
 
 export type SyncEntityKind =
