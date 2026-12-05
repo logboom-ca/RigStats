@@ -21,11 +21,92 @@ interface VehicleRow {
   purchaseDealer: string | null;
   vin: string | null;
   licensePlate: string | null;
+  specsJson: string | null;
+  notes: string | null;
   isActive: number;
   version: number;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+function sanitizeSpecsJson(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  let parsed: unknown;
+  if (typeof raw === 'string') {
+    if (raw.length > 32_000) return null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+    parsed = raw;
+  } else {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = { schemaVersion: 1 };
+
+  const cleanFieldMap = (src: unknown): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+    const entries = Object.entries(src as Record<string, unknown>).slice(0, 60);
+    for (const [k, val] of entries) {
+      const key = String(k).trim().slice(0, 64);
+      const str = typeof val === 'string' ? val.trim().slice(0, 240) : '';
+      if (key && str) out[key] = str;
+    }
+    return out;
+  };
+
+  const fields = cleanFieldMap(obj.fields);
+  if (Object.keys(fields).length > 0) {
+    cleaned.fields = fields;
+  }
+
+  const partNumbers = cleanFieldMap(obj.partNumbers);
+  if (Object.keys(partNumbers).length > 0) {
+    cleaned.partNumbers = partNumbers;
+  }
+
+  if (Array.isArray(obj.customSpecs)) {
+    const customSpecs = obj.customSpecs
+      .slice(0, 40)
+      .map((item, idx) => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const label = String(rec.label || '').trim().slice(0, 80);
+        const value = String(rec.value || '').trim().slice(0, 200);
+        const partNumber = String(rec.partNumber || '').trim().slice(0, 80);
+        const category = String(rec.category || '').trim().slice(0, 40);
+        const notes = String(rec.notes || '').trim().slice(0, 200);
+        if (!label && !value && !partNumber) return null;
+        return {
+          id:
+            typeof rec.id === 'string' && rec.id.trim()
+              ? rec.id.trim().slice(0, 64)
+              : `spec-${idx + 1}`,
+          label: label || `Custom Spec ${idx + 1}`,
+          value,
+          ...(partNumber ? { partNumber } : {}),
+          ...(category ? { category } : {}),
+          ...(notes ? { notes } : {}),
+        };
+      })
+      .filter(Boolean);
+    if (customSpecs.length > 0) {
+      cleaned.customSpecs = customSpecs;
+    }
+  }
+
+  if (!cleaned.fields && !cleaned.partNumbers && !cleaned.customSpecs) {
+    return null;
+  }
+
+  const serialized = JSON.stringify(cleaned);
+  return serialized.length <= 32_000 ? serialized : null;
 }
 
 const VALID_VEHICLE_TYPES = new Set(['vehicle', 'trailer']);
@@ -73,6 +154,8 @@ function mapVehicleRow(row: VehicleRow) {
     ...(row.purchaseDealer ? { purchaseDealer: row.purchaseDealer } : {}),
     ...(row.vin ? { vin: row.vin } : {}),
     ...(row.licensePlate ? { licensePlate: row.licensePlate } : {}),
+    ...(row.specsJson ? { specsJson: row.specsJson } : {}),
+    notes: typeof row.notes === 'string' ? row.notes : '',
     isActive: row.isActive !== 0,
     version: Math.max(1, Math.round(Number(row.version) || 1)),
     createdAt: row.createdAt,
@@ -246,6 +329,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       typeof v.licensePlate === 'string' && v.licensePlate.trim()
         ? v.licensePlate.trim().toUpperCase().slice(0, 20)
         : null;
+    const specsJson = sanitizeSpecsJson(v.specsJson);
+    const notes = typeof v.notes === 'string' ? v.notes.trim().slice(0, 4000) : '';
     const isActive = v.isActive === false || v.isActive === 0 ? 0 : 1;
     const createdAt = typeof v.createdAt === 'string' && v.createdAt ? v.createdAt : now;
     const updatedAt = typeof v.updatedAt === 'string' && v.updatedAt ? v.updatedAt : now;
@@ -256,8 +341,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           id, householdId, vehicleType, trailerType, name, year, make, model, fuelType,
           fuelTankCapacityLitres, color, initialOdometer, initialOdometerDate,
           purchaseDate, purchasePrice, purchaseCurrency, purchaseDealer, vin, licensePlate,
-          isActive, version, deletedAt, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+          specsJson, notes, isActive, version, deletedAt, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleType = excluded.vehicleType,
           trailerType = excluded.trailerType,
@@ -276,6 +361,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           purchaseDealer = excluded.purchaseDealer,
           vin = excluded.vin,
           licensePlate = excluded.licensePlate,
+          specsJson = excluded.specsJson,
+          notes = excluded.notes,
           isActive = excluded.isActive,
           version = excluded.version,
           deletedAt = NULL,
@@ -301,6 +388,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         purchaseDealer ?? null,
         vin ?? null,
         licensePlate ?? null,
+        specsJson ?? null,
+        notes,
         isActive,
         nextVersion,
         createdAt,
@@ -370,6 +459,12 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
         'UPDATE vehicle_issues SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
       ).bind(now, now, id, householdId),
       context.env.DB.prepare(
+        'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+      ).bind(now, now, id, householdId),
+      context.env.DB.prepare(
+        'UPDATE checklist_templates SET vehicleId = NULL, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+      ).bind(now, id, householdId),
+      context.env.DB.prepare(
         "UPDATE attachments SET deletedAt = ? WHERE entityType = 'vehicle' AND entityId = ? AND householdId = ?"
       ).bind(now, id, householdId),
     ]);
@@ -396,6 +491,12 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
       context.env.DB.prepare(
         'UPDATE vehicle_issues SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
       ).bind(now, now, id, householdId),
+      context.env.DB.prepare(
+        'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+      ).bind(now, now, id, householdId),
+      context.env.DB.prepare(
+        'UPDATE checklist_templates SET vehicleId = NULL, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+      ).bind(now, id, householdId),
       context.env.DB.prepare(
         "UPDATE attachments SET deletedAt = ? WHERE entityType = 'vehicle' AND entityId = ? AND householdId = ?"
       ).bind(now, id, householdId),

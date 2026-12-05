@@ -10,6 +10,8 @@ const ENTITY_LABELS: Record<SyncConflict['entityType'], string> = {
   tireSet: 'Tire Set',
   maintenancePlan: 'Maintenance Plan Item',
   vehicleIssue: 'Vehicle / Trailer Issue',
+  checklistTemplate: 'Checklist Template',
+  checklistRun: 'Inspection Checklist Run',
 };
 
 const IGNORED_DIFF_KEYS = new Set([
@@ -34,6 +36,46 @@ function summarizeRecordTitle(rec: Record<string, unknown>, entityType: SyncConf
   return String(rec.id || '').slice(0, 8);
 }
 
+function formatConflictValue(key: string, val: unknown): string {
+  if (val === undefined || val === null || val === '') return '—';
+  if (key === 'specsJson' && typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val) as {
+        fields?: Record<string, string>;
+        partNumbers?: Record<string, string>;
+        customSpecs?: unknown[];
+      };
+      const fieldCount = parsed.fields ? Object.keys(parsed.fields).length : 0;
+      const partCount = parsed.partNumbers ? Object.keys(parsed.partNumbers).length : 0;
+      const customCount = Array.isArray(parsed.customSpecs) ? parsed.customSpecs.length : 0;
+      return `${fieldCount} specs · ${partCount} part #s · ${customCount} custom`;
+    } catch {
+      return 'Specs updated';
+    }
+  }
+  if (key === 'itemsJson' && typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val) as unknown[];
+      return Array.isArray(parsed) ? `${parsed.length} checklist steps` : 'Steps updated';
+    } catch {
+      return 'Steps updated';
+    }
+  }
+  if (key === 'resultsJson' && typeof val === 'string') {
+    try {
+      const parsed = JSON.parse(val) as Array<{ status?: string }>;
+      if (!Array.isArray(parsed)) return 'Results updated';
+      const pass = parsed.filter((r) => r.status === 'pass').length;
+      const flagged = parsed.filter((r) => r.status === 'flagged').length;
+      const na = parsed.filter((r) => r.status === 'na').length;
+      return `${pass} pass · ${flagged} flagged · ${na} N/A (${parsed.length} total)`;
+    } catch {
+      return 'Results updated';
+    }
+  }
+  return typeof val === 'object' ? JSON.stringify(val) : String(val);
+}
+
 function getDiffFields(
   localRec: Record<string, unknown>,
   serverRec: Record<string, unknown>
@@ -45,10 +87,22 @@ function getDiffFields(
     if (IGNORED_DIFF_KEYS.has(key)) continue;
     const lv = localRec[key];
     const sv = serverRec[key];
-    const lStr = lv === undefined || lv === null ? '—' : typeof lv === 'object' ? JSON.stringify(lv) : String(lv);
-    const sStr = sv === undefined || sv === null ? '—' : typeof sv === 'object' ? JSON.stringify(sv) : String(sv);
-    if (lStr !== sStr) {
-      diffs.push({ key, localVal: lStr, serverVal: sStr });
+    const rawL = lv === undefined || lv === null ? '' : typeof lv === 'object' ? JSON.stringify(lv) : String(lv);
+    const rawS = sv === undefined || sv === null ? '' : typeof sv === 'object' ? JSON.stringify(sv) : String(sv);
+    if (rawL !== rawS) {
+      const displayKey =
+        key === 'specsJson'
+          ? 'specs'
+          : key === 'itemsJson'
+          ? 'steps'
+          : key === 'resultsJson'
+          ? 'results'
+          : key;
+      diffs.push({
+        key: displayKey,
+        localVal: formatConflictValue(key, lv),
+        serverVal: formatConflictValue(key, sv),
+      });
     }
   }
   return diffs.slice(0, 8);

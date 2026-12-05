@@ -9,9 +9,11 @@ import {
   Plus,
   Trash2,
   Truck,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { countPopulatedSpecs, getFleetSpecPreviewItems } from '../data/vehicleSpecs';
 import {
   CURRENCY_CODES,
   FUEL_GRADES,
@@ -33,6 +35,7 @@ import {
   getLatestOdometer,
 } from '../utils/calculations';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
+import { VehicleSpecsPanel } from './VehicleSpecsPanel';
 
 const COLOR_SWATCHES = ['#87968D', '#C96F43', '#5C6B63', '#4B6B7A', '#A89F91', '#3B423D'];
 
@@ -102,8 +105,13 @@ function vehicleToFormState(v: Vehicle): AssetFormState {
   };
 }
 
-export const FleetView: React.FC = () => {
+interface FleetViewProps {
+  onOpenVehicleSpecs?: (vehicleId: string) => void;
+}
+
+export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
   const {
+    vehicles,
     motorizedVehicles,
     trailers,
     activeVehicleId,
@@ -126,6 +134,12 @@ export const FleetView: React.FC = () => {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [viewingEntity, setViewingEntity] = useState<{ title: string; entityId: string } | null>(
     null
+  );
+  const [specsDrawerVehicleId, setSpecsDrawerVehicleId] = useState<string | null>(null);
+
+  const specsDrawerVehicle = useMemo(
+    () => (specsDrawerVehicleId ? vehicles.find((v) => v.id === specsDrawerVehicleId) || null : null),
+    [vehicles, specsDrawerVehicleId]
   );
 
   const vehicleBreakdowns = useMemo(() => {
@@ -246,8 +260,56 @@ export const FleetView: React.FC = () => {
     </div>
   );
 
+  const renderSpecStrip = (asset: Vehicle) => {
+    const previewItems = getFleetSpecPreviewItems(asset);
+    const totalSpecs = countPopulatedSpecs(asset.specsJson);
+    const hasNotes = Boolean((asset.notes || '').trim());
+
+    return (
+      <div className="pt-3 border-t border-[#D4CEC2] dark:border-[#343A35] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <Wrench className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+          {previewItems.length > 0 ? (
+            <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] truncate">
+              {previewItems.map((item, idx) => (
+                <React.Fragment key={item.label}>
+                  {idx > 0 && <span className="mx-1.5 text-[#87968D]">·</span>}
+                  <span>{item.label}: </span>
+                  <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                    {item.value}
+                  </span>
+                </React.Fragment>
+              ))}
+            </p>
+          ) : hasNotes ? (
+            <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+              Rig notes saved · add fluids, filters &amp; torque specs
+            </span>
+          ) : (
+            <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+              No part numbers or torque specs recorded yet
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setSpecsDrawerVehicleId(asset.id)}
+          className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-[11px] font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#C96F43] hover:text-[#C96F43] whitespace-nowrap shrink-0 transition-colors"
+        >
+          <Wrench className="w-3.5 h-3.5 text-[#87968D]" />
+          <span>Specs &amp; Notes</span>
+          {totalSpecs > 0 && (
+            <span className="font-mono tabular-nums text-[#87968D]">({totalSpecs})</span>
+          )}
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
+      <div className={`space-y-6 ${specsDrawerVehicle ? 'print:hidden' : ''}`}>
       {/* Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
@@ -694,6 +756,8 @@ export const FleetView: React.FC = () => {
                   </div>
                 )}
 
+                {renderSpecStrip(v)}
+
                 {renderAttachmentStrip(v, atts)}
 
                 {confirmDeleteId === v.id && (
@@ -841,6 +905,8 @@ export const FleetView: React.FC = () => {
                     </div>
                   </div>
 
+                  {renderSpecStrip(tr)}
+
                   {renderAttachmentStrip(tr, atts)}
 
                   {confirmDeleteId === tr.id && (
@@ -882,6 +948,39 @@ export const FleetView: React.FC = () => {
           onClose={() => setViewingEntity(null)}
           onDeleteAttachment={deleteAttachment}
         />
+      )}
+      </div>
+
+      {/* Slide-Over Specs & Quick-Reference Notes Drawer (Vehicles & Trailers) */}
+      {specsDrawerVehicle && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${specsDrawerVehicle.name} Specs and Quick-Reference Notes`}
+          className="fixed inset-0 z-40 flex justify-end bg-[#181A18]/60 backdrop-blur-xs print:static print:inset-auto print:z-auto print:block print:bg-white print:backdrop-blur-none"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setSpecsDrawerVehicleId(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-3xl h-full overflow-y-auto bg-[#EBE7DF] dark:bg-[#181A18] border-l border-[#D4CEC2] dark:border-[#343A35] shadow-2xl p-4 sm:p-6 print:max-w-none print:h-auto print:overflow-visible print:bg-white print:border-0 print:shadow-none print:p-0">
+            <VehicleSpecsPanel
+              vehicle={specsDrawerVehicle}
+              variant="drawer"
+              onCloseDrawer={() => setSpecsDrawerVehicleId(null)}
+              onOpenInReport={
+                specsDrawerVehicle.vehicleType !== 'trailer' && onOpenVehicleSpecs
+                  ? () => {
+                      const targetId = specsDrawerVehicle.id;
+                      setSpecsDrawerVehicleId(null);
+                      onOpenVehicleSpecs(targetId);
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        </div>
       )}
     </div>
   );

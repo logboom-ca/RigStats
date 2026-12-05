@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useMemo, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   History,
+  ListChecks,
   Plus,
   PlusCircle,
   Route,
@@ -42,6 +43,10 @@ const SettingsView = lazy(() =>
 const IssuesView = lazy(() =>
   import('./components/IssuesView').then((m) => ({ default: m.IssuesView }))
 );
+const ChecklistsView = lazy(() =>
+  import('./components/ChecklistsView').then((m) => ({ default: m.ChecklistsView }))
+);
+import { calculateChecklistDueItems } from './data/checklists';
 import { ChangelogModal } from './components/ChangelogModal';
 import { ConflictResolutionModal } from './components/ConflictResolutionModal';
 import { HouseholdSetupModal } from './components/HouseholdSetupModal';
@@ -103,10 +108,15 @@ export default function App() {
     driverDisplayName,
     profile,
     mode,
+    vehicles,
     motorizedVehicles,
     activeVehicle,
     activeVehicleId,
+    expenses,
+    tireEvents,
     vehicleIssues,
+    checklistTemplates,
+    checklistRuns,
     requestVehicleSwitch,
     syncConflicts,
     toasts,
@@ -115,6 +125,12 @@ export default function App() {
 
   const [activeView, setActiveView] = useState<AppView>(getInitialAdaptiveView);
   const [issuesTargetVehicleId, setIssuesTargetVehicleId] = useState<string | null>(null);
+  const [checklistsNav, setChecklistsNav] = useState<{
+    vehicleId: string | null;
+    runId: string | null;
+    templateId: string | null;
+    seq: number;
+  }>({ vehicleId: null, runId: null, templateId: null, seq: 0 });
   const [reportNav, setReportNav] = useState<{
     vehicleId: string | null;
     tab: VehicleReportTab;
@@ -135,6 +151,19 @@ export default function App() {
 
   const openIssuesCount = vehicleIssues.filter((i) => isUnresolvedIssueStatus(i.status)).length;
 
+  const checklistsAttentionCount = useMemo(() => {
+    return calculateChecklistDueItems(
+      checklistTemplates,
+      checklistRuns,
+      vehicles,
+      expenses,
+      tireEvents
+    ).filter(
+      (item) =>
+        Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon'
+    ).length;
+  }, [checklistTemplates, checklistRuns, vehicles, expenses, tireEvents]);
+
   const openVehicleReport = (vehicleId?: string, tab: VehicleReportTab = 'overview') => {
     setReportNav((prev) => ({
       vehicleId: vehicleId || activeVehicleId || prev.vehicleId,
@@ -147,6 +176,20 @@ export default function App() {
   const openIssuesView = (vehicleId?: string) => {
     setIssuesTargetVehicleId(vehicleId || activeVehicleId || null);
     setActiveView('issues');
+  };
+
+  const openChecklistsView = (opts?: {
+    vehicleId?: string;
+    runId?: string;
+    templateId?: string;
+  }) => {
+    setChecklistsNav((prev) => ({
+      vehicleId: opts?.vehicleId ?? null,
+      runId: opts?.runId ?? null,
+      templateId: opts?.templateId ?? null,
+      seq: prev.seq + 1,
+    }));
+    setActiveView('checklists');
   };
 
   const handleLogRepairForIssue = (issue: VehicleIssue) => {
@@ -196,6 +239,7 @@ export default function App() {
     { id: 'dashboard', label: 'Dashboard', shortLabel: 'Stats', Icon: BarChart3 },
     { id: 'fleet', label: 'Fleet & Trailers', shortLabel: 'Fleet', Icon: Truck },
     { id: 'reports', label: 'Vehicle Report', shortLabel: 'Report', Icon: ClipboardCheck },
+    { id: 'checklists', label: 'Checklists', shortLabel: 'Checks', Icon: ListChecks },
     { id: 'issues', label: 'Issues & Snags', shortLabel: 'Issues', Icon: AlertOctagon },
     { id: 'entry', label: 'Entry & Batch', shortLabel: 'Entry', Icon: PlusCircle },
     { id: 'trips', label: 'Trips', shortLabel: 'Trips', Icon: Route },
@@ -214,6 +258,7 @@ export default function App() {
     dashboard: 'Analytics & Reports',
     fleet: 'Fleet & Trailers',
     reports: 'Vehicle Report & Maintenance',
+    checklists: 'Inspection Checklists & Seasonal Reports',
     issues: 'Issues & Snag Tracker',
     entry: 'Entry & Batch Logging',
     trips: 'Trips & Road Logs',
@@ -290,6 +335,11 @@ export default function App() {
                 {id === 'issues' && openIssuesCount > 0 && (
                   <span className="hidden lg:inline text-[11px] font-mono tabular-nums font-semibold text-[#C96F43]">
                     {openIssuesCount}
+                  </span>
+                )}
+                {id === 'checklists' && checklistsAttentionCount > 0 && (
+                  <span className="hidden lg:inline text-[11px] font-mono tabular-nums font-semibold text-[#C96F43]">
+                    {checklistsAttentionCount}
                   </span>
                 )}
               </button>
@@ -455,10 +505,15 @@ export default function App() {
                 onEditExpense={openEditExpense}
                 onOpenReport={openVehicleReport}
                 onOpenIssues={openIssuesView}
+                onOpenChecklists={openChecklistsView}
                 onLogRepairForIssue={handleLogRepairForIssue}
               />
             )}
-            {activeView === 'fleet' && <FleetView />}
+            {activeView === 'fleet' && (
+              <FleetView
+                onOpenVehicleSpecs={(vehicleId) => openVehicleReport(vehicleId, 'specs')}
+              />
+            )}
             {activeView === 'reports' && (
               <VehicleReportView
                 initialVehicleId={reportNav.vehicleId || activeVehicleId}
@@ -467,6 +522,15 @@ export default function App() {
                 onEditExpense={openEditExpense}
                 onQuickLogExpense={(opts) => openQuickAdd(opts)}
                 onLogRepairForIssue={handleLogRepairForIssue}
+              />
+            )}
+            {activeView === 'checklists' && (
+              <ChecklistsView
+                initialVehicleId={checklistsNav.vehicleId}
+                initialRunId={checklistsNav.runId}
+                initialTemplateId={checklistsNav.templateId}
+                navigationSeq={checklistsNav.seq}
+                onOpenIssues={openIssuesView}
               />
             )}
             {activeView === 'issues' && (

@@ -54,7 +54,9 @@ export type SyncEntityKind =
   | 'expense'
   | 'tireSet'
   | 'maintenancePlan'
-  | 'vehicleIssue';
+  | 'vehicleIssue'
+  | 'checklistTemplate'
+  | 'checklistRun';
 
 export interface SyncConflictRecord {
   id: string;

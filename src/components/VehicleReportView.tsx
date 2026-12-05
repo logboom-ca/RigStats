@@ -13,6 +13,7 @@ import {
   Droplets,
   Edit3,
   Gauge,
+  ListChecks,
   Package,
   Pencil,
   Plus,
@@ -45,9 +46,13 @@ import {
   getLatestOdometer,
   triggerFileDownload,
 } from '../utils/calculations';
+import { ChecklistsView } from './ChecklistsView';
 import { IsoDateInput } from './IsoDateInput';
 import { IssuesView } from './IssuesView';
 import { TiresView } from './TiresView';
+import { VehicleSpecsPanel } from './VehicleSpecsPanel';
+import { calculateChecklistDueItems } from '../data/checklists';
+import { countPopulatedSpecs } from '../data/vehicleSpecs';
 import {
   CURRENCY_CODES,
   MAINTENANCE_SUBCATEGORIES,
@@ -114,6 +119,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     tireEvents,
     maintenancePlans,
     vehicleIssues,
+    checklistTemplates,
+    checklistRuns,
     driverDisplayName,
     addExpense,
     editVehicle,
@@ -151,6 +158,25 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       (i) => i.vehicleId === selectedVehicle.id && isUnresolvedIssueStatus(i.status)
     ).length;
   }, [vehicleIssues, selectedVehicle]);
+
+  const selectedVehicleSpecsCount = useMemo(
+    () => (selectedVehicle ? countPopulatedSpecs(selectedVehicle.specsJson) : 0),
+    [selectedVehicle]
+  );
+
+  const selectedVehicleChecklistsDueCount = useMemo(() => {
+    if (!selectedVehicle) return 0;
+    return calculateChecklistDueItems(
+      checklistTemplates,
+      checklistRuns,
+      [selectedVehicle],
+      expenses,
+      tireEvents
+    ).filter(
+      (item) =>
+        Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon'
+    ).length;
+  }, [selectedVehicle, checklistTemplates, checklistRuns, expenses, tireEvents]);
 
   // Bulk selection state for Maintenance Schedule table
   const [selectedPlanIds, setSelectedPlanIds] = useState<Set<string>>(new Set());
@@ -1202,6 +1228,60 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
               <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#C96F43]" />
             )}
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'specs'}
+            onClick={() => setActiveSubTab('specs')}
+            className={`relative pb-2 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              activeSubTab === 'specs'
+                ? 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+            }`}
+          >
+            <Wrench
+              className={`w-4 h-4 shrink-0 ${
+                activeSubTab === 'specs' ? 'text-[#C96F43]' : 'text-[#87968D]'
+              }`}
+            />
+            <span>Specs &amp; Notes</span>
+            {selectedVehicleSpecsCount > 0 && (
+              <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                ({selectedVehicleSpecsCount})
+              </span>
+            )}
+            {activeSubTab === 'specs' && (
+              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#C96F43]" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'checklists'}
+            onClick={() => setActiveSubTab('checklists')}
+            className={`relative pb-2 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors ${
+              activeSubTab === 'checklists'
+                ? 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+            }`}
+          >
+            <ListChecks
+              className={`w-4 h-4 shrink-0 ${
+                activeSubTab === 'checklists' ? 'text-[#C96F43]' : 'text-[#87968D]'
+              }`}
+            />
+            <span>Checklists</span>
+            {selectedVehicleChecklistsDueCount > 0 && (
+              <span className="text-[11px] font-mono tabular-nums text-[#C96F43]">
+                ({selectedVehicleChecklistsDueCount} due)
+              </span>
+            )}
+            {activeSubTab === 'checklists' && (
+              <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#C96F43]" />
+            )}
+          </button>
         </div>
       </section>
 
@@ -1213,6 +1293,14 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
           initialVehicleId={selectedVehicle.id}
           onLogRepairForIssue={onLogRepairForIssue}
           onViewExpense={onEditExpense}
+        />
+      ) : activeSubTab === 'specs' ? (
+        <VehicleSpecsPanel vehicle={selectedVehicle} variant="embedded" />
+      ) : activeSubTab === 'checklists' ? (
+        <ChecklistsView
+          embedded
+          initialVehicleId={selectedVehicle.id}
+          onOpenIssues={() => setActiveSubTab('issues')}
         />
       ) : (
         <>

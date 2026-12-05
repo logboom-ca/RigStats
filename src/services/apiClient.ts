@@ -1,6 +1,8 @@
 import type {
   Attachment,
   AttachmentEntityType,
+  ChecklistRun,
+  ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
   RemoteFetchResult,
@@ -382,6 +384,106 @@ export async function upsertVehicleIssuesRemote(
 
 export async function deleteVehicleIssueRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/issues?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: pinHeaders(pin),
+  });
+  await parseJsonOrThrow(res);
+}
+
+// --- Inspection Checklists & Seasonal Reports ---
+export async function fetchChecklistsRemote(pin: string): Promise<{
+  templates: ChecklistTemplate[];
+  runs: ChecklistRun[];
+  deletedTemplateIds: string[];
+  deletedRunIds: string[];
+}> {
+  const res = await fetch('/api/checklists', {
+    method: 'GET',
+    headers: pinHeaders(pin),
+  });
+  const data = await parseJsonOrThrow<{
+    templates?: ChecklistTemplate[];
+    runs?: ChecklistRun[];
+    deletedTemplateIds?: string[];
+    deletedRunIds?: string[];
+  }>(res);
+  return {
+    templates: Array.isArray(data.templates) ? data.templates : [],
+    runs: Array.isArray(data.runs) ? data.runs : [],
+    deletedTemplateIds: Array.isArray(data.deletedTemplateIds) ? data.deletedTemplateIds : [],
+    deletedRunIds: Array.isArray(data.deletedRunIds) ? data.deletedRunIds : [],
+  };
+}
+
+export async function upsertChecklistsRemote(
+  pin: string,
+  payload: {
+    templates?: ChecklistTemplate[];
+    runs?: ChecklistRun[];
+    forceOverwriteIds?: string[];
+  }
+): Promise<{
+  syncedTemplateIds: string[];
+  syncedRunIds: string[];
+  updatedTemplateVersions: Record<string, number>;
+  updatedRunVersions: Record<string, number>;
+  conflicts: SyncConflict[];
+}> {
+  const templates = payload.templates || [];
+  const runs = payload.runs || [];
+  if (templates.length === 0 && runs.length === 0) {
+    return {
+      syncedTemplateIds: [],
+      syncedRunIds: [],
+      updatedTemplateVersions: {},
+      updatedRunVersions: {},
+      conflicts: [],
+    };
+  }
+  const res = await fetch('/api/checklists', {
+    method: 'POST',
+    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      templates,
+      runs,
+      forceOverwriteIds: payload.forceOverwriteIds,
+    }),
+  });
+  let body: Record<string, unknown> | null = null;
+  try {
+    body = (await res.json()) as Record<string, unknown>;
+  } catch {
+    // non-json
+  }
+  if (!res.ok && res.status !== 409) {
+    const msg =
+      (body && typeof body.error === 'string' && body.error) ||
+      `Request failed with status ${res.status}`;
+    throw new ApiError(msg, res.status);
+  }
+  return {
+    syncedTemplateIds: Array.isArray(body?.syncedTemplateIds)
+      ? (body!.syncedTemplateIds as string[])
+      : [],
+    syncedRunIds: Array.isArray(body?.syncedRunIds) ? (body!.syncedRunIds as string[]) : [],
+    updatedTemplateVersions:
+      body?.updatedTemplateVersions && typeof body.updatedTemplateVersions === 'object'
+        ? (body.updatedTemplateVersions as Record<string, number>)
+        : {},
+    updatedRunVersions:
+      body?.updatedRunVersions && typeof body.updatedRunVersions === 'object'
+        ? (body.updatedRunVersions as Record<string, number>)
+        : {},
+    conflicts: Array.isArray(body?.conflicts) ? (body!.conflicts as SyncConflict[]) : [],
+  };
+}
+
+export async function deleteChecklistRemote(
+  pin: string,
+  kind: 'template' | 'run',
+  id: string
+): Promise<void> {
+  const res = await fetch(`/api/checklists?kind=${kind}&id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: pinHeaders(pin),
   });

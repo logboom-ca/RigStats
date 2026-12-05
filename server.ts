@@ -54,6 +54,17 @@ const VALID_ISSUE_CATEGORIES = new Set([
   'interior',
   'other',
 ]);
+const VALID_CHECKLIST_CATEGORIES = new Set([
+  'seasonal',
+  'pre_trip',
+  'battery',
+  'safety',
+  'maintenance',
+  'other',
+]);
+const VALID_CHECKLIST_SCOPES = new Set(['all', 'vehicle', 'trailer']);
+const VALID_CHECKLIST_RUN_STATUSES = new Set(['in_progress', 'completed']);
+const VALID_CHECKLIST_ITEM_STATUSES = new Set(['pending', 'pass', 'flagged', 'na']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
@@ -74,11 +85,21 @@ interface StoreData {
   tireEvents: Record<string, unknown>[];
   maintenancePlans: Record<string, unknown>[];
   vehicleIssues: Record<string, unknown>[];
+  checklistTemplates: Record<string, unknown>[];
+  checklistRuns: Record<string, unknown>[];
 }
 
 interface SyncConflict {
   id: string;
-  entityType: 'vehicle' | 'trip' | 'expense' | 'tireSet' | 'maintenancePlan' | 'vehicleIssue';
+  entityType:
+    | 'vehicle'
+    | 'trip'
+    | 'expense'
+    | 'tireSet'
+    | 'maintenancePlan'
+    | 'vehicleIssue'
+    | 'checklistTemplate'
+    | 'checklistRun';
   localVersion: number;
   serverVersion: number;
   localRecord: Record<string, unknown>;
@@ -144,6 +165,85 @@ function sanitizeWaypointsJson(raw: unknown): string | undefined {
   return cleaned.length > 0 ? JSON.stringify(cleaned) : undefined;
 }
 
+function sanitizeSpecsJson(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  let parsed: unknown;
+  if (typeof raw === 'string') {
+    if (raw.length > 32_000) return undefined;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+    parsed = raw;
+  } else {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  const obj = parsed as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = { schemaVersion: 1 };
+
+  const cleanFieldMap = (src: unknown): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (!src || typeof src !== 'object' || Array.isArray(src)) return out;
+    const entries = Object.entries(src as Record<string, unknown>).slice(0, 60);
+    for (const [k, val] of entries) {
+      const key = String(k).trim().slice(0, 64);
+      const str = typeof val === 'string' ? val.trim().slice(0, 240) : '';
+      if (key && str) out[key] = str;
+    }
+    return out;
+  };
+
+  const fields = cleanFieldMap(obj.fields);
+  if (Object.keys(fields).length > 0) {
+    cleaned.fields = fields;
+  }
+
+  const partNumbers = cleanFieldMap(obj.partNumbers);
+  if (Object.keys(partNumbers).length > 0) {
+    cleaned.partNumbers = partNumbers;
+  }
+
+  if (Array.isArray(obj.customSpecs)) {
+    const customSpecs = obj.customSpecs
+      .slice(0, 40)
+      .map((item, idx) => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as Record<string, unknown>;
+        const label = String(rec.label || '').trim().slice(0, 80);
+        const value = String(rec.value || '').trim().slice(0, 200);
+        const partNumber = String(rec.partNumber || '').trim().slice(0, 80);
+        const category = String(rec.category || '').trim().slice(0, 40);
+        const notes = String(rec.notes || '').trim().slice(0, 200);
+        if (!label && !value && !partNumber) return null;
+        return {
+          id:
+            typeof rec.id === 'string' && rec.id.trim()
+              ? rec.id.trim().slice(0, 64)
+              : `spec-${idx + 1}`,
+          label: label || `Custom Spec ${idx + 1}`,
+          value,
+          ...(partNumber ? { partNumber } : {}),
+          ...(category ? { category } : {}),
+          ...(notes ? { notes } : {}),
+        };
+      })
+      .filter(Boolean);
+    if (customSpecs.length > 0) {
+      cleaned.customSpecs = customSpecs;
+    }
+  }
+
+  if (!cleaned.fields && !cleaned.partNumbers && !cleaned.customSpecs) {
+    return undefined;
+  }
+
+  const serialized = JSON.stringify(cleaned);
+  return serialized.length <= 32_000 ? serialized : undefined;
+}
+
 let writeQueue = Promise.resolve();
 
 async function ensureDataDir(): Promise<void> {
@@ -153,6 +253,7 @@ async function ensureDataDir(): Promise<void> {
 function normalizeLegacyStore(parsed: Partial<StoreData>): StoreData {
   const vehicles = (Array.isArray(parsed.vehicles) ? parsed.vehicles : []).map((v) => ({
     vehicleType: 'vehicle',
+    notes: '',
     version: 1,
     deletedAt: null,
     ...v,
@@ -197,6 +298,21 @@ function normalizeLegacyStore(parsed: Partial<StoreData>): StoreData {
       ...iss,
     })
   );
+  const checklistTemplates = (Array.isArray(parsed.checklistTemplates)
+    ? parsed.checklistTemplates
+    : []
+  ).map((t) => ({
+    version: 1,
+    deletedAt: null,
+    ...t,
+  }));
+  const checklistRuns = (Array.isArray(parsed.checklistRuns) ? parsed.checklistRuns : []).map(
+    (r) => ({
+      version: 1,
+      deletedAt: null,
+      ...r,
+    })
+  );
 
   return {
     households: Array.isArray(parsed.households) ? parsed.households : [],
@@ -208,7 +324,114 @@ function normalizeLegacyStore(parsed: Partial<StoreData>): StoreData {
     tireEvents,
     maintenancePlans,
     vehicleIssues,
+    checklistTemplates,
+    checklistRuns,
   };
+}
+
+function parseOptionalIntRange(val: unknown, min: number, max: number): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return undefined;
+  const rounded = Math.round(n);
+  if (rounded < min || rounded > max) return undefined;
+  return rounded;
+}
+
+function sanitizeChecklistItemsJson(raw: unknown): string {
+  let parsed: unknown;
+  if (typeof raw === 'string') {
+    if (raw.length > 32_000) return '[]';
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return '[]';
+    }
+  } else if (Array.isArray(raw)) {
+    parsed = raw;
+  } else {
+    return '[]';
+  }
+  if (!Array.isArray(parsed)) return '[]';
+  const cleaned = parsed
+    .slice(0, 80)
+    .map((entry, idx) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const obj = entry as Record<string, unknown>;
+      const label = String(obj.label || '').trim().slice(0, 160);
+      if (!label) return null;
+      const section = String(obj.section || '').trim().slice(0, 60);
+      const readingLabel = String(obj.readingLabel || '').trim().slice(0, 40);
+      const readingUnit = String(obj.readingUnit || '').trim().slice(0, 20);
+      const guidance = String(obj.guidance || '').trim().slice(0, 240);
+      return {
+        id:
+          typeof obj.id === 'string' && obj.id.trim()
+            ? obj.id.trim().slice(0, 64)
+            : `item-${idx + 1}`,
+        label,
+        ...(section ? { section } : {}),
+        ...(readingLabel ? { readingLabel } : {}),
+        ...(readingUnit ? { readingUnit } : {}),
+        ...(guidance ? { guidance } : {}),
+      };
+    })
+    .filter(Boolean);
+  const serialized = JSON.stringify(cleaned);
+  return serialized.length <= 32_000 ? serialized : '[]';
+}
+
+function sanitizeChecklistResultsJson(raw: unknown): string {
+  let parsed: unknown;
+  if (typeof raw === 'string') {
+    if (raw.length > 32_000) return '[]';
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return '[]';
+    }
+  } else if (Array.isArray(raw)) {
+    parsed = raw;
+  } else {
+    return '[]';
+  }
+  if (!Array.isArray(parsed)) return '[]';
+  const cleaned = parsed
+    .slice(0, 80)
+    .map((entry, idx) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const obj = entry as Record<string, unknown>;
+      const label = String(obj.label || '').trim().slice(0, 160);
+      if (!label) return null;
+      const section = String(obj.section || '').trim().slice(0, 60);
+      const readingLabel = String(obj.readingLabel || '').trim().slice(0, 40);
+      const readingUnit = String(obj.readingUnit || '').trim().slice(0, 20);
+      const guidance = String(obj.guidance || '').trim().slice(0, 240);
+      const status = VALID_CHECKLIST_ITEM_STATUSES.has(String(obj.status))
+        ? String(obj.status)
+        : 'pending';
+      const reading = String(obj.reading || '').trim().slice(0, 60);
+      const notes = String(obj.notes || '').trim().slice(0, 300);
+      const linkedIssueId = isValidId(obj.linkedIssueId) ? obj.linkedIssueId : undefined;
+      return {
+        itemId:
+          typeof obj.itemId === 'string' && obj.itemId.trim()
+            ? obj.itemId.trim().slice(0, 64)
+            : `item-${idx + 1}`,
+        label,
+        ...(section ? { section } : {}),
+        ...(readingLabel ? { readingLabel } : {}),
+        ...(readingUnit ? { readingUnit } : {}),
+        ...(guidance ? { guidance } : {}),
+        status,
+        ...(reading ? { reading } : {}),
+        ...(notes ? { notes } : {}),
+        ...(linkedIssueId ? { linkedIssueId } : {}),
+      };
+    })
+    .filter(Boolean);
+  const serialized = JSON.stringify(cleaned);
+  return serialized.length <= 32_000 ? serialized : '[]';
 }
 
 async function readStore(): Promise<StoreData> {
@@ -229,6 +452,8 @@ async function readStore(): Promise<StoreData> {
       tireEvents: [],
       maintenancePlans: [],
       vehicleIssues: [],
+      checklistTemplates: [],
+      checklistRuns: [],
     };
   }
 
@@ -419,6 +644,8 @@ async function startServer() {
         } else {
           delete clean.trailerType;
         }
+        clean.notes = typeof clean.notes === 'string' ? clean.notes : '';
+        if (!clean.specsJson) delete clean.specsJson;
         return clean;
       });
     const deletedIds = rows.filter((v) => Boolean(v.deletedAt)).map((v) => String(v.id));
@@ -503,6 +730,8 @@ async function startServer() {
             typeof v.vin === 'string' && v.vin.trim()
               ? v.vin.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 24)
               : '';
+          const specsJson = sanitizeSpecsJson(v.specsJson);
+          const notes = typeof v.notes === 'string' ? v.notes.trim().slice(0, 4000) : '';
 
           const record: Record<string, unknown> = {
             id: v.id,
@@ -545,6 +774,8 @@ async function startServer() {
             ...(typeof v.licensePlate === 'string' && v.licensePlate.trim()
               ? { licensePlate: v.licensePlate.trim().toUpperCase().slice(0, 20) }
               : {}),
+            ...(specsJson ? { specsJson } : {}),
+            notes,
             isActive: v.isActive !== false && v.isActive !== 0,
             version: nextVersion,
             deletedAt: null,
@@ -637,6 +868,23 @@ async function startServer() {
           ? { ...iss, deletedAt: now, updatedAt: now, version: Number(iss.version || 1) + 1 }
           : iss
       );
+      store.checklistRuns = store.checklistRuns.map((run) =>
+        run.householdId === householdId && run.vehicleId === id && !run.deletedAt
+          ? { ...run, deletedAt: now, updatedAt: now, version: Number(run.version || 1) + 1 }
+          : run
+      );
+      store.checklistTemplates = store.checklistTemplates.map((tpl) => {
+        if (tpl.householdId === householdId && tpl.vehicleId === id && !tpl.deletedAt) {
+          const copy: Record<string, unknown> = {
+            ...tpl,
+            updatedAt: now,
+            version: Number(tpl.version || 1) + 1,
+          };
+          delete copy.vehicleId;
+          return copy;
+        }
+        return tpl;
+      });
       store.attachments = store.attachments.map((a) =>
         a.householdId === householdId && a.entityType === 'vehicle' && a.entityId === id
           ? { ...a, deletedAt: now }
@@ -1802,6 +2050,255 @@ async function startServer() {
       await writeStore(store);
     });
     res.json({ deletedId: id });
+  });
+
+  // --- /api/checklists (Templates & Inspection Runs) ---
+  app.get('/api/checklists', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const store = await readStore();
+    const householdId = req.household!.householdId;
+    const tplRows = store.checklistTemplates.filter((t) => t.householdId === householdId);
+    const runRows = store.checklistRuns.filter((r) => r.householdId === householdId);
+
+    const templates = tplRows
+      .filter((t) => !t.deletedAt)
+      .sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')))
+      .map(stripDeletedFlag);
+    const deletedTemplateIds = tplRows.filter((t) => Boolean(t.deletedAt)).map((t) => String(t.id));
+
+    const runs = runRows
+      .filter((r) => !r.deletedAt)
+      .sort((a, b) => {
+        const dCmp = String(b.startedDate || '').localeCompare(String(a.startedDate || ''));
+        return dCmp !== 0
+          ? dCmp
+          : String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      })
+      .map(stripDeletedFlag);
+    const deletedRunIds = runRows.filter((r) => Boolean(r.deletedAt)).map((r) => String(r.id));
+
+    res.json({ templates, runs, deletedTemplateIds, deletedRunIds });
+  });
+
+  app.post('/api/checklists', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const rawTemplates = Array.isArray(req.body?.templates) ? req.body.templates : [];
+    const rawRuns = Array.isArray(req.body?.runs) ? req.body.runs : [];
+    if (rawTemplates.length + rawRuns.length > 60) {
+      res.status(400).json({ error: 'Batch limit exceeded (max 60 checklist records per request).' });
+      return;
+    }
+
+    const forceOverwrite = new Set(
+      Array.isArray(req.body?.forceOverwriteIds)
+        ? (req.body.forceOverwriteIds.filter(isValidId) as string[])
+        : []
+    );
+
+    const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
+    const syncedTemplateIds: string[] = [];
+    const syncedRunIds: string[] = [];
+    const updatedTemplateVersions: Record<string, number> = {};
+    const updatedRunVersions: Record<string, number> = {};
+    const conflicts: SyncConflict[] = [];
+
+    try {
+      await withStoreLock(async () => {
+        const store = await readStore();
+
+        for (const item of rawTemplates as unknown[]) {
+          if (!item || typeof item !== 'object') throw new Error('Invalid checklist template.');
+          const t = item as Record<string, unknown>;
+          if (!isValidId(t.id)) throw new Error('Each checklist template requires a valid id.');
+          const title = String(t.title || '').trim().slice(0, 120);
+          if (!title) throw new Error('Checklist template title is required.');
+
+          const existingIdx = store.checklistTemplates.findIndex((row) => row.id === t.id);
+          if (
+            existingIdx >= 0 &&
+            store.checklistTemplates[existingIdx].householdId !== householdId
+          ) {
+            continue;
+          }
+
+          const existing = existingIdx >= 0 ? store.checklistTemplates[existingIdx] : null;
+          const clientVersion = Math.max(1, Math.round(Number(t.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(t.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: t.id,
+                entityType: 'checklistTemplate',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: t,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
+
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
+
+          const intervalMonths = parseOptionalIntRange(t.intervalMonths, 1, 120);
+          const intervalKm = parseOptionalIntRange(t.intervalKm, 100, 1_000_000);
+          const dueMonth = parseOptionalIntRange(t.dueMonth, 1, 12);
+
+          const record: Record<string, unknown> = {
+            id: t.id,
+            householdId,
+            ...(isValidId(t.vehicleId) ? { vehicleId: t.vehicleId } : {}),
+            title,
+            category: VALID_CHECKLIST_CATEGORIES.has(String(t.category))
+              ? String(t.category)
+              : 'seasonal',
+            assetScope: VALID_CHECKLIST_SCOPES.has(String(t.assetScope))
+              ? String(t.assetScope)
+              : 'all',
+            ...(intervalMonths !== undefined ? { intervalMonths } : {}),
+            ...(intervalKm !== undefined ? { intervalKm } : {}),
+            ...(dueMonth !== undefined ? { dueMonth } : {}),
+            itemsJson: sanitizeChecklistItemsJson(t.itemsJson),
+            isPreset: t.isPreset === true || t.isPreset === 1,
+            version: nextVersion,
+            deletedAt: null,
+            createdAt: typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now,
+            updatedAt: typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now,
+          };
+
+          if (existingIdx >= 0) store.checklistTemplates[existingIdx] = record;
+          else store.checklistTemplates.push(record);
+          syncedTemplateIds.push(t.id);
+          updatedTemplateVersions[t.id] = nextVersion;
+        }
+
+        for (const item of rawRuns as unknown[]) {
+          if (!item || typeof item !== 'object') throw new Error('Invalid checklist run.');
+          const r = item as Record<string, unknown>;
+          if (!isValidId(r.id) || !isValidId(r.templateId) || !isValidId(r.vehicleId)) {
+            throw new Error('Each checklist run requires valid id, templateId, and vehicleId.');
+          }
+          const title = String(r.title || '').trim().slice(0, 120);
+          if (!title) throw new Error('Checklist run title is required.');
+          const startedDate = String(r.startedDate || '').trim();
+          if (!ISO_DATE_RE.test(startedDate)) {
+            throw new Error(`Invalid YYYY-MM-DD startedDate on run ${r.id}.`);
+          }
+
+          const existingIdx = store.checklistRuns.findIndex((row) => row.id === r.id);
+          if (existingIdx >= 0 && store.checklistRuns[existingIdx].householdId !== householdId) {
+            continue;
+          }
+
+          const existing = existingIdx >= 0 ? store.checklistRuns[existingIdx] : null;
+          const clientVersion = Math.max(1, Math.round(Number(r.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(r.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: r.id,
+                entityType: 'checklistRun',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: r,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
+
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
+
+          const status = VALID_CHECKLIST_RUN_STATUSES.has(String(r.status))
+            ? String(r.status)
+            : 'in_progress';
+          const completedDate =
+            status === 'completed'
+              ? typeof r.completedDate === 'string' && ISO_DATE_RE.test(r.completedDate.trim())
+                ? r.completedDate.trim()
+                : startedDate
+              : undefined;
+          const odometer = parseOptionalIntRange(r.odometer, 0, 10_000_000);
+
+          const record: Record<string, unknown> = {
+            id: r.id,
+            householdId,
+            templateId: r.templateId,
+            vehicleId: r.vehicleId,
+            title,
+            status,
+            startedDate,
+            ...(completedDate ? { completedDate } : {}),
+            ...(odometer !== undefined ? { odometer } : {}),
+            resultsJson: sanitizeChecklistResultsJson(r.resultsJson),
+            notes: String(r.notes || '').trim().slice(0, 4000),
+            completedBy: String(r.completedBy || 'Driver').trim().slice(0, 80) || 'Driver',
+            version: nextVersion,
+            deletedAt: null,
+            createdAt: typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now,
+            updatedAt: typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : now,
+          };
+
+          if (existingIdx >= 0) store.checklistRuns[existingIdx] = record;
+          else store.checklistRuns.push(record);
+          syncedRunIds.push(r.id);
+          updatedRunVersions[r.id] = nextVersion;
+        }
+
+        await writeStore(store);
+      });
+
+      res.status(conflicts.length > 0 ? 409 : 200).json({
+        syncedTemplateIds,
+        syncedRunIds,
+        updatedTemplateVersions,
+        updatedRunVersions,
+        conflicts,
+      });
+    } catch (err) {
+      res
+        .status(400)
+        .json({ error: err instanceof Error ? err.message : 'Checklist upsert failed.' });
+    }
+  });
+
+  app.delete('/api/checklists', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const kind = String(req.query.kind || req.body?.kind || '');
+    const id = String(req.query.id || req.body?.id || '');
+    if (!isValidId(id) || (kind !== 'template' && kind !== 'run')) {
+      res.status(400).json({ error: 'Valid kind (template|run) and id are required.' });
+      return;
+    }
+    const householdId = req.household!.householdId;
+    const now = new Date().toISOString();
+
+    await withStoreLock(async () => {
+      const store = await readStore();
+      if (kind === 'template') {
+        store.checklistTemplates = store.checklistTemplates.map((t) =>
+          t.id === id && t.householdId === householdId
+            ? { ...t, deletedAt: now, updatedAt: now, version: Number(t.version || 1) + 1 }
+            : t
+        );
+        store.checklistRuns = store.checklistRuns.map((r) =>
+          r.templateId === id && r.householdId === householdId && !r.deletedAt
+            ? { ...r, deletedAt: now, updatedAt: now, version: Number(r.version || 1) + 1 }
+            : r
+        );
+      } else {
+        store.checklistRuns = store.checklistRuns.map((r) =>
+          r.id === id && r.householdId === householdId
+            ? { ...r, deletedAt: now, updatedAt: now, version: Number(r.version || 1) + 1 }
+            : r
+        );
+      }
+      await writeStore(store);
+    });
+
+    res.json({ deletedKind: kind, deletedId: id });
   });
 
   // --- /api/receipts (Polymorphic R2 Attachments CRUD) ---

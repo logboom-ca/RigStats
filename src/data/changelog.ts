@@ -15,6 +15,85 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '2.4.0',
+    date: '2026-12-04',
+    title: 'Inspection Checklists & Recurring Seasonal Reports',
+    summary:
+      'Added recurring seasonal checklists and interactive inspection runners (Pass / Flagged / N/A with readings and notes), one-click Create Issue from flagged steps, starter presets, and printable inspection reports.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Dedicated Checklists workspace in the sidebar, an embedded Checklists tab inside Vehicle Report, and a Dashboard Seasonal & Inspection Checklists alert card with direct Start Run / Resume Run shortcuts.',
+      },
+      {
+        category: 'Added',
+        text: 'Interactive inspection runner with Pass, Flagged, and N/A toggles per step, optional measurement readings (voltage, tire PSI, torque, tread depth, antifreeze), per-item notes, and one-click Create Issue directly from any flagged step.',
+      },
+      {
+        category: 'Added',
+        text: 'Five starter presets (Fall Trailer Winterization, Spring Trailer De-Winterization & Shakedown, Pre-Trip Walkaround & Hitch Check, Battery & Charging Health Check, and Winter Vehicle Prep), custom template builder, and a Printable Inspection Report sheet.',
+      },
+      {
+        category: 'Added',
+        text: 'Additive Cloudflare D1 migration (0005_inspection_checklists.sql) adding checklist_templates and checklist_runs with /api/checklists sync, local Express server parity, IndexedDB v8 offline persistence, conflict summaries, and JSON backup export/import.',
+      },
+    ],
+  },
+  {
+    version: '2.3.0',
+    date: '2026-12-01',
+    title: 'Vehicle & Trailer Specs & Quick-Reference Notes',
+    summary:
+      'Added a structured Specs & Quick-Reference Notes workspace for every motorized vehicle and trailer with one-tap part number copy, starter templates, and printable Glovebox Spec Sheets.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Vehicle & Trailer Specs & Quick-Reference Notes accessible from Fleet & Trailers cards (via quick-reference summary strips and a slide-over drawer) and a new Specs & Notes tab in Vehicle Report.',
+      },
+      {
+        category: 'Added',
+        text: 'Guided spec groups tailored to vehicles (fluids & capacities, filters & wipers, cold/towing PSI, lug torque) and trailers (wheel bearings, grease seals, brakes, hitch ball & camp systems) plus unlimited custom key-value rows and General Rig Notes.',
+      },
+      {
+        category: 'Added',
+        text: 'One-tap copy buttons for part numbers and spec values, curated starter templates (Toyota Tundra, Toyota 4Runner, Travel Trailer, Utility Trailer), and a clean Printable Glovebox Spec Sheet.',
+      },
+      {
+        category: 'Added',
+        text: 'Additive Cloudflare D1 migration (0004_vehicle_specs.sql) adding specsJson and notes to vehicles with local Express server parity, offline IndexedDB persistence, JSON backup support, and readable sync conflict summaries.',
+      },
+    ],
+  },
+  {
+    version: '2.2.0',
+    date: '2026-11-29',
+    title: 'Vehicle & Trailer Issues Tracking & Distance-Only Maintenance Intervals',
+    summary:
+      'Added a dedicated Issues & Snag Tracking module for vehicles and trailers with photo/video attachments and repair invoice linking, plus distance-governed maintenance schedule trigger modes.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Vehicle & Trailer Issues / Snag Tracker accessible from the sidebar, inside Vehicle Report (Issues & Snags tab), and via a Dashboard Open Issues alert card with an inline vehicle/trailer switcher.',
+      },
+      {
+        category: 'Added',
+        text: 'Timestamped troubleshooting notes, severity & status tracking (Open, Monitoring, Parts Ordered, Resolved), manual resolution, and a 1-click Log Repair shortcut that pre-fills a maintenance entry and automatically links & closes selected issues on save.',
+      },
+      {
+        category: 'Added',
+        text: 'Issue media attachments supporting photos & PDFs (up to 15 MB) and MP4/MOV/WebM video clips (up to 25 MB) with inline video playback in the attachment lightbox, backed by R2, IndexedDB v7, JSON backup export/import, and additive D1 migration (0003_vehicle_issues.sql).',
+      },
+      {
+        category: 'Added',
+        text: 'Maintenance schedule Trigger Mode (Distance Only, Time Only, Whichever Comes First) defaulting mechanical wear services like Tire Rotation & Propeller Shaft Re-Torque to kilometre-only tracking (0002_maintenance_trigger_mode.sql).',
+      },
+      {
+        category: 'Fixed',
+        text: 'Prevented false calendar Overdue alerts on distance-only maintenance items and tightened baseline date fallbacks across Dashboard alerts and Vehicle Report.',
+      },
+    ],
+  },
+  {
     version: '2.1.0',
     date: '2026-11-29',
     title: 'Trailer Subtypes & Northern Overland Location Lookup',

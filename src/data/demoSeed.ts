@@ -1,5 +1,8 @@
 import type {
   Attachment,
+  ChecklistRun,
+  ChecklistRunItemResult,
+  ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
   TireEvent,
@@ -9,10 +12,25 @@ import type {
   Vehicle,
   VehicleIssue,
 } from '../types';
+import {
+  CHECKLIST_STARTER_PRESETS,
+  serializeChecklistItems,
+  serializeChecklistResults,
+} from './checklists';
 import { MANUFACTURER_MAINTENANCE_PRESETS } from './maintenancePresets';
+import { serializeVehicleSpecs, VEHICLE_SPEC_TEMPLATES } from './vehicleSpecs';
 
 export const DEMO_HOUSEHOLD_ID = 'demo-household';
 const DEMO_STORAGE_KEY = 'rigstats_demo_state_v3';
+
+function getDemoSpecSeed(templateId: string): { specsJson?: string; notes: string } {
+  const tpl = VEHICLE_SPEC_TEMPLATES.find((t) => t.id === templateId);
+  if (!tpl) return { notes: '' };
+  return {
+    specsJson: serializeVehicleSpecs(tpl.specs),
+    notes: tpl.defaultNotes || '',
+  };
+}
 
 export const DEFAULT_VEHICLES_BLUEPRINT = [
   {
@@ -79,8 +97,16 @@ export function createDefaultDemoVehicles(): Vehicle[] {
         : v.id === 'veh-trailer-escape'
         ? isoDaysAgo(410)
         : isoDaysAgo(1420);
+    const specSeed =
+      v.id === 'veh-tundra-2026'
+        ? getDemoSpecSeed('toyota-tundra-3g')
+        : v.id === 'veh-4runner-2012'
+        ? getDemoSpecSeed('toyota-4runner-5g')
+        : getDemoSpecSeed('travel-trailer-single-axle');
     return {
       ...v,
+      ...(specSeed.specsJson ? { specsJson: specSeed.specsJson } : {}),
+      notes: specSeed.notes,
       initialOdometerDate: v.id === 'veh-tundra-2026' ? purchaseDate : isoDaysAgo(320),
       purchaseDate,
       householdId: DEMO_HOUSEHOLD_ID,
@@ -1317,6 +1343,262 @@ export function createDemoVehicleIssues(): VehicleIssue[] {
   ];
 }
 
+export function createDemoChecklistTemplates(): ChecklistTemplate[] {
+  const now = new Date().toISOString();
+  return CHECKLIST_STARTER_PRESETS.map((preset) => ({
+    id: `chk-tpl-${preset.key}`,
+    householdId: DEMO_HOUSEHOLD_ID,
+    title: preset.title,
+    category: preset.category,
+    assetScope: preset.assetScope,
+    ...(preset.intervalMonths ? { intervalMonths: preset.intervalMonths } : {}),
+    ...(preset.intervalKm ? { intervalKm: preset.intervalKm } : {}),
+    ...(preset.dueMonth ? { dueMonth: preset.dueMonth } : {}),
+    itemsJson: serializeChecklistItems(preset.items),
+    isPreset: true,
+    version: 1,
+    syncStatus: 'synced' as const,
+    createdAt: now,
+    updatedAt: now,
+  }));
+}
+
+export function createDemoChecklistRuns(): ChecklistRun[] {
+  const now = new Date().toISOString();
+  const base = {
+    householdId: DEMO_HOUSEHOLD_ID,
+    version: 1,
+    syncStatus: 'synced' as const,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const winterizationPreset = CHECKLIST_STARTER_PRESETS.find(
+    (p) => p.key === 'preset-fall-trailer-winterization'
+  );
+  const batteryPreset = CHECKLIST_STARTER_PRESETS.find(
+    (p) => p.key === 'preset-battery-health-check'
+  );
+  const winterVehiclePreset = CHECKLIST_STARTER_PRESETS.find(
+    (p) => p.key === 'preset-winter-vehicle-prep'
+  );
+
+  const runs: ChecklistRun[] = [];
+
+  if (winterizationPreset) {
+    const results: ChecklistRunItemResult[] = winterizationPreset.items.map((item) => {
+      if (item.id === 'w-5') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          reading: '9.5',
+          notes: 'Pumped -50°C plumbing antifreeze through galley, bath, and outdoor shower.',
+        };
+      }
+      if (item.id === 'w-7') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          reading: '13.34',
+          notes: 'LiFePO4 house bank charged to 100%, main cutoff switch OFF.',
+        };
+      }
+      if (item.id === 'w-10') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          reading: '65',
+          notes: 'Tires set to 65 PSI cold with vinyl wheel covers and chocks installed.',
+        };
+      }
+      return {
+        itemId: item.id,
+        section: item.section,
+        label: item.label,
+        readingLabel: item.readingLabel,
+        readingUnit: item.readingUnit,
+        guidance: item.guidance,
+        status: 'pass',
+      };
+    });
+
+    runs.push({
+      ...base,
+      id: 'chk-run-demo-escape-winterize',
+      templateId: `chk-tpl-${winterizationPreset.key}`,
+      vehicleId: 'veh-trailer-escape',
+      title: winterizationPreset.title,
+      status: 'completed',
+      startedDate: isoDaysAgo(46),
+      completedDate: isoDaysAgo(46),
+      resultsJson: serializeChecklistResults(results),
+      notes: 'Stored under breathable cover in driveway; moisture tubs placed inside.',
+      completedBy: 'Michael',
+    });
+  }
+
+  if (winterVehiclePreset) {
+    const results: ChecklistRunItemResult[] = winterVehiclePreset.items.map((item, idx) => {
+      if (item.id === 'wv-1') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          reading: '10.1',
+          notes: 'Nokian Hakkapeliitta LT3 mounted at 35 PSI cold.',
+        };
+      }
+      if (item.id === 'wv-2') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          reading: '97',
+          notes: 'Re-torqued after 100 km.',
+        };
+      }
+      if (item.id === 'wv-3') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          notes: 'New Bosch Icon blades installed + -40°C washer fluid topped up.',
+        };
+      }
+      if (item.id === 'wv-5') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'flagged',
+          reading: '12.35',
+          notes: 'Resting voltage slightly low after cold soak; monitor before mountain trip.',
+        };
+      }
+      return {
+        itemId: item.id,
+        section: item.section,
+        label: item.label,
+        readingLabel: item.readingLabel,
+        readingUnit: item.readingUnit,
+        guidance: item.guidance,
+        status: idx < 3 ? 'pass' : 'pending',
+      };
+    });
+
+    runs.push({
+      ...base,
+      id: 'chk-run-demo-tundra-winter-prep',
+      templateId: `chk-tpl-${winterVehiclePreset.key}`,
+      vehicleId: 'veh-tundra-2026',
+      title: winterVehiclePreset.title,
+      status: 'in_progress',
+      startedDate: isoDaysAgo(3),
+      odometer: 8450,
+      resultsJson: serializeChecklistResults(results),
+      notes: 'Still need to test coolant freeze point and pack recovery kit.',
+      completedBy: 'Michael',
+    });
+  }
+
+  if (batteryPreset) {
+    const results: ChecklistRunItemResult[] = batteryPreset.items.map((item) => {
+      if (item.id === 'bat-1') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          reading: '12.64',
+        };
+      }
+      if (item.id === 'bat-2') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          reading: '14.18',
+        };
+      }
+      if (item.id === 'bat-3') {
+        return {
+          itemId: item.id,
+          section: item.section,
+          label: item.label,
+          readingLabel: item.readingLabel,
+          readingUnit: item.readingUnit,
+          guidance: item.guidance,
+          status: 'pass',
+          reading: '685',
+        };
+      }
+      return {
+        itemId: item.id,
+        section: item.section,
+        label: item.label,
+        readingLabel: item.readingLabel,
+        readingUnit: item.readingUnit,
+        guidance: item.guidance,
+        status: item.id === 'bat-6' ? 'na' : 'pass',
+      };
+    });
+
+    runs.push({
+      ...base,
+      id: 'chk-run-demo-4r-battery',
+      templateId: `chk-tpl-${batteryPreset.key}`,
+      vehicleId: 'veh-4runner-2012',
+      title: batteryPreset.title,
+      status: 'completed',
+      startedDate: isoDaysAgo(190),
+      completedDate: isoDaysAgo(190),
+      odometer: 186780,
+      resultsJson: serializeChecklistResults(results),
+      notes: 'Terminals cleaned and coated with dielectric grease.',
+      completedBy: 'Sarah',
+    });
+  }
+
+  return runs;
+}
+
 export interface DemoStateBundle {
   vehicles: Vehicle[];
   expenses: Expense[];
@@ -1325,6 +1607,8 @@ export interface DemoStateBundle {
   tireEvents: TireEvent[];
   maintenancePlans: MaintenancePlanItem[];
   vehicleIssues: VehicleIssue[];
+  checklistTemplates: ChecklistTemplate[];
+  checklistRuns: ChecklistRun[];
   attachments: Attachment[];
 }
 
@@ -1346,6 +1630,12 @@ export function loadDemoState(): DemoStateBundle {
           vehicleIssues: Array.isArray(parsed.vehicleIssues)
             ? parsed.vehicleIssues
             : createDemoVehicleIssues(),
+          checklistTemplates: Array.isArray(parsed.checklistTemplates)
+            ? parsed.checklistTemplates
+            : createDemoChecklistTemplates(),
+          checklistRuns: Array.isArray(parsed.checklistRuns)
+            ? parsed.checklistRuns
+            : createDemoChecklistRuns(),
           attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
         };
       }
@@ -1361,6 +1651,8 @@ export function loadDemoState(): DemoStateBundle {
     tireEvents: createDemoTireEvents(),
     maintenancePlans: createDemoMaintenancePlans(),
     vehicleIssues: createDemoVehicleIssues(),
+    checklistTemplates: createDemoChecklistTemplates(),
+    checklistRuns: createDemoChecklistRuns(),
     attachments: [],
   };
   saveDemoState(
@@ -1371,7 +1663,9 @@ export function loadDemoState(): DemoStateBundle {
     seeded.tireEvents,
     seeded.maintenancePlans,
     seeded.attachments,
-    seeded.vehicleIssues
+    seeded.vehicleIssues,
+    seeded.checklistTemplates,
+    seeded.checklistRuns
   );
   return seeded;
 }
@@ -1384,7 +1678,9 @@ export function saveDemoState(
   tireEvents: TireEvent[],
   maintenancePlans: MaintenancePlanItem[],
   attachments: Attachment[] = [],
-  vehicleIssues: VehicleIssue[] = []
+  vehicleIssues: VehicleIssue[] = [],
+  checklistTemplates: ChecklistTemplate[] = [],
+  checklistRuns: ChecklistRun[] = []
 ): void {
   try {
     localStorage.setItem(
@@ -1397,6 +1693,8 @@ export function saveDemoState(
         tireEvents,
         maintenancePlans,
         vehicleIssues,
+        checklistTemplates,
+        checklistRuns,
         attachments,
       })
     );
@@ -1411,7 +1709,9 @@ export function clearDemoExpensesOnly(
   currentTireEvents: TireEvent[] = [],
   currentMaintenancePlans: MaintenancePlanItem[] = [],
   currentAttachments: Attachment[] = [],
-  currentVehicleIssues: VehicleIssue[] = []
+  currentVehicleIssues: VehicleIssue[] = [],
+  currentChecklistTemplates: ChecklistTemplate[] = [],
+  currentChecklistRuns: ChecklistRun[] = []
 ): DemoStateBundle {
   const cleanedIssues = currentVehicleIssues.map((issue) => ({
     ...issue,
@@ -1426,6 +1726,8 @@ export function clearDemoExpensesOnly(
     tireEvents: currentTireEvents,
     maintenancePlans: currentMaintenancePlans,
     vehicleIssues: cleanedIssues,
+    checklistTemplates: currentChecklistTemplates,
+    checklistRuns: currentChecklistRuns,
     attachments: currentAttachments.filter((a) => a.entityType !== 'expense' && a.entityType !== 'trip'),
   };
   saveDemoState(
@@ -1436,7 +1738,9 @@ export function clearDemoExpensesOnly(
     next.tireEvents,
     next.maintenancePlans,
     next.attachments,
-    next.vehicleIssues
+    next.vehicleIssues,
+    next.checklistTemplates,
+    next.checklistRuns
   );
   return next;
 }
@@ -1450,6 +1754,8 @@ export function resetDemoToSampleData(): DemoStateBundle {
     tireEvents: createDemoTireEvents(),
     maintenancePlans: createDemoMaintenancePlans(),
     vehicleIssues: createDemoVehicleIssues(),
+    checklistTemplates: createDemoChecklistTemplates(),
+    checklistRuns: createDemoChecklistRuns(),
     attachments: [],
   };
   saveDemoState(
@@ -1460,7 +1766,9 @@ export function resetDemoToSampleData(): DemoStateBundle {
     fresh.tireEvents,
     fresh.maintenancePlans,
     fresh.attachments,
-    fresh.vehicleIssues
+    fresh.vehicleIssues,
+    fresh.checklistTemplates,
+    fresh.checklistRuns
   );
   return fresh;
 }

@@ -146,12 +146,56 @@ export interface Vehicle {
   purchaseDealer?: string; // Dealership or private seller
   vin?: string; // Vehicle Identification Number
   licensePlate?: string; // Current plate number
+  specsJson?: string; // JSON-encoded VehicleSpecsData
+  notes?: string; // General rig notes & quick-reference info
   isActive: boolean;
   version?: number;
   deletedAt?: string | null;
   syncStatus: SyncStatus;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CustomSpecItem {
+  id: string;
+  label: string;
+  value: string;
+  partNumber?: string;
+  category?: string;
+  notes?: string;
+}
+
+export interface VehicleSpecsData {
+  schemaVersion: 1;
+  fields: Record<string, string>;
+  partNumbers: Record<string, string>;
+  customSpecs: CustomSpecItem[];
+}
+
+export interface SpecFieldDef {
+  key: string;
+  label: string;
+  shortLabel: string;
+  placeholder: string;
+  supportsPartNumber?: boolean;
+  partNumberPlaceholder?: string;
+}
+
+export interface SpecGroupDef {
+  id: string;
+  title: string;
+  description: string;
+  fields: SpecFieldDef[];
+}
+
+export interface VehicleSpecTemplate {
+  id: string;
+  name: string;
+  vehicleType: VehicleType;
+  subtitle: string;
+  matchKeywords: string[];
+  specs: VehicleSpecsData;
+  defaultNotes?: string;
 }
 
 export interface Attachment {
@@ -268,6 +312,8 @@ export interface PendingDelete {
     | 'tireEvent'
     | 'maintenancePlan'
     | 'vehicleIssue'
+    | 'checklistTemplate'
+    | 'checklistRun'
     | 'attachment';
   id: string;
   createdAt: string;
@@ -279,7 +325,9 @@ export type SyncEntityKind =
   | 'expense'
   | 'tireSet'
   | 'maintenancePlan'
-  | 'vehicleIssue';
+  | 'vehicleIssue'
+  | 'checklistTemplate'
+  | 'checklistRun';
 
 export interface SyncConflict {
   id: string;
@@ -379,11 +427,12 @@ export type AppView =
   | 'fleet'
   | 'reports'
   | 'issues'
+  | 'checklists'
   | 'entry'
   | 'trips'
   | 'ledger'
   | 'settings';
-export type VehicleReportTab = 'overview' | 'tires' | 'issues';
+export type VehicleReportTab = 'overview' | 'tires' | 'issues' | 'specs' | 'checklists';
 
 export type DataMode = 'demo' | 'synced';
 
@@ -929,4 +978,161 @@ export function validateIssueMediaFile(file: File): string | null {
 
   return `"${file.name}" is not a supported file type. Upload JPEG, PNG, WebP, HEIC, PDF (max 15 MB) or MP4, MOV, WebM video (max 25 MB).`;
 }
+
+// --- Inspection Checklists & Recurring Seasonal Reports ---
+export type ChecklistCategory =
+  | 'seasonal'
+  | 'pre_trip'
+  | 'battery'
+  | 'safety'
+  | 'maintenance'
+  | 'other';
+
+export type ChecklistAssetScope = 'all' | 'vehicle' | 'trailer';
+
+export type ChecklistRunStatus = 'in_progress' | 'completed';
+
+export type ChecklistItemResultStatus = 'pending' | 'pass' | 'flagged' | 'na';
+
+export const CHECKLIST_CATEGORIES: ReadonlyArray<{ id: ChecklistCategory; label: string }> = [
+  { id: 'seasonal', label: 'Seasonal Prep / Winterization' },
+  { id: 'pre_trip', label: 'Pre-Trip Walkaround' },
+  { id: 'battery', label: 'Battery & Electrical' },
+  { id: 'safety', label: 'Safety & Towing Gear' },
+  { id: 'maintenance', label: 'Periodic Inspection' },
+  { id: 'other', label: 'Other' },
+];
+
+export const CHECKLIST_CATEGORY_LABELS: Record<ChecklistCategory, string> = {
+  seasonal: 'Seasonal Prep',
+  pre_trip: 'Pre-Trip Walkaround',
+  battery: 'Battery & Electrical',
+  safety: 'Safety & Towing',
+  maintenance: 'Periodic Inspection',
+  other: 'Other',
+};
+
+export const CHECKLIST_ASSET_SCOPE_LABELS: Record<ChecklistAssetScope, string> = {
+  all: 'Vehicles & Trailers',
+  vehicle: 'Motorized Vehicles',
+  trailer: 'Trailers & Campers',
+};
+
+export const MONTH_NAMES_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+export const MONTH_NAMES_LONG = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+export interface ChecklistTemplateItem {
+  id: string;
+  section?: string;
+  label: string;
+  readingLabel?: string;
+  readingUnit?: string;
+  guidance?: string;
+}
+
+export interface ChecklistTemplate {
+  id: string;
+  householdId?: string;
+  vehicleId?: string;
+  title: string;
+  category: ChecklistCategory;
+  assetScope: ChecklistAssetScope;
+  intervalMonths?: number;
+  intervalKm?: number;
+  dueMonth?: number; // 1..12
+  itemsJson: string; // JSON-encoded ChecklistTemplateItem[]
+  isPreset: boolean;
+  version?: number;
+  deletedAt?: string | null;
+  syncStatus: SyncStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ChecklistTemplateDraft = Omit<
+  ChecklistTemplate,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
+>;
+
+export interface ChecklistRunItemResult {
+  itemId: string;
+  section?: string;
+  label: string;
+  readingLabel?: string;
+  readingUnit?: string;
+  guidance?: string;
+  status: ChecklistItemResultStatus;
+  reading?: string;
+  notes?: string;
+  linkedIssueId?: string;
+}
+
+export interface ChecklistRun {
+  id: string;
+  householdId?: string;
+  templateId: string;
+  vehicleId: string;
+  title: string;
+  status: ChecklistRunStatus;
+  startedDate: string; // YYYY-MM-DD
+  completedDate?: string; // YYYY-MM-DD
+  odometer?: number;
+  resultsJson: string; // JSON-encoded ChecklistRunItemResult[]
+  notes: string;
+  completedBy: string;
+  version?: number;
+  deletedAt?: string | null;
+  syncStatus: SyncStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ChecklistRunDraft = Omit<
+  ChecklistRun,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
+>;
+
+export type ChecklistDueState = 'overdue' | 'due_soon' | 'ok' | 'on_demand';
+
+export interface ChecklistDueItem {
+  key: string;
+  template: ChecklistTemplate;
+  vehicle: Vehicle;
+  dueState: ChecklistDueState;
+  reasonText: string;
+  lastCompletedRun: ChecklistRun | null;
+  activeRun: ChecklistRun | null;
+  nextDueDate: string | null;
+  nextDueOdometer: number | null;
+  daysUntilDue: number | null;
+  kmRemaining: number | null;
+}
+
 

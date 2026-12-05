@@ -12,6 +12,7 @@ import {
   checkLocalBootstrapStatus,
   createLocalPreviewHousehold,
   deleteAttachmentRemote,
+  deleteChecklistRemote,
   deleteExpenseRemote,
   deleteMaintenancePlanRemote,
   deleteTireEventRemote,
@@ -21,6 +22,7 @@ import {
   deleteVehicleRemote,
   fetchAttachmentBlobRemote,
   fetchAttachmentsRemote,
+  fetchChecklistsRemote,
   fetchExpensesRemote,
   fetchMaintenancePlansRemote,
   fetchReceiptRemote,
@@ -31,6 +33,7 @@ import {
   scanReceiptRemote,
   uploadAttachmentRemote,
   uploadReceiptRemote,
+  upsertChecklistsRemote,
   upsertExpensesRemote,
   upsertMaintenancePlansRemote,
   upsertTiresRemote,
@@ -45,6 +48,10 @@ import {
   clearTrailerReferencesLocal,
   clearTripReferencesLocal,
   deleteAttachmentLocal,
+  deleteChecklistRunLocal,
+  deleteChecklistRunsForTemplateLocal,
+  deleteChecklistRunsForVehicleLocal,
+  deleteChecklistTemplateLocal,
   deleteExpenseLocal,
   deleteMaintenancePlanLocal,
   deletePendingAttachmentBlobLocal,
@@ -56,6 +63,8 @@ import {
   deleteVehicleIssuesForVehicleLocal,
   deleteVehicleLocal,
   getAllAttachmentsLocal,
+  getAllChecklistRunsLocal,
+  getAllChecklistTemplatesLocal,
   getAllExpensesLocal,
   getAllMaintenancePlansLocal,
   getAllPendingAttachmentBlobsLocal,
@@ -70,6 +79,10 @@ import {
   getReceiptBlobLocal,
   putAttachmentLocal,
   putAttachmentsBulkLocal,
+  putChecklistRunLocal,
+  putChecklistRunsBulkLocal,
+  putChecklistTemplateLocal,
+  putChecklistTemplatesBulkLocal,
   putExpenseLocal,
   putExpensesBulkLocal,
   putMaintenancePlanLocal,
@@ -88,11 +101,14 @@ import {
   putVehiclesBulkLocal,
   removePendingDeleteLocal,
   requestPersistentStorage,
+  sortChecklistRunsDesc,
+  sortChecklistTemplates,
   sortExpensesDesc,
   sortMaintenancePlans,
   sortTireEventsDesc,
   sortTripsDesc,
   sortVehicleIssuesDesc,
+  unbindChecklistTemplatesForVehicleLocal,
 } from '../services/localDb';
 import {
   clearDemoExpensesOnly,
@@ -101,12 +117,17 @@ import {
   resetDemoToSampleData,
   saveDemoState,
 } from '../data/demoSeed';
+import { CHECKLIST_STARTER_PRESETS, presetToTemplateDraft } from '../data/checklists';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import {
   resolveMaintenanceTriggerMode,
   validateIssueMediaFile,
   type Attachment,
   type AttachmentEntityType,
+  type ChecklistRun,
+  type ChecklistRunDraft,
+  type ChecklistTemplate,
+  type ChecklistTemplateDraft,
   type DataMode,
   type Expense,
   type ExpenseDraft,
@@ -153,6 +174,8 @@ export interface BackupImportResult {
   tireEvents: number;
   maintenancePlans: number;
   vehicleIssues: number;
+  checklistTemplates: number;
+  checklistRuns: number;
   attachments: number;
 }
 
@@ -207,6 +230,8 @@ interface AppContextValue {
   tireEvents: TireEvent[];
   maintenancePlans: MaintenancePlanItem[];
   vehicleIssues: VehicleIssue[];
+  checklistTemplates: ChecklistTemplate[];
+  checklistRuns: ChecklistRun[];
   attachments: Attachment[];
 
   // Household & Sync Actions
@@ -306,6 +331,16 @@ interface AppContextValue {
     mediaFiles?: File | File[] | null
   ) => Promise<void>;
   removeVehicleIssue: (issueId: string) => Promise<void>;
+  addChecklistTemplate: (draft: ChecklistTemplateDraft) => Promise<string>;
+  editChecklistTemplate: (
+    templateId: string,
+    draft: Partial<ChecklistTemplateDraft>
+  ) => Promise<void>;
+  removeChecklistTemplate: (templateId: string) => Promise<void>;
+  loadStarterChecklistPresets: (presetKeys?: string[]) => Promise<number>;
+  addChecklistRun: (draft: ChecklistRunDraft) => Promise<string>;
+  editChecklistRun: (runId: string, draft: Partial<ChecklistRunDraft>) => Promise<void>;
+  removeChecklistRun: (runId: string) => Promise<void>;
 
   // Backup / Restore & Demo Reset
   exportHouseholdBackupJson: () => string;
@@ -477,6 +512,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [tireEvents, setTireEvents] = useState<TireEvent[]>([]);
   const [maintenancePlans, setMaintenancePlans] = useState<MaintenancePlanItem[]>([]);
   const [vehicleIssues, setVehicleIssues] = useState<VehicleIssue[]>([]);
+  const [checklistTemplates, setChecklistTemplates] = useState<ChecklistTemplate[]>([]);
+  const [checklistRuns, setChecklistRuns] = useState<ChecklistRun[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
   const [activeVehicleIdState, setActiveVehicleIdState] = useState<string>(loadStoredActiveVehicleId);
@@ -505,6 +542,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const tireEventsRef = useRef<TireEvent[]>(tireEvents);
   const maintenancePlansRef = useRef<MaintenancePlanItem[]>(maintenancePlans);
   const vehicleIssuesRef = useRef<VehicleIssue[]>(vehicleIssues);
+  const checklistTemplatesRef = useRef<ChecklistTemplate[]>(checklistTemplates);
+  const checklistRunsRef = useRef<ChecklistRun[]>(checklistRuns);
   const attachmentsRef = useRef<Attachment[]>(attachments);
 
   useEffect(() => {
@@ -537,6 +576,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     vehicleIssuesRef.current = vehicleIssues;
   }, [vehicleIssues]);
+  useEffect(() => {
+    checklistTemplatesRef.current = checklistTemplates;
+  }, [checklistTemplates]);
+  useEffect(() => {
+    checklistRunsRef.current = checklistRuns;
+  }, [checklistRuns]);
   useEffect(() => {
     attachmentsRef.current = attachments;
   }, [attachments]);
@@ -678,6 +723,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       tireEvents?: TireEvent[];
       maintenancePlans?: MaintenancePlanItem[];
       vehicleIssues?: VehicleIssue[];
+      checklistTemplates?: ChecklistTemplate[];
+      checklistRuns?: ChecklistRun[];
       attachments?: Attachment[];
     }) => {
       saveDemoState(
@@ -688,7 +735,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         overrides?.tireEvents ?? tireEventsRef.current,
         overrides?.maintenancePlans ?? maintenancePlansRef.current,
         overrides?.attachments ?? attachmentsRef.current,
-        overrides?.vehicleIssues ?? vehicleIssuesRef.current
+        overrides?.vehicleIssues ?? vehicleIssuesRef.current,
+        overrides?.checklistTemplates ?? checklistTemplatesRef.current,
+        overrides?.checklistRuns ?? checklistRunsRef.current
       );
     },
     []
@@ -704,6 +753,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localTireEvents,
       localPlans,
       localIssues,
+      localChecklistTemplates,
+      localChecklistRuns,
       localAttachments,
       localBlobs,
       localPendingAttBlobs,
@@ -716,6 +767,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       getAllTireEventsLocal(),
       getAllMaintenancePlansLocal(),
       getAllVehicleIssuesLocal(),
+      getAllChecklistTemplatesLocal(),
+      getAllChecklistRunsLocal(),
       getAllAttachmentsLocal(),
       getAllReceiptBlobsLocal(),
       getAllPendingAttachmentBlobsLocal(),
@@ -751,6 +804,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const pendingTireEventCount = localTireEvents.filter((ev) => ev.syncStatus === 'pending').length;
     const pendingPlanCount = localPlans.filter((p) => p.syncStatus === 'pending').length;
     const pendingIssueCount = localIssues.filter((i) => i.syncStatus === 'pending').length;
+    const pendingTemplateCount = localChecklistTemplates.filter(
+      (t) => t.syncStatus === 'pending'
+    ).length;
+    const pendingRunCount = localChecklistRuns.filter((r) => r.syncStatus === 'pending').length;
     const pendingExpIds = new Set(
       hydratedExpenses.filter((e) => e.syncStatus === 'pending').map((e) => e.id)
     );
@@ -762,6 +819,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pendingTireEventCount +
       pendingPlanCount +
       pendingIssueCount +
+      pendingTemplateCount +
+      pendingRunCount +
       pendingExpIds.size +
       extraBlobCount +
       localPendingAttBlobs.length +
@@ -774,6 +833,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTireEvents(sortTireEventsDesc(localTireEvents));
     setMaintenancePlans(sortMaintenancePlans(localPlans));
     setVehicleIssues(sortVehicleIssuesDesc(localIssues));
+    setChecklistTemplates(sortChecklistTemplates(localChecklistTemplates));
+    setChecklistRuns(sortChecklistRunsDesc(localChecklistRuns));
     setAttachments(hydratedAttachments);
     setPendingCount(totalPending);
   }, []);
@@ -836,6 +897,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               await deleteMaintenancePlanRemote(pin, item.id);
             } else if (item.entityType === 'vehicleIssue') {
               await deleteVehicleIssueRemote(pin, item.id);
+            } else if (item.entityType === 'checklistTemplate') {
+              await deleteChecklistRemote(pin, 'template', item.id);
+            } else if (item.entityType === 'checklistRun') {
+              await deleteChecklistRemote(pin, 'run', item.id);
             } else if (item.entityType === 'attachment') {
               await deleteAttachmentRemote(pin, item.id);
             }
@@ -1015,6 +1080,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
+        // 6c. Push pending inspection checklist templates & runs
+        const [localChecklistTemplates, localChecklistRuns] = await Promise.all([
+          getAllChecklistTemplatesLocal(),
+          getAllChecklistRunsLocal(),
+        ]);
+        const pendingChecklistTemplates = localChecklistTemplates.filter(
+          (t) => t.syncStatus === 'pending'
+        );
+        const pendingChecklistRuns = localChecklistRuns.filter((r) => r.syncStatus === 'pending');
+        if (pendingChecklistTemplates.length > 0 || pendingChecklistRuns.length > 0) {
+          const res = await upsertChecklistsRemote(pin, {
+            templates: pendingChecklistTemplates,
+            runs: pendingChecklistRuns,
+          });
+          const syncedTplSet = new Set(res.syncedTemplateIds);
+          const syncedRunSet = new Set(res.syncedRunIds);
+          const syncedTpls = pendingChecklistTemplates
+            .filter((t) => syncedTplSet.has(t.id))
+            .map((t) => ({
+              ...t,
+              householdId: verified.householdId,
+              version: res.updatedTemplateVersions[t.id] ?? t.version ?? 1,
+              syncStatus: 'synced' as const,
+            }));
+          const syncedRuns = pendingChecklistRuns
+            .filter((r) => syncedRunSet.has(r.id))
+            .map((r) => ({
+              ...r,
+              householdId: verified.householdId,
+              version: res.updatedRunVersions[r.id] ?? r.version ?? 1,
+              syncStatus: 'synced' as const,
+            }));
+          if (syncedTpls.length > 0) await putChecklistTemplatesBulkLocal(syncedTpls);
+          if (syncedRuns.length > 0) await putChecklistRunsBulkLocal(syncedRuns);
+          for (const c of res.conflicts) {
+            const localRec =
+              c.entityType === 'checklistTemplate'
+                ? pendingChecklistTemplates.find((t) => t.id === c.id)
+                : pendingChecklistRuns.find((r) => r.id === c.id);
+            detectedConflicts.push({
+              ...c,
+              localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+            });
+          }
+        }
+
         // 7. Upload pending polymorphic attachment blobs (parents now exist on server)
         const pendingAttBlobs = await getAllPendingAttachmentBlobsLocal();
         for (const rec of pendingAttBlobs) {
@@ -1089,6 +1200,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           remoteTiresRes,
           remotePlansRes,
           remoteIssuesRes,
+          remoteChecklistsRes,
           remoteAttachmentsRes,
         ] = await Promise.all([
           fetchVehiclesRemote(pin),
@@ -1108,6 +1220,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             records: [] as VehicleIssue[],
             deletedIds: [] as string[],
           })),
+          fetchChecklistsRemote(pin).catch(() => ({
+            templates: [] as ChecklistTemplate[],
+            runs: [] as ChecklistRun[],
+            deletedTemplateIds: [] as string[],
+            deletedRunIds: [] as string[],
+          })),
           fetchAttachmentsRemote(pin).catch(() => ({
             records: [] as Attachment[],
             deletedIds: [] as string[],
@@ -1122,6 +1240,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           afterTireEvents,
           afterPlans,
           afterIssues,
+          afterChecklistTemplates,
+          afterChecklistRuns,
           afterAttachments,
           remainingDeletes,
           remainingBlobs,
@@ -1134,6 +1254,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           getAllTireEventsLocal(),
           getAllMaintenancePlansLocal(),
           getAllVehicleIssuesLocal(),
+          getAllChecklistTemplatesLocal(),
+          getAllChecklistRunsLocal(),
           getAllAttachmentsLocal(),
           getAllPendingDeletesLocal(),
           getAllReceiptBlobsLocal(),
@@ -1152,6 +1274,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             await clearTrailerReferencesLocal(vid);
           }
           await deleteVehicleIssuesForVehicleLocal(vid);
+          await deleteChecklistRunsForVehicleLocal(vid);
+          await unbindChecklistTemplatesForVehicleLocal(vid);
           await deleteVehicleLocal(vid);
         }
 
@@ -1176,6 +1300,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         for (const iid of remoteIssuesRes.deletedIds) {
           await deleteVehicleIssueLocal(iid);
+        }
+        for (const tplId of remoteChecklistsRes.deletedTemplateIds) {
+          await deleteChecklistRunsForTemplateLocal(tplId);
+          await deleteChecklistTemplateLocal(tplId);
+        }
+        for (const runId of remoteChecklistsRes.deletedRunIds) {
+          await deleteChecklistRunLocal(runId);
         }
         for (const aid of remoteAttachmentsRes.deletedIds) {
           await deleteAttachmentLocal(aid);
@@ -1301,6 +1432,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .map((ri) => ({ ...ri, syncStatus: 'synced' as const }));
         await putVehicleIssuesBulkLocal(issuesToWrite);
 
+        // Merge inspection checklist templates
+        const remoteTemplates = remoteChecklistsRes.templates;
+        const remoteTemplateIds = new Set(remoteTemplates.map((t) => t.id));
+        const pendingTemplateIds = new Set(
+          afterChecklistTemplates.filter((t) => t.syncStatus === 'pending').map((t) => t.id)
+        );
+        for (const lt of afterChecklistTemplates) {
+          if (lt.syncStatus === 'synced' && !remoteTemplateIds.has(lt.id)) {
+            await deleteChecklistTemplateLocal(lt.id);
+          }
+        }
+        const templatesToWrite = remoteTemplates
+          .filter(
+            (rt) => !pendingTemplateIds.has(rt.id) && !deleteKeys.has(`checklistTemplate:${rt.id}`)
+          )
+          .map((rt) => ({ ...rt, syncStatus: 'synced' as const }));
+        await putChecklistTemplatesBulkLocal(templatesToWrite);
+
+        // Merge inspection checklist runs
+        const remoteRuns = remoteChecklistsRes.runs;
+        const remoteRunIds = new Set(remoteRuns.map((r) => r.id));
+        const pendingRunIds = new Set(
+          afterChecklistRuns.filter((r) => r.syncStatus === 'pending').map((r) => r.id)
+        );
+        for (const lr of afterChecklistRuns) {
+          if (lr.syncStatus === 'synced' && !remoteRunIds.has(lr.id)) {
+            await deleteChecklistRunLocal(lr.id);
+          }
+        }
+        const runsToWrite = remoteRuns
+          .filter((rr) => !pendingRunIds.has(rr.id) && !deleteKeys.has(`checklistRun:${rr.id}`))
+          .map((rr) => ({ ...rr, syncStatus: 'synced' as const }));
+        await putChecklistRunsBulkLocal(runsToWrite);
+
         // Merge polymorphic attachments
         const remoteAttachments = remoteAttachmentsRes.records;
         const remoteAttIds = new Set(remoteAttachments.map((a) => a.id));
@@ -1386,6 +1551,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...(serverRec as unknown as VehicleIssue),
             syncStatus: 'synced',
           });
+        } else if (conflict.entityType === 'checklistTemplate') {
+          await putChecklistTemplateLocal({
+            ...(serverRec as unknown as ChecklistTemplate),
+            syncStatus: 'synced',
+          });
+        } else if (conflict.entityType === 'checklistRun') {
+          await putChecklistRunLocal({
+            ...(serverRec as unknown as ChecklistRun),
+            syncStatus: 'synced',
+          });
         }
         setSyncConflicts((prev) => prev.filter((c) => conflictKey(c) !== key));
         await refreshFromIndexedDb();
@@ -1462,6 +1637,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             syncStatus: 'synced',
           });
         }
+      } else if (conflict.entityType === 'checklistTemplate') {
+        const local = checklistTemplatesRef.current.find((t) => t.id === conflict.id);
+        if (local) {
+          const res = await upsertChecklistsRemote(pin, {
+            templates: [local],
+            forceOverwriteIds: [conflict.id],
+          });
+          await putChecklistTemplateLocal({
+            ...local,
+            version: res.updatedTemplateVersions[local.id] ?? conflict.serverVersion + 1,
+            syncStatus: 'synced',
+          });
+        }
+      } else if (conflict.entityType === 'checklistRun') {
+        const local = checklistRunsRef.current.find((r) => r.id === conflict.id);
+        if (local) {
+          const res = await upsertChecklistsRemote(pin, {
+            runs: [local],
+            forceOverwriteIds: [conflict.id],
+          });
+          await putChecklistRunLocal({
+            ...local,
+            version: res.updatedRunVersions[local.id] ?? conflict.serverVersion + 1,
+            syncStatus: 'synced',
+          });
+        }
       }
 
       setSyncConflicts((prev) => prev.filter((c) => conflictKey(c) !== key));
@@ -1486,6 +1687,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tireEvents: demoTireEvents,
         maintenancePlans: demoPlans,
         vehicleIssues: demoIssues,
+        checklistTemplates: demoChecklistTemplates,
+        checklistRuns: demoChecklistRuns,
         attachments: demoAttachments,
       } = loadDemoState();
       setVehicles(demoVehicles);
@@ -1495,6 +1698,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setTireEvents(sortTireEventsDesc(demoTireEvents));
       setMaintenancePlans(sortMaintenancePlans(demoPlans));
       setVehicleIssues(sortVehicleIssuesDesc(demoIssues || []));
+      setChecklistTemplates(sortChecklistTemplates(demoChecklistTemplates || []));
+      setChecklistRuns(sortChecklistRunsDesc(demoChecklistRuns || []));
       setAttachments(demoAttachments || []);
       return;
     }
@@ -1576,6 +1781,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setTireEvents([]);
         setMaintenancePlans([]);
         setVehicleIssues([]);
+        setChecklistTemplates([]);
+        setChecklistRuns([]);
         setAttachments([]);
         setSyncConflicts([]);
         setPendingCount(0);
@@ -1633,6 +1840,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setTireEvents([]);
       setMaintenancePlans([]);
       setVehicleIssues([]);
+      setChecklistTemplates([]);
+      setChecklistRuns([]);
       setAttachments([]);
       setSyncConflicts([]);
       setPendingCount(0);
@@ -2577,6 +2786,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else {
           delete merged.trailerType;
         }
+        if ('specsJson' in draft && !draft.specsJson) {
+          delete merged.specsJson;
+        }
+        if ('notes' in draft) {
+          merged.notes = typeof draft.notes === 'string' ? draft.notes : '';
+        }
         return merged;
       };
 
@@ -2630,6 +2845,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         const nextVehicles = vehiclesRef.current.filter((v) => v.id !== vehicleId);
         const nextIssues = vehicleIssuesRef.current.filter((i) => i.vehicleId !== vehicleId);
+        const nextChecklistRuns = checklistRunsRef.current.filter((r) => r.vehicleId !== vehicleId);
+        const nextChecklistTemplates = checklistTemplatesRef.current.map((t) =>
+          t.vehicleId === vehicleId ? { ...t, vehicleId: undefined } : t
+        );
         const nextAttachments = attachmentsRef.current.filter(
           (a) =>
             !(a.entityType === 'vehicle' && a.entityId === vehicleId) &&
@@ -2649,17 +2868,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tripsRef.current = nextTrips;
         expensesRef.current = nextExpenses;
         vehicleIssuesRef.current = nextIssues;
+        checklistTemplatesRef.current = nextChecklistTemplates;
+        checklistRunsRef.current = nextChecklistRuns;
         attachmentsRef.current = nextAttachments;
         setVehicles(nextVehicles);
         setTrips(nextTrips);
         setExpenses(nextExpenses);
         setVehicleIssues(nextIssues);
+        setChecklistTemplates(nextChecklistTemplates);
+        setChecklistRuns(nextChecklistRuns);
         setAttachments(nextAttachments);
         persistDemoBundle({
           vehicles: nextVehicles,
           trips: nextTrips,
           expenses: nextExpenses,
           vehicleIssues: nextIssues,
+          checklistTemplates: nextChecklistTemplates,
+          checklistRuns: nextChecklistRuns,
           attachments: nextAttachments,
         });
         pushToast(isTrailer ? 'Trailer removed.' : 'Vehicle removed.', 'info');
@@ -2670,6 +2895,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await clearTrailerReferencesLocal(vehicleId);
       }
       await deleteVehicleIssuesForVehicleLocal(vehicleId);
+      await deleteChecklistRunsForVehicleLocal(vehicleId);
+      await unbindChecklistTemplatesForVehicleLocal(vehicleId);
       for (const a of linkedAtts) {
         await deleteAttachmentLocal(a.id);
       }
@@ -3812,6 +4039,345 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
   );
 
+  // --- Inspection Checklists & Recurring Seasonal Reports CRUD ---
+  const addChecklistTemplate = useCallback(
+    async (draft: ChecklistTemplateDraft): Promise<string> => {
+      const now = new Date().toISOString();
+      const id = generateUuid();
+      const title = draft.title.trim();
+      if (!title) throw new Error('Checklist title is required.');
+
+      const record: ChecklistTemplate = {
+        id,
+        householdId:
+          modeRef.current === 'demo'
+            ? DEMO_HOUSEHOLD_ID
+            : profileRef.current.householdId || 'pending-household',
+        ...(draft.vehicleId ? { vehicleId: draft.vehicleId } : {}),
+        title,
+        category: draft.category || 'seasonal',
+        assetScope: draft.assetScope || 'all',
+        ...(typeof draft.intervalMonths === 'number' && draft.intervalMonths > 0
+          ? { intervalMonths: Math.round(draft.intervalMonths) }
+          : {}),
+        ...(typeof draft.intervalKm === 'number' && draft.intervalKm > 0
+          ? { intervalKm: Math.round(draft.intervalKm) }
+          : {}),
+        ...(typeof draft.dueMonth === 'number' && draft.dueMonth >= 1 && draft.dueMonth <= 12
+          ? { dueMonth: Math.round(draft.dueMonth) }
+          : {}),
+        itemsJson: draft.itemsJson || '[]',
+        isPreset: Boolean(draft.isPreset),
+        version: 1,
+        syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (modeRef.current === 'demo') {
+        const nextTemplates = sortChecklistTemplates([...checklistTemplatesRef.current, record]);
+        checklistTemplatesRef.current = nextTemplates;
+        setChecklistTemplates(nextTemplates);
+        persistDemoBundle({ checklistTemplates: nextTemplates });
+        pushToast(`Saved checklist template "${title}".`);
+        return id;
+      }
+
+      await putChecklistTemplateLocal(record);
+      await refreshFromIndexedDb();
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        pushToast(`Saved checklist template "${title}".`);
+        void runSync({ silent: true });
+      } else {
+        pushToast('Checklist template saved offline — queued for sync.', 'info');
+      }
+      return id;
+    },
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
+  );
+
+  const editChecklistTemplate = useCallback(
+    async (templateId: string, patch: Partial<ChecklistTemplateDraft>) => {
+      const existing = checklistTemplatesRef.current.find((t) => t.id === templateId);
+      if (!existing) return;
+      const now = new Date().toISOString();
+      const merged: ChecklistTemplate = {
+        ...existing,
+        ...(patch.title !== undefined ? { title: patch.title.trim() || existing.title } : {}),
+        ...(patch.category !== undefined ? { category: patch.category } : {}),
+        ...(patch.assetScope !== undefined ? { assetScope: patch.assetScope } : {}),
+        vehicleId: patch.vehicleId !== undefined ? patch.vehicleId || undefined : existing.vehicleId,
+        intervalMonths:
+          patch.intervalMonths !== undefined
+            ? patch.intervalMonths && patch.intervalMonths > 0
+              ? Math.round(patch.intervalMonths)
+              : undefined
+            : existing.intervalMonths,
+        intervalKm:
+          patch.intervalKm !== undefined
+            ? patch.intervalKm && patch.intervalKm > 0
+              ? Math.round(patch.intervalKm)
+              : undefined
+            : existing.intervalKm,
+        dueMonth:
+          patch.dueMonth !== undefined
+            ? patch.dueMonth && patch.dueMonth >= 1 && patch.dueMonth <= 12
+              ? Math.round(patch.dueMonth)
+              : undefined
+            : existing.dueMonth,
+        ...(patch.itemsJson !== undefined ? { itemsJson: patch.itemsJson } : {}),
+        ...(patch.isPreset !== undefined ? { isPreset: patch.isPreset } : {}),
+        syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+        updatedAt: now,
+      };
+
+      if (modeRef.current === 'demo') {
+        const nextTemplates = sortChecklistTemplates(
+          checklistTemplatesRef.current.map((t) => (t.id === templateId ? merged : t))
+        );
+        checklistTemplatesRef.current = nextTemplates;
+        setChecklistTemplates(nextTemplates);
+        persistDemoBundle({ checklistTemplates: nextTemplates });
+        pushToast('Checklist template updated.');
+        return;
+      }
+
+      await putChecklistTemplateLocal(merged);
+      await refreshFromIndexedDb();
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        pushToast('Checklist template updated.');
+        void runSync({ silent: true });
+      } else {
+        pushToast('Checklist template updated offline — queued for sync.', 'info');
+      }
+    },
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
+  );
+
+  const removeChecklistTemplate = useCallback(
+    async (templateId: string) => {
+      if (modeRef.current === 'demo') {
+        const nextTemplates = checklistTemplatesRef.current.filter((t) => t.id !== templateId);
+        const nextRuns = checklistRunsRef.current.filter((r) => r.templateId !== templateId);
+        checklistTemplatesRef.current = nextTemplates;
+        checklistRunsRef.current = nextRuns;
+        setChecklistTemplates(nextTemplates);
+        setChecklistRuns(nextRuns);
+        persistDemoBundle({ checklistTemplates: nextTemplates, checklistRuns: nextRuns });
+        pushToast('Checklist template deleted.', 'info');
+        return;
+      }
+
+      await deleteChecklistRunsForTemplateLocal(templateId);
+      await deleteChecklistTemplateLocal(templateId);
+      await putPendingDeleteLocal('checklistTemplate', templateId);
+      await refreshFromIndexedDb();
+
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        pushToast('Checklist template deleted.', 'info');
+        void runSync({ silent: true });
+      } else {
+        pushToast('Checklist template deleted offline — queued for sync.', 'info');
+      }
+    },
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
+  );
+
+  const loadStarterChecklistPresets = useCallback(
+    async (presetKeys?: string[]): Promise<number> => {
+      const candidates =
+        presetKeys && presetKeys.length > 0
+          ? CHECKLIST_STARTER_PRESETS.filter((p) => presetKeys.includes(p.key))
+          : CHECKLIST_STARTER_PRESETS;
+      const existingTitles = new Set(
+        checklistTemplatesRef.current.map((t) => t.title.trim().toLowerCase())
+      );
+      const toCreate = candidates.filter((p) => !existingTitles.has(p.title.trim().toLowerCase()));
+      if (toCreate.length === 0) {
+        pushToast('All selected starter checklists are already in your library.', 'info');
+        return 0;
+      }
+
+      const now = new Date().toISOString();
+      const targetHouseholdId =
+        modeRef.current === 'demo'
+          ? DEMO_HOUSEHOLD_ID
+          : profileRef.current.householdId || 'pending-household';
+      const targetSyncStatus =
+        modeRef.current === 'demo' ? ('synced' as const) : ('pending' as const);
+
+      const created: ChecklistTemplate[] = toCreate.map((preset) => {
+        const draft = presetToTemplateDraft(preset);
+        return {
+          ...draft,
+          id: generateUuid(),
+          householdId: targetHouseholdId,
+          isPreset: true,
+          version: 1,
+          syncStatus: targetSyncStatus,
+          createdAt: now,
+          updatedAt: now,
+        };
+      });
+
+      if (modeRef.current === 'demo') {
+        const nextTemplates = sortChecklistTemplates([
+          ...checklistTemplatesRef.current,
+          ...created,
+        ]);
+        checklistTemplatesRef.current = nextTemplates;
+        setChecklistTemplates(nextTemplates);
+        persistDemoBundle({ checklistTemplates: nextTemplates });
+        pushToast(
+          `Added ${created.length} starter checklist${created.length === 1 ? '' : 's'}.`
+        );
+        return created.length;
+      }
+
+      await putChecklistTemplatesBulkLocal(created);
+      await refreshFromIndexedDb();
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        pushToast(
+          `Added ${created.length} starter checklist${created.length === 1 ? '' : 's'}.`
+        );
+        void runSync({ silent: true });
+      } else {
+        pushToast(
+          `Added ${created.length} starter checklist${created.length === 1 ? '' : 's'} offline — queued for sync.`,
+          'info'
+        );
+      }
+      return created.length;
+    },
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
+  );
+
+  const addChecklistRun = useCallback(
+    async (draft: ChecklistRunDraft): Promise<string> => {
+      const now = new Date().toISOString();
+      const id = generateUuid();
+      const record: ChecklistRun = {
+        id,
+        householdId:
+          modeRef.current === 'demo'
+            ? DEMO_HOUSEHOLD_ID
+            : profileRef.current.householdId || 'pending-household',
+        templateId: draft.templateId,
+        vehicleId: draft.vehicleId,
+        title: draft.title.trim() || 'Inspection Checklist',
+        status: draft.status === 'completed' ? 'completed' : 'in_progress',
+        startedDate: draft.startedDate || new Date().toISOString().slice(0, 10),
+        ...(draft.completedDate ? { completedDate: draft.completedDate } : {}),
+        ...(typeof draft.odometer === 'number' && Number.isFinite(draft.odometer)
+          ? { odometer: Math.round(draft.odometer) }
+          : {}),
+        resultsJson: draft.resultsJson || '[]',
+        notes: draft.notes || '',
+        completedBy: (draft.completedBy || driverDisplayName || 'Driver').trim(),
+        version: 1,
+        syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      if (modeRef.current === 'demo') {
+        const nextRuns = sortChecklistRunsDesc([record, ...checklistRunsRef.current]);
+        checklistRunsRef.current = nextRuns;
+        setChecklistRuns(nextRuns);
+        persistDemoBundle({ checklistRuns: nextRuns });
+        return id;
+      }
+
+      await putChecklistRunLocal(record);
+      await refreshFromIndexedDb();
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        void runSync({ silent: true });
+      }
+      return id;
+    },
+    [driverDisplayName, persistDemoBundle, refreshFromIndexedDb, runSync]
+  );
+
+  const editChecklistRun = useCallback(
+    async (runId: string, patch: Partial<ChecklistRunDraft>) => {
+      const existing = checklistRunsRef.current.find((r) => r.id === runId);
+      if (!existing) return;
+      const now = new Date().toISOString();
+      const nextStatus =
+        patch.status !== undefined
+          ? patch.status === 'completed'
+            ? 'completed'
+            : 'in_progress'
+          : existing.status;
+
+      const merged: ChecklistRun = {
+        ...existing,
+        ...(patch.title !== undefined ? { title: patch.title.trim() || existing.title } : {}),
+        status: nextStatus,
+        ...(patch.startedDate !== undefined ? { startedDate: patch.startedDate } : {}),
+        completedDate:
+          patch.completedDate !== undefined
+            ? patch.completedDate || undefined
+            : nextStatus === 'in_progress'
+            ? undefined
+            : existing.completedDate,
+        odometer:
+          patch.odometer !== undefined
+            ? typeof patch.odometer === 'number' && Number.isFinite(patch.odometer)
+              ? Math.round(patch.odometer)
+              : undefined
+            : existing.odometer,
+        ...(patch.resultsJson !== undefined ? { resultsJson: patch.resultsJson } : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+        ...(patch.completedBy !== undefined ? { completedBy: patch.completedBy.trim() || 'Driver' } : {}),
+        syncStatus: modeRef.current === 'demo' ? 'synced' : 'pending',
+        updatedAt: now,
+      };
+
+      if (modeRef.current === 'demo') {
+        const nextRuns = sortChecklistRunsDesc(
+          checklistRunsRef.current.map((r) => (r.id === runId ? merged : r))
+        );
+        checklistRunsRef.current = nextRuns;
+        setChecklistRuns(nextRuns);
+        persistDemoBundle({ checklistRuns: nextRuns });
+        return;
+      }
+
+      await putChecklistRunLocal(merged);
+      await refreshFromIndexedDb();
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        void runSync({ silent: true });
+      }
+    },
+    [persistDemoBundle, refreshFromIndexedDb, runSync]
+  );
+
+  const removeChecklistRun = useCallback(
+    async (runId: string) => {
+      if (modeRef.current === 'demo') {
+        const nextRuns = checklistRunsRef.current.filter((r) => r.id !== runId);
+        checklistRunsRef.current = nextRuns;
+        setChecklistRuns(nextRuns);
+        persistDemoBundle({ checklistRuns: nextRuns });
+        pushToast('Inspection report deleted.', 'info');
+        return;
+      }
+
+      await deleteChecklistRunLocal(runId);
+      await putPendingDeleteLocal('checklistRun', runId);
+      await refreshFromIndexedDb();
+
+      if (isOnlineRef.current && profileRef.current.householdPin) {
+        pushToast('Inspection report deleted.', 'info');
+        void runSync({ silent: true });
+      } else {
+        pushToast('Inspection report deleted offline — queued for sync.', 'info');
+      }
+    },
+    [persistDemoBundle, pushToast, refreshFromIndexedDb, runSync]
+  );
+
   // --- Backup JSON Export & Legacy v1 -> v2 Restore ---
   const exportHouseholdBackupJson = useCallback((): string => {
     const payload = {
@@ -3826,6 +4392,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       tireEvents: tireEventsRef.current,
       maintenancePlans: maintenancePlansRef.current,
       vehicleIssues: vehicleIssuesRef.current,
+      checklistTemplates: checklistTemplatesRef.current,
+      checklistRuns: checklistRunsRef.current,
       attachments: attachmentsRef.current,
     };
     return JSON.stringify(payload, null, 2);
@@ -3861,6 +4429,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const rawIssues = Array.isArray(parsed.vehicleIssues)
         ? (parsed.vehicleIssues as Partial<VehicleIssue>[])
         : [];
+      const rawChecklistTemplates = Array.isArray(parsed.checklistTemplates)
+        ? (parsed.checklistTemplates as Partial<ChecklistTemplate>[])
+        : [];
+      const rawChecklistRuns = Array.isArray(parsed.checklistRuns)
+        ? (parsed.checklistRuns as Partial<ChecklistRun>[])
+        : [];
       const rawAttachments = Array.isArray(parsed.attachments)
         ? (parsed.attachments as Partial<Attachment>[])
         : [];
@@ -3891,6 +4465,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           purchaseDealer: v.purchaseDealer,
           vin: v.vin,
           licensePlate: v.licensePlate,
+          ...(typeof v.specsJson === 'string' && v.specsJson.trim()
+            ? { specsJson: v.specsJson }
+            : {}),
+          notes: typeof v.notes === 'string' ? v.notes : '',
           isActive: v.isActive !== false,
           version: Number(v.version) || 1,
           syncStatus: targetSyncStatus,
@@ -4160,6 +4738,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       }
 
+      const migratedChecklistTemplates: ChecklistTemplate[] = rawChecklistTemplates
+        .filter((t) => t && typeof t.title === 'string' && t.title.trim())
+        .map((t) => ({
+          id: t.id || generateUuid(),
+          householdId: targetHouseholdId,
+          ...(t.vehicleId ? { vehicleId: t.vehicleId } : {}),
+          title: t.title!.trim(),
+          category:
+            t.category === 'seasonal' ||
+            t.category === 'pre_trip' ||
+            t.category === 'battery' ||
+            t.category === 'safety' ||
+            t.category === 'maintenance' ||
+            t.category === 'other'
+              ? t.category
+              : 'seasonal',
+          assetScope:
+            t.assetScope === 'vehicle' || t.assetScope === 'trailer' ? t.assetScope : 'all',
+          ...(typeof t.intervalMonths === 'number' && t.intervalMonths > 0
+            ? { intervalMonths: Math.round(t.intervalMonths) }
+            : {}),
+          ...(typeof t.intervalKm === 'number' && t.intervalKm > 0
+            ? { intervalKm: Math.round(t.intervalKm) }
+            : {}),
+          ...(typeof t.dueMonth === 'number' && t.dueMonth >= 1 && t.dueMonth <= 12
+            ? { dueMonth: Math.round(t.dueMonth) }
+            : {}),
+          itemsJson: typeof t.itemsJson === 'string' ? t.itemsJson : '[]',
+          isPreset: Boolean(t.isPreset),
+          version: Number(t.version) || 1,
+          syncStatus: targetSyncStatus,
+          createdAt: t.createdAt || now,
+          updatedAt: now,
+        }));
+
+      const migratedChecklistRuns: ChecklistRun[] = rawChecklistRuns
+        .filter(
+          (r) =>
+            r &&
+            typeof r.templateId === 'string' &&
+            typeof r.vehicleId === 'string' &&
+            typeof r.title === 'string'
+        )
+        .map((r) => ({
+          id: r.id || generateUuid(),
+          householdId: targetHouseholdId,
+          templateId: r.templateId!,
+          vehicleId: r.vehicleId!,
+          title: r.title!.trim() || 'Inspection Checklist',
+          status: r.status === 'completed' ? 'completed' : 'in_progress',
+          startedDate: r.startedDate || now.slice(0, 10),
+          ...(r.completedDate ? { completedDate: r.completedDate } : {}),
+          ...(typeof r.odometer === 'number' && Number.isFinite(r.odometer)
+            ? { odometer: Math.round(r.odometer) }
+            : {}),
+          resultsJson: typeof r.resultsJson === 'string' ? r.resultsJson : '[]',
+          notes: typeof r.notes === 'string' ? r.notes : '',
+          completedBy: r.completedBy || driverDisplayName,
+          version: Number(r.version) || 1,
+          syncStatus: targetSyncStatus,
+          createdAt: r.createdAt || now,
+          updatedAt: now,
+        }));
+
       if (modeRef.current === 'demo') {
         const mergeById = <T extends { id: string }>(prev: T[], incoming: T[]): T[] => {
           const map = new Map(prev.map((x) => [x.id, x]));
@@ -4179,6 +4821,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const nextIssues = sortVehicleIssuesDesc(
           mergeById(vehicleIssuesRef.current, migratedIssues)
         );
+        const nextChecklistTemplates = sortChecklistTemplates(
+          mergeById(checklistTemplatesRef.current, migratedChecklistTemplates)
+        );
+        const nextChecklistRuns = sortChecklistRunsDesc(
+          mergeById(checklistRunsRef.current, migratedChecklistRuns)
+        );
         const nextAttachments = mergeById(attachmentsRef.current, migratedAttachments);
         vehiclesRef.current = nextVehicles;
         tripsRef.current = nextTrips;
@@ -4187,6 +4835,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tireEventsRef.current = nextTireEvents;
         maintenancePlansRef.current = nextPlans;
         vehicleIssuesRef.current = nextIssues;
+        checklistTemplatesRef.current = nextChecklistTemplates;
+        checklistRunsRef.current = nextChecklistRuns;
         attachmentsRef.current = nextAttachments;
         setVehicles(nextVehicles);
         setTrips(nextTrips);
@@ -4195,6 +4845,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setTireEvents(nextTireEvents);
         setMaintenancePlans(nextPlans);
         setVehicleIssues(nextIssues);
+        setChecklistTemplates(nextChecklistTemplates);
+        setChecklistRuns(nextChecklistRuns);
         setAttachments(nextAttachments);
         persistDemoBundle({
           vehicles: nextVehicles,
@@ -4204,6 +4856,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           tireEvents: nextTireEvents,
           maintenancePlans: nextPlans,
           vehicleIssues: nextIssues,
+          checklistTemplates: nextChecklistTemplates,
+          checklistRuns: nextChecklistRuns,
           attachments: nextAttachments,
         });
       } else {
@@ -4214,6 +4868,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await putTireEventsBulkLocal(migratedTireEvents);
         await putMaintenancePlansBulkLocal(migratedPlans);
         await putVehicleIssuesBulkLocal(migratedIssues);
+        await putChecklistTemplatesBulkLocal(migratedChecklistTemplates);
+        await putChecklistRunsBulkLocal(migratedChecklistRuns);
         await putAttachmentsBulkLocal(migratedAttachments);
         await refreshFromIndexedDb();
         if (isOnlineRef.current && profileRef.current.householdPin) {
@@ -4224,6 +4880,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pushToast(
         `Restored ${migratedVehicles.length} assets, ${migratedExpenses.length} expenses, ${migratedTrips.length} trips${
           migratedIssues.length > 0 ? `, ${migratedIssues.length} issues` : ''
+        }${
+          migratedChecklistTemplates.length > 0 || migratedChecklistRuns.length > 0
+            ? `, ${migratedChecklistTemplates.length} checklists`
+            : ''
         }${
           migratedAttachments.length > 0 ? `, ${migratedAttachments.length} attachments` : ''
         }.`
@@ -4237,6 +4897,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tireEvents: migratedTireEvents.length,
         maintenancePlans: migratedPlans.length,
         vehicleIssues: migratedIssues.length,
+        checklistTemplates: migratedChecklistTemplates.length,
+        checklistRuns: migratedChecklistRuns.length,
         attachments: migratedAttachments.length,
       };
     },
@@ -4250,7 +4912,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       tireEventsRef.current,
       maintenancePlansRef.current,
       attachmentsRef.current,
-      vehicleIssuesRef.current
+      vehicleIssuesRef.current,
+      checklistTemplatesRef.current,
+      checklistRunsRef.current
     );
     expensesRef.current = empty.expenses;
     tripsRef.current = empty.trips;
@@ -4270,6 +4934,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     tireEventsRef.current = sortTireEventsDesc(fresh.tireEvents);
     maintenancePlansRef.current = sortMaintenancePlans(fresh.maintenancePlans);
     vehicleIssuesRef.current = sortVehicleIssuesDesc(fresh.vehicleIssues);
+    checklistTemplatesRef.current = sortChecklistTemplates(fresh.checklistTemplates);
+    checklistRunsRef.current = sortChecklistRunsDesc(fresh.checklistRuns);
     attachmentsRef.current = fresh.attachments;
     setVehicles(fresh.vehicles);
     setExpenses(expensesRef.current);
@@ -4278,8 +4944,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTireEvents(tireEventsRef.current);
     setMaintenancePlans(maintenancePlansRef.current);
     setVehicleIssues(vehicleIssuesRef.current);
+    setChecklistTemplates(checklistTemplatesRef.current);
+    setChecklistRuns(checklistRunsRef.current);
     setAttachments(fresh.attachments);
-    pushToast('Restored 12-month sample history, trailer, trips, tire sets, plans, and issues.');
+    pushToast(
+      'Restored 12-month sample history, trailer, trips, tire sets, plans, issues, and checklists.'
+    );
   }, [pushToast]);
 
   const value: AppContextValue = {
@@ -4321,6 +4991,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     tireEvents,
     maintenancePlans,
     vehicleIssues,
+    checklistTemplates,
+    checklistRuns,
     attachments,
     updateDriverName,
     configureHousehold,
@@ -4359,6 +5031,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addVehicleIssue,
     editVehicleIssue,
     removeVehicleIssue,
+    addChecklistTemplate,
+    editChecklistTemplate,
+    removeChecklistTemplate,
+    loadStarterChecklistPresets,
+    addChecklistRun,
+    editChecklistRun,
+    removeChecklistRun,
     exportHouseholdBackupJson,
     importHouseholdBackupJson,
     clearDemoHistory,

@@ -11,7 +11,9 @@ import {
   ClipboardCheck,
   Clock,
   Gauge,
+  ListChecks,
   Mountain,
+  Play,
   Plus,
   ShieldCheck,
   SlidersHorizontal,
@@ -77,6 +79,8 @@ import {
   type VehicleReportTab,
 } from '../types';
 
+import { calculateChecklistDueItems, parseChecklistResults, summarizeRunResults } from '../data/checklists';
+
 type PrimaryChartMode = 'economy' | 'cost_per_km' | 'maint_vs_fuel';
 
 interface DashboardViewProps {
@@ -84,6 +88,7 @@ interface DashboardViewProps {
   onEditExpense?: (expense: Expense) => void;
   onOpenReport?: (vehicleId?: string, tab?: VehicleReportTab) => void;
   onOpenIssues?: (vehicleId?: string) => void;
+  onOpenChecklists?: (opts?: { vehicleId?: string; runId?: string; templateId?: string }) => void;
   onLogRepairForIssue?: (issue: VehicleIssue) => void;
 }
 
@@ -92,6 +97,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onEditExpense,
   onOpenReport,
   onOpenIssues,
+  onOpenChecklists,
   onLogRepairForIssue,
 }) => {
   const {
@@ -106,6 +112,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     tireEvents,
     maintenancePlans,
     vehicleIssues,
+    checklistTemplates,
+    checklistRuns,
     dataLoading,
     theme,
     pushToast,
@@ -199,6 +207,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         return b.reportedDate.localeCompare(a.reportedDate);
       });
   }, [vehicleIssues, trailers, effectiveVehicleScope]);
+
+  const dashboardChecklistAlerts = useMemo(() => {
+    const trailerIdSet = new Set(trailers.map((t) => t.id));
+    const relevantAssets =
+      effectiveVehicleScope === 'all'
+        ? allFleetVehicles
+        : allFleetVehicles.filter(
+            (v) => v.id === effectiveVehicleScope || trailerIdSet.has(v.id)
+          );
+    return calculateChecklistDueItems(
+      checklistTemplates,
+      checklistRuns,
+      relevantAssets,
+      expenses,
+      tireEvents
+    ).filter(
+      (item) =>
+        Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon'
+    );
+  }, [
+    checklistTemplates,
+    checklistRuns,
+    allFleetVehicles,
+    trailers,
+    effectiveVehicleScope,
+    expenses,
+    tireEvents,
+  ]);
 
   const kpis = useMemo(
     () => calculateKpis(filteredExpenses, expenses, vehicles, scopedFilters),
@@ -659,6 +695,116 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     >
                       <Wrench className="w-3 h-3 text-[#C96F43]" />
                       <span>Log Repair</span>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Seasonal & Inspection Checklists Alert Panel */}
+      {dashboardChecklistAlerts.length > 0 && (
+        <section
+          aria-label="Seasonal and inspection checklists"
+          className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <ListChecks className="w-4 h-4 text-[#C96F43] shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm sm:text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                  Seasonal &amp; Inspection Checklists{' '}
+                  <span className="font-mono tabular-nums text-xs text-[#C96F43]">
+                    ({dashboardChecklistAlerts.length})
+                  </span>
+                </h2>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                  Active runs and due seasonal inspections for {activeVehicle?.name || 'your active vehicle'} and fleet trailers
+                </p>
+              </div>
+            </div>
+            {onOpenChecklists && (
+              <button
+                type="button"
+                onClick={() => onOpenChecklists()}
+                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors whitespace-nowrap"
+              >
+                All Checklists
+              </button>
+            )}
+          </div>
+
+          <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
+            {dashboardChecklistAlerts.slice(0, 4).map((item) => {
+              const isInProgress = Boolean(item.activeRun);
+              const isOverdue = !isInProgress && item.dueState === 'overdue';
+              const activeStats = item.activeRun
+                ? summarizeRunResults(parseChecklistResults(item.activeRun.resultsJson))
+                : null;
+              const dotClass = isOverdue ? 'bg-[#B5473A]' : 'bg-[#C96F43]';
+              const statusLabel = isInProgress
+                ? `In Progress (${activeStats?.checked ?? 0}/${activeStats?.total ?? 0})`
+                : isOverdue
+                ? 'Overdue'
+                : 'Due Soon';
+
+              return (
+                <div
+                  key={item.key}
+                  className="py-2.5 first:pt-1 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenChecklists?.(
+                            item.activeRun
+                              ? { vehicleId: item.vehicle.id, runId: item.activeRun.id }
+                              : { vehicleId: item.vehicle.id, templateId: item.template.id }
+                          )
+                        }
+                        className="text-left text-xs sm:text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] transition-colors truncate"
+                      >
+                        {item.template.title}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] pl-4 mt-0.5">
+                      <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {item.vehicle.name}
+                      </span>
+                      {' · '}
+                      <span
+                        className={
+                          isOverdue
+                            ? 'text-[#B5473A] dark:text-[#F07E68] font-semibold'
+                            : 'text-[#C96F43] font-semibold'
+                        }
+                      >
+                        {statusLabel}
+                      </span>
+                      {' · '}
+                      <span className="font-mono tabular-nums">{item.reasonText}</span>
+                    </p>
+                  </div>
+
+                  {onOpenChecklists && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenChecklists(
+                          item.activeRun
+                            ? { vehicleId: item.vehicle.id, runId: item.activeRun.id }
+                            : { vehicleId: item.vehicle.id, templateId: item.template.id }
+                        )
+                      }
+                      className="min-h-[32px] self-start sm:self-center inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors shrink-0 ml-4 sm:ml-0 whitespace-nowrap"
+                    >
+                      <Play className="w-3 h-3 text-[#C96F43]" />
+                      <span>{isInProgress ? 'Resume Run' : 'Start Run'}</span>
                     </button>
                   )}
                 </div>

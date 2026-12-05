@@ -1,5 +1,7 @@
 import type {
   Attachment,
+  ChecklistRun,
+  ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
   PendingAttachmentBlob,
@@ -13,7 +15,7 @@ import type {
 } from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 7;
+const DB_VERSION = 8;
 
 const STORES = {
   vehicles: 'vehicles',
@@ -23,6 +25,8 @@ const STORES = {
   tireEvents: 'tireEvents',
   maintenancePlans: 'maintenancePlans',
   vehicleIssues: 'vehicleIssues',
+  checklistTemplates: 'checklistTemplates',
+  checklistRuns: 'checklistRuns',
   attachments: 'attachments',
   receiptBlobs: 'receiptBlobs',
   pendingAttachmentBlobs: 'pendingAttachmentBlobs',
@@ -93,6 +97,16 @@ function openDb(): Promise<IDBDatabase> {
         : db.createObjectStore(STORES.vehicleIssues, { keyPath: 'id' });
       ensureIndex(vehicleIssuesStore, 'vehicleId', 'vehicleId');
       ensureIndex(vehicleIssuesStore, 'status', 'status');
+
+      if (!db.objectStoreNames.contains(STORES.checklistTemplates)) {
+        db.createObjectStore(STORES.checklistTemplates, { keyPath: 'id' });
+      }
+      const checklistRunsStore = db.objectStoreNames.contains(STORES.checklistRuns)
+        ? tx!.objectStore(STORES.checklistRuns)
+        : db.createObjectStore(STORES.checklistRuns, { keyPath: 'id' });
+      ensureIndex(checklistRunsStore, 'vehicleId', 'vehicleId');
+      ensureIndex(checklistRunsStore, 'templateId', 'templateId');
+      ensureIndex(checklistRunsStore, 'status', 'status');
 
       const attachmentsStore = db.objectStoreNames.contains(STORES.attachments)
         ? tx!.objectStore(STORES.attachments)
@@ -294,6 +308,42 @@ export async function deleteVehicleIssuesForVehicleLocal(vehicleId: string): Pro
     for (const issue of allIssues) {
       if (issue.vehicleId === vehicleId) {
         issueStore.delete(issue.id);
+      }
+    }
+  });
+}
+
+export async function deleteChecklistRunsForVehicleLocal(vehicleId: string): Promise<void> {
+  await runTx(STORES.checklistRuns, 'readwrite', async (tx) => {
+    const runStore = tx.objectStore(STORES.checklistRuns);
+    const allRuns = (await requestToPromise(runStore.getAll())) as ChecklistRun[];
+    for (const run of allRuns) {
+      if (run.vehicleId === vehicleId) {
+        runStore.delete(run.id);
+      }
+    }
+  });
+}
+
+export async function unbindChecklistTemplatesForVehicleLocal(vehicleId: string): Promise<void> {
+  await runTx(STORES.checklistTemplates, 'readwrite', async (tx) => {
+    const tplStore = tx.objectStore(STORES.checklistTemplates);
+    const allTemplates = (await requestToPromise(tplStore.getAll())) as ChecklistTemplate[];
+    for (const tpl of allTemplates) {
+      if (tpl.vehicleId === vehicleId) {
+        tplStore.put({ ...tpl, vehicleId: undefined });
+      }
+    }
+  });
+}
+
+export async function deleteChecklistRunsForTemplateLocal(templateId: string): Promise<void> {
+  await runTx(STORES.checklistRuns, 'readwrite', async (tx) => {
+    const runStore = tx.objectStore(STORES.checklistRuns);
+    const allRuns = (await requestToPromise(runStore.getAll())) as ChecklistRun[];
+    for (const run of allRuns) {
+      if (run.templateId === templateId) {
+        runStore.delete(run.id);
       }
     }
   });
@@ -529,6 +579,59 @@ export async function deleteVehicleIssueLocal(id: string): Promise<void> {
   );
 }
 
+// --- Inspection Checklist Templates & Runs ---
+export async function getAllChecklistTemplatesLocal(): Promise<ChecklistTemplate[]> {
+  return runTx<ChecklistTemplate[]>(STORES.checklistTemplates, 'readonly', (tx) =>
+    tx.objectStore(STORES.checklistTemplates).getAll()
+  );
+}
+
+export async function putChecklistTemplateLocal(tpl: ChecklistTemplate): Promise<void> {
+  await runTx(STORES.checklistTemplates, 'readwrite', (tx) =>
+    tx.objectStore(STORES.checklistTemplates).put(tpl)
+  );
+}
+
+export async function putChecklistTemplatesBulkLocal(list: ChecklistTemplate[]): Promise<void> {
+  if (list.length === 0) return;
+  await runTx(STORES.checklistTemplates, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.checklistTemplates);
+    for (const item of list) store.put(item);
+  });
+}
+
+export async function deleteChecklistTemplateLocal(id: string): Promise<void> {
+  await runTx(STORES.checklistTemplates, 'readwrite', (tx) =>
+    tx.objectStore(STORES.checklistTemplates).delete(id)
+  );
+}
+
+export async function getAllChecklistRunsLocal(): Promise<ChecklistRun[]> {
+  return runTx<ChecklistRun[]>(STORES.checklistRuns, 'readonly', (tx) =>
+    tx.objectStore(STORES.checklistRuns).getAll()
+  );
+}
+
+export async function putChecklistRunLocal(run: ChecklistRun): Promise<void> {
+  await runTx(STORES.checklistRuns, 'readwrite', (tx) =>
+    tx.objectStore(STORES.checklistRuns).put(run)
+  );
+}
+
+export async function putChecklistRunsBulkLocal(list: ChecklistRun[]): Promise<void> {
+  if (list.length === 0) return;
+  await runTx(STORES.checklistRuns, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.checklistRuns);
+    for (const item of list) store.put(item);
+  });
+}
+
+export async function deleteChecklistRunLocal(id: string): Promise<void> {
+  await runTx(STORES.checklistRuns, 'readwrite', (tx) =>
+    tx.objectStore(STORES.checklistRuns).delete(id)
+  );
+}
+
 // --- Sorting helpers ---
 export function sortExpensesDesc(list: Expense[]): Expense[] {
   return [...list].sort((a, b) => {
@@ -586,6 +689,24 @@ export function sortVehicleIssuesDesc(list: VehicleIssue[]): VehicleIssue[] {
     const dateB = bResolved ? b.resolvedDate || b.reportedDate : b.reportedDate;
     const cmp = dateB.localeCompare(dateA);
     return cmp !== 0 ? cmp : b.createdAt.localeCompare(a.createdAt);
+  });
+}
+
+export function sortChecklistTemplates(list: ChecklistTemplate[]): ChecklistTemplate[] {
+  return [...list].sort((a, b) => {
+    const catCmp = a.category.localeCompare(b.category);
+    if (catCmp !== 0) return catCmp;
+    return a.title.localeCompare(b.title);
+  });
+}
+
+export function sortChecklistRunsDesc(list: ChecklistRun[]): ChecklistRun[] {
+  return [...list].sort((a, b) => {
+    if (a.status !== b.status) return a.status === 'in_progress' ? -1 : 1;
+    const dateA = a.completedDate || a.startedDate;
+    const dateB = b.completedDate || b.startedDate;
+    const cmp = dateB.localeCompare(dateA);
+    return cmp !== 0 ? cmp : b.updatedAt.localeCompare(a.updatedAt);
   });
 }
 
