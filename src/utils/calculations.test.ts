@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { US_GALLON_TO_LITRES, type Expense, type Trip, type Vehicle } from '../types';
 import {
   calculateFuelEconomySeries,
+  calculateFuelTriFields,
   calculateTrailerMileage,
   calculateUpcomingMaintenanceAlerts,
   calculateVehicleMileageBreakdown,
@@ -160,6 +161,73 @@ describe('Pump discounts, 3-decimal $/L formatting, US Gallons & USD-to-CAD', ()
     const fxRate = 1.385;
     const cadTotal = Number((usdTotal * fxRate).toFixed(2));
     expect(cadTotal).toBe(110.8);
+  });
+
+  it('applies $/L pump discount to total amount paid and keeps tri-field math consistent', () => {
+    // 50 L @ $2.00/L with $0.03/L discount -> $1.97/L net -> $98.50 total paid
+    const discounted = calculateFuelTriFields({
+      litres: '50',
+      pricePerLitre: '2',
+      totalCost: '100.00',
+      pumpDiscountPerLitre: '0.03',
+      volumeUnit: 'L',
+      currency: 'CAD',
+      exchangeRateToCad: '1.38',
+      target: 'totalCost',
+    });
+    expect(discounted.totalCost).toBe('98.50');
+
+    // Clearing the discount restores the full $100.00 total
+    const cleared = calculateFuelTriFields({
+      litres: '50',
+      pricePerLitre: '2',
+      totalCost: '98.50',
+      pumpDiscountPerLitre: '',
+      volumeUnit: 'L',
+      currency: 'CAD',
+      exchangeRateToCad: '1.38',
+      target: 'totalCost',
+    });
+    expect(cleared.totalCost).toBe('100.00');
+
+    // Back-calculating posted price/L from net total ($98.50 / 50 L + $0.03 = $2.000/L)
+    const derivedPrice = calculateFuelTriFields({
+      litres: '50',
+      pricePerLitre: '',
+      totalCost: '98.50',
+      pumpDiscountPerLitre: '0.03',
+      volumeUnit: 'L',
+      currency: 'CAD',
+      exchangeRateToCad: '1.38',
+      target: 'pricePerLitre',
+    });
+    expect(derivedPrice.pricePerLitre).toBe('2.000');
+
+    // Back-calculating volume from net total & posted price ($98.50 / $1.97 = 50.000 L)
+    const derivedVol = calculateFuelTriFields({
+      litres: '',
+      pricePerLitre: '2',
+      totalCost: '98.50',
+      pumpDiscountPerLitre: '0.03',
+      volumeUnit: 'L',
+      currency: 'CAD',
+      exchangeRateToCad: '1.38',
+      target: 'litres',
+    });
+    expect(derivedVol.litres).toBe('50.000');
+
+    // Clamps net price at zero when discount exceeds posted price
+    const clamped = calculateFuelTriFields({
+      litres: '50',
+      pricePerLitre: '1.50',
+      totalCost: '',
+      pumpDiscountPerLitre: '2.00',
+      volumeUnit: 'L',
+      currency: 'CAD',
+      exchangeRateToCad: '1.38',
+      target: 'totalCost',
+    });
+    expect(clamped.totalCost).toBe('0.00');
   });
 });
 

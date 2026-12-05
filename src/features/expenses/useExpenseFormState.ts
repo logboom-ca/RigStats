@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFleet } from '../../context/FleetContext';
 import { useRecords } from '../../context/RecordsContext';
 import { useSync, useUiPreferences } from '../../context/SyncContext';
-import { getLatestOdometer } from '../../utils/calculations';
+import { calculateFuelTriFields, getLatestOdometer } from '../../utils/calculations';
 import { prepareReceiptFile, type PreparedReceiptFile } from '../../utils/receiptMedia';
 import {
   findNearestLoggedStation,
@@ -136,6 +136,9 @@ export function useExpenseFormState({
   });
   const [pumpDiscountPerLitre, setPumpDiscountPerLitre] = useState<string>(
     initialExpense?.pumpDiscountPerLitre ? String(initialExpense.pumpDiscountPerLitre) : ''
+  );
+  const [showPumpDiscount, setShowPumpDiscount] = useState<boolean>(
+    Boolean(initialExpense?.pumpDiscountPerLitre && initialExpense.pumpDiscountPerLitre > 0)
   );
   const [isFullTank, setIsFullTank] = useState<boolean>(
     initialExpense?.isFullTank !== undefined ? initialExpense.isFullTank : true
@@ -708,45 +711,56 @@ export function useExpenseFormState({
       const pStr = field === 'pricePerLitre' ? raw : pricePerLitre;
       const tStr = field === 'totalCost' ? raw : totalCost;
 
-      if (field === 'litres') setLitres(raw);
-      if (field === 'pricePerLitre') setPricePerLitre(raw);
-      if (field === 'totalCost') setTotalCost(raw);
-
-      const lNum = parseFloat(lStr);
-      const pNum = parseFloat(pStr);
-      const tNum = parseFloat(tStr);
-
       const target: FuelCalcField = (
         ['litres', 'pricePerLitre', 'totalCost'] as FuelCalcField[]
       ).find((f) => !nextPair.includes(f))!;
 
-      if (
-        target === 'totalCost' &&
-        Number.isFinite(lNum) &&
-        Number.isFinite(pNum) &&
-        lNum >= 0 &&
-        pNum >= 0
-      ) {
-        setTotalCost((lNum * pNum).toFixed(2));
-      } else if (
-        target === 'pricePerLitre' &&
-        Number.isFinite(tNum) &&
-        Number.isFinite(lNum) &&
-        lNum > 0 &&
-        tNum >= 0
-      ) {
-        setPricePerLitre((tNum / lNum).toFixed(3));
-      } else if (
-        target === 'litres' &&
-        Number.isFinite(tNum) &&
-        Number.isFinite(pNum) &&
-        pNum > 0 &&
-        tNum >= 0
-      ) {
-        setLitres((tNum / pNum).toFixed(3));
+      const next = calculateFuelTriFields({
+        litres: lStr,
+        pricePerLitre: pStr,
+        totalCost: tStr,
+        pumpDiscountPerLitre,
+        volumeUnit,
+        currency,
+        exchangeRateToCad,
+        target,
+      });
+
+      setLitres(next.litres);
+      setPricePerLitre(next.pricePerLitre);
+      setTotalCost(next.totalCost);
+    },
+    [litres, pricePerLitre, totalCost, pumpDiscountPerLitre, volumeUnit, currency, exchangeRateToCad]
+  );
+
+  const handlePumpDiscountChange = useCallback(
+    (raw: string) => {
+      setPumpDiscountPerLitre(raw);
+      const next = calculateFuelTriFields({
+        litres,
+        pricePerLitre,
+        totalCost,
+        pumpDiscountPerLitre: raw,
+        volumeUnit,
+        currency,
+        exchangeRateToCad,
+        target: 'totalCost',
+      });
+      if (next.totalCost !== totalCost) {
+        setTotalCost(next.totalCost);
       }
     },
-    [litres, pricePerLitre, totalCost]
+    [litres, pricePerLitre, totalCost, volumeUnit, currency, exchangeRateToCad]
+  );
+
+  const handleTogglePumpDiscount = useCallback(
+    (enabled: boolean) => {
+      setShowPumpDiscount(enabled);
+      if (!enabled && pumpDiscountPerLitre !== '') {
+        handlePumpDiscountChange('');
+      }
+    },
+    [handlePumpDiscountChange, pumpDiscountPerLitre]
   );
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -826,6 +840,12 @@ export function useExpenseFormState({
       return;
     }
 
+    const parsedDiscount = pumpDiscountPerLitre.trim() ? parseFloat(pumpDiscountPerLitre) : 0;
+    const validDiscount =
+      Number.isFinite(parsedDiscount) && parsedDiscount > 0
+        ? Number(parsedDiscount.toFixed(4))
+        : undefined;
+
     const parsedRawPrice = parseFloat(pricePerLitre);
     const canonicalPricePerLitreCad =
       Number.isFinite(canonicalLitres) && canonicalLitres > 0
@@ -836,13 +856,7 @@ export function useExpenseFormState({
                 (volumeUnit === 'gal' ? US_GALLON_TO_LITRES : 1)
               ).toFixed(4)
             )
-          : Number((canonicalCostCad / canonicalLitres).toFixed(4))
-        : undefined;
-
-    const parsedDiscount = pumpDiscountPerLitre.trim() ? parseFloat(pumpDiscountPerLitre) : 0;
-    const validDiscount =
-      Number.isFinite(parsedDiscount) && parsedDiscount > 0
-        ? Number(parsedDiscount.toFixed(4))
+          : Number((canonicalCostCad / canonicalLitres + (validDiscount || 0)).toFixed(4))
         : undefined;
 
     const parsedMonths = parseInt(coverageMonths, 10);
@@ -946,6 +960,7 @@ export function useExpenseFormState({
         setLitres('');
         setPricePerLitre('');
         setPumpDiscountPerLitre('');
+        setShowPumpDiscount(false);
         setVendor('');
         setBrand('');
         setNotes('');
@@ -1032,7 +1047,9 @@ export function useExpenseFormState({
     pricePerLitre,
     handleFuelNumberChange,
     pumpDiscountPerLitre,
-    setPumpDiscountPerLitre,
+    setPumpDiscountPerLitre: handlePumpDiscountChange,
+    showPumpDiscount,
+    setShowPumpDiscount: handleTogglePumpDiscount,
     isFullTank,
     setIsFullTank,
     missedFillUp,

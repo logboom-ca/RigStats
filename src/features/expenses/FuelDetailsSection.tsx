@@ -30,6 +30,8 @@ interface FuelDetailsSectionProps {
   setExchangeRateToCad: (v: string) => void;
   pumpDiscountPerLitre: string;
   setPumpDiscountPerLitre: (v: string) => void;
+  showPumpDiscount: boolean;
+  setShowPumpDiscount: (enabled: boolean) => void;
   fuelGrade: FuelGrade;
   setFuelGrade: (g: FuelGrade) => void;
   isFullTank: boolean;
@@ -61,6 +63,8 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
   setExchangeRateToCad,
   pumpDiscountPerLitre,
   setPumpDiscountPerLitre,
+  showPumpDiscount,
+  setShowPumpDiscount,
   fuelGrade,
   setFuelGrade,
   isFullTank,
@@ -86,24 +90,41 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
       equivLitres > selectedVehicle.fuelTankCapacityLitres * 1.05
   );
 
+  const parsedPrice = parseFloat(pricePerLitre);
+  const parsedDiscount = parseFloat(pumpDiscountPerLitre);
+  const hasActiveDiscount =
+    showPumpDiscount && Number.isFinite(parsedDiscount) && parsedDiscount > 0;
+  const netCadPerLitre =
+    hasActiveDiscount && Number.isFinite(parsedPrice) && parsedPrice > 0
+      ? Math.max(
+          0,
+          (parsedPrice * (currency === 'USD' ? parseFloat(exchangeRateToCad) || 1.38 : 1)) /
+            (volumeUnit === 'gal' ? US_GALLON_TO_LITRES : 1) -
+            parsedDiscount
+        )
+      : null;
+  const savedCad = hasActiveDiscount && equivLitres > 0 ? equivLitres * parsedDiscount : null;
+  const fuelInputSize = compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base';
+
   return (
     <div className="space-y-3 pt-1">
+      {/* Row 1: Volume, Price / unit (with Discount toggle), and optional Pump Discount */}
       <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 sm:gap-3">
-        <div className="sm:col-span-4">
-          <div className="flex items-center justify-between gap-1 mb-1.5">
+        <div className={showPumpDiscount ? 'col-span-1 sm:col-span-4' : 'col-span-1 sm:col-span-6'}>
+          <div className="min-h-[32px] flex items-center justify-between gap-1 mb-1.5">
             <label
               htmlFor="exp-litres"
               className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
             >
               Volume ({volumeUnit})
             </label>
-            <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+            <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5 shrink-0">
               {(['L', 'gal'] as const).map((unit) => (
                 <button
                   key={unit}
                   type="button"
                   onClick={() => setVolumeUnit(unit)}
-                  className={`min-h-[28px] px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
+                  className={`min-h-[28px] px-1.5 sm:px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
                     volumeUnit === unit
                       ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
                       : 'text-[#555B55] dark:text-[#9FA6A0]'
@@ -123,17 +144,45 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
             placeholder={volumeUnit === 'gal' ? '19.800' : '74.924'}
             value={litres}
             onChange={(e) => onFuelNumberChange('litres', e.target.value)}
-            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+            className={`${inputClass} ${fuelInputSize} font-mono tabular-nums`}
           />
         </div>
 
-        <div className="sm:col-span-3">
-          <label
-            htmlFor="exp-ppl"
-            className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5 whitespace-nowrap"
-          >
-            Price / {volumeUnit} ($)
-          </label>
+        <div className={showPumpDiscount ? 'col-span-1 sm:col-span-4' : 'col-span-1 sm:col-span-6'}>
+          <div className="min-h-[32px] flex items-center justify-between gap-1 mb-1.5">
+            <label
+              htmlFor="exp-ppl"
+              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+            >
+              Price / {volumeUnit} ($)
+            </label>
+            <div
+              role="group"
+              aria-label="Pump discount toggle"
+              className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5 shrink-0"
+            >
+              {(
+                [
+                  { enabled: false, label: 'Off' },
+                  { enabled: true, label: 'Disc' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  aria-pressed={showPumpDiscount === opt.enabled}
+                  onClick={() => setShowPumpDiscount(opt.enabled)}
+                  className={`min-h-[28px] px-1.5 sm:px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
+                    showPumpDiscount === opt.enabled
+                      ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                      : 'text-[#555B55] dark:text-[#9FA6A0]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <input
             id="exp-ppl"
             type="number"
@@ -143,19 +192,58 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
             placeholder={volumeUnit === 'gal' ? '3.899' : '1.929'}
             value={pricePerLitre}
             onChange={(e) => onFuelNumberChange('pricePerLitre', e.target.value)}
-            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+            className={`${inputClass} ${fuelInputSize} font-mono tabular-nums`}
           />
         </div>
 
-        <div className="col-span-2 sm:col-span-5">
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <label
-              htmlFor="exp-total"
-              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
-            >
-              Total Amount
-            </label>
-            <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+        {showPumpDiscount && (
+          <div className="col-span-2 sm:col-span-4">
+            <div className="min-h-[32px] flex items-center justify-between gap-1 mb-1.5">
+              <label
+                htmlFor="exp-discount"
+                className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+              >
+                Discount ($/L)
+              </label>
+              {netCadPerLitre !== null && (
+                <span className="text-[11px] font-mono tabular-nums text-[#87968D] whitespace-nowrap">
+                  Net {formatPricePerLitre(netCadPerLitre)}
+                </span>
+              )}
+            </div>
+            <input
+              id="exp-discount"
+              type="number"
+              inputMode="decimal"
+              step="0.001"
+              min="0"
+              placeholder="0.030"
+              value={pumpDiscountPerLitre}
+              onChange={(e) => setPumpDiscountPerLitre(e.target.value)}
+              className={`${inputClass} ${fuelInputSize} font-mono tabular-nums`}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Row 2: Total Amount (+ FX Rate when USD) */}
+      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 sm:gap-3">
+        <div className={currency === 'USD' ? 'sm:col-span-7' : 'sm:col-span-12'}>
+          <div className="min-h-[32px] flex items-center justify-between gap-2 mb-1.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <label
+                htmlFor="exp-total"
+                className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+              >
+                Total Amount
+              </label>
+              {savedCad !== null && (
+                <span className="text-[11px] font-mono tabular-nums text-[#87968D] whitespace-nowrap">
+                  −${savedCad.toFixed(2)} saved
+                </span>
+              )}
+            </div>
+            <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5 shrink-0">
               {CURRENCY_CODES.map((code) => (
                 <button
                   key={code}
@@ -182,26 +270,23 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
             placeholder="144.53"
             value={totalCost}
             onChange={(e) => onFuelNumberChange('totalCost', e.target.value)}
-            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono font-semibold tabular-nums`}
+            className={`${inputClass} ${fuelInputSize} font-mono font-semibold tabular-nums`}
           />
         </div>
-      </div>
 
-      {/* USD FX Rate + Pump Discount Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         {currency === 'USD' && (
-          <div>
-            <div className="flex items-center justify-between mb-1">
+          <div className="sm:col-span-5">
+            <div className="min-h-[32px] flex items-center justify-between gap-1 mb-1.5">
               <label
                 htmlFor="exp-fx"
-                className="text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0]"
+                className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
               >
                 FX Rate (USD → CAD)
               </label>
               {Number.isFinite(parseFloat(totalCost)) &&
                 Number.isFinite(parseFloat(exchangeRateToCad)) &&
                 parseFloat(exchangeRateToCad) > 0 && (
-                  <span className="text-[11px] font-mono tabular-nums text-[#87968D]">
+                  <span className="text-[11px] font-mono tabular-nums text-[#87968D] whitespace-nowrap">
                     ≈ ${(parseFloat(totalCost) * parseFloat(exchangeRateToCad)).toFixed(2)} CAD
                   </span>
                 )}
@@ -214,49 +299,10 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
               min="0.1"
               value={exchangeRateToCad}
               onChange={(e) => setExchangeRateToCad(e.target.value)}
-              className={`${inputClass} min-h-[44px] sm:min-h-[40px] text-xs font-mono tabular-nums`}
+              className={`${inputClass} ${fuelInputSize} font-mono tabular-nums`}
             />
           </div>
         )}
-
-        <div className={currency === 'USD' ? '' : 'sm:col-span-2'}>
-          <div className="flex items-center justify-between mb-1">
-            <label
-              htmlFor="exp-discount"
-              className="text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0]"
-            >
-              Pump Discount ($/L, optional)
-            </label>
-            {Number.isFinite(parseFloat(pricePerLitre)) &&
-              parseFloat(pricePerLitre) > 0 &&
-              Number.isFinite(parseFloat(pumpDiscountPerLitre)) &&
-              parseFloat(pumpDiscountPerLitre) > 0 && (
-                <span className="text-[11px] font-mono tabular-nums text-[#87968D]">
-                  Net{' '}
-                  {formatPricePerLitre(
-                    Math.max(
-                      0,
-                      (parseFloat(pricePerLitre) *
-                        (currency === 'USD' ? parseFloat(exchangeRateToCad) || 1.38 : 1)) /
-                        (volumeUnit === 'gal' ? US_GALLON_TO_LITRES : 1) -
-                        parseFloat(pumpDiscountPerLitre)
-                    )
-                  )}
-                </span>
-              )}
-          </div>
-          <input
-            id="exp-discount"
-            type="number"
-            inputMode="decimal"
-            step="0.001"
-            min="0"
-            placeholder="e.g. 0.070 for 7¢/L off (Journie, Chevron, Co-op)"
-            value={pumpDiscountPerLitre}
-            onChange={(e) => setPumpDiscountPerLitre(e.target.value)}
-            className={`${inputClass} min-h-[44px] sm:min-h-[40px] text-xs font-mono tabular-nums`}
-          />
-        </div>
       </div>
 
       {/* Non-Blocking Tank Capacity Sanity Warning */}
@@ -272,7 +318,8 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
       )}
 
       <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-        Enter any two of Volume, Price/{volumeUnit}, or Total — the third calculates automatically.
+        Enter any two of Volume, Price/{volumeUnit}, or Total — the third calculates automatically
+        (pump discount is applied to Total).
         {volumeUnit === 'gal' && Number.isFinite(rawVolume) && rawVolume > 0
           ? ` (${(rawVolume * US_GALLON_TO_LITRES).toFixed(2)} L metric)`
           : ''}

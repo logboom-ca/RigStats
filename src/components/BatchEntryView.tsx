@@ -185,7 +185,12 @@ export const BatchEntryView: React.FC = () => {
               originalVolumeUnit: row.volumeUnit,
               pricePerLitre:
                 canonicalLitres && canonicalLitres > 0
-                  ? Number((canonicalCadCost / canonicalLitres).toFixed(3))
+                  ? Number(
+                      (
+                        canonicalCadCost / canonicalLitres +
+                        (Number.isFinite(discountNum) && discountNum > 0 ? discountNum : 0)
+                      ).toFixed(3)
+                    )
                   : undefined,
               pumpDiscountPerLitre:
                 Number.isFinite(discountNum) && discountNum > 0

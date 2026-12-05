@@ -268,6 +268,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
           setExchangeRateToCad={state.setExchangeRateToCad}
           pumpDiscountPerLitre={state.pumpDiscountPerLitre}
           setPumpDiscountPerLitre={state.setPumpDiscountPerLitre}
+          showPumpDiscount={state.showPumpDiscount}
+          setShowPumpDiscount={state.setShowPumpDiscount}
           fuelGrade={state.fuelGrade}
           setFuelGrade={state.setFuelGrade}
           isFullTank={state.isFullTank}

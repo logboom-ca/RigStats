@@ -1,9 +1,11 @@
 import {
   CATEGORY_META,
   TRIP_CATEGORY_META,
+  US_GALLON_TO_LITRES,
   resolveMaintenanceTriggerMode,
   type CategoryBreakdownItem,
   type CumulativeCostPerKmPoint,
+  type CurrencyCode,
   type DashboardFilters,
   type Expense,
   type ExpenseReviewFlag,
@@ -26,6 +28,7 @@ import {
   type VehicleComparisonRow,
   type VehicleMileageBreakdown,
   type VehicleScope,
+  type VolumeUnit,
 } from '../types';
 
 export function formatCurrency(amount: number, currency: 'CAD' | 'USD' = 'CAD'): string {
@@ -76,6 +79,111 @@ export function getEffectivePricePerLitre(
     return Number((exp.totalCost / exp.litres).toFixed(4));
   }
   return null;
+}
+
+/**
+ * Converts a canonical CAD $/L pump discount into the equivalent discount per unit
+ * of the user's current input volume unit and currency.
+ */
+export function getPumpDiscountInInputUnit(
+  discountPerLitreCad: number,
+  volumeUnit: VolumeUnit = 'L',
+  currency: CurrencyCode = 'CAD',
+  exchangeRateToCad = 1
+): number {
+  if (!Number.isFinite(discountPerLitreCad) || discountPerLitreCad <= 0) return 0;
+  const litresPerUnit = volumeUnit === 'gal' ? US_GALLON_TO_LITRES : 1;
+  const fx =
+    currency === 'USD' && Number.isFinite(exchangeRateToCad) && exchangeRateToCad > 0
+      ? exchangeRateToCad
+      : 1;
+  return (discountPerLitreCad * litresPerUnit) / fx;
+}
+
+export interface FuelTriFieldInput {
+  litres: string;
+  pricePerLitre: string;
+  totalCost: string;
+  pumpDiscountPerLitre: string;
+  volumeUnit: VolumeUnit;
+  currency: CurrencyCode;
+  exchangeRateToCad: string;
+  target: 'litres' | 'pricePerLitre' | 'totalCost';
+}
+
+export interface FuelTriFieldResult {
+  litres: string;
+  pricePerLitre: string;
+  totalCost: string;
+}
+
+/**
+ * Computes the target field among Volume, posted Price/unit, and net Total Amount paid
+ * while applying any optional per-litre CAD pump discount to the net total paid.
+ */
+export function calculateFuelTriFields(input: FuelTriFieldInput): FuelTriFieldResult {
+  const {
+    litres,
+    pricePerLitre,
+    totalCost,
+    pumpDiscountPerLitre,
+    volumeUnit,
+    currency,
+    exchangeRateToCad,
+    target,
+  } = input;
+
+  const lNum = parseFloat(litres);
+  const pNum = parseFloat(pricePerLitre);
+  const tNum = parseFloat(totalCost);
+  const dNum = parseFloat(pumpDiscountPerLitre);
+  const fxNum = parseFloat(exchangeRateToCad);
+
+  const discountInInputUnit = getPumpDiscountInInputUnit(
+    Number.isFinite(dNum) && dNum > 0 ? dNum : 0,
+    volumeUnit,
+    currency,
+    Number.isFinite(fxNum) && fxNum > 0 ? fxNum : 1.38
+  );
+
+  if (
+    target === 'totalCost' &&
+    Number.isFinite(lNum) &&
+    Number.isFinite(pNum) &&
+    lNum >= 0 &&
+    pNum >= 0
+  ) {
+    const netUnitPrice = Math.max(0, pNum - discountInInputUnit);
+    return { litres, pricePerLitre, totalCost: (lNum * netUnitPrice).toFixed(2) };
+  }
+
+  if (
+    target === 'pricePerLitre' &&
+    Number.isFinite(tNum) &&
+    Number.isFinite(lNum) &&
+    lNum > 0 &&
+    tNum >= 0
+  ) {
+    return {
+      litres,
+      pricePerLitre: (tNum / lNum + discountInInputUnit).toFixed(3),
+      totalCost,
+    };
+  }
+
+  if (
+    target === 'litres' &&
+    Number.isFinite(tNum) &&
+    Number.isFinite(pNum) &&
+    tNum >= 0
+  ) {
+    const netUnitPrice = Math.max(0, pNum - discountInInputUnit);
+    if (netUnitPrice > 0) {
+      return { litres: (tNum / netUnitPrice).toFixed(3), pricePerLitre, totalCost };
+    }
+  }
+
+  return { litres, pricePerLitre, totalCost };
 }
 
 export function parseTripWaypoints(waypointsJson?: string): TripWaypoint[] {
