@@ -8,15 +8,21 @@ import {
   type CurrencyCode,
   type DashboardFilters,
   type Expense,
+  type ExpenseBulkEditPatch,
   type ExpenseReviewFlag,
   type ExpenseType,
   type FuelEconomyPoint,
+  type FuelGrade,
+  type FuelPricePeriodSummary,
+  type FuelPricePoint,
+  type FuelPriceTimePeriod,
   type KpiSummary,
   type MaintenanceAlertItem,
   type MaintenanceAlertStatus,
   type MaintenancePlanItem,
   type MaintenancePlanItemStatus,
   type MonthlyCostPoint,
+  type SyncStatus,
   type TireEvent,
   type TireSet,
   type TireSetComputedStats,
@@ -2668,3 +2674,323 @@ export function triggerFileDownload(content: string, filename: string, mimeType:
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 }
+
+/**
+ * Resolves inclusive YYYY-MM-DD start/end bounds for the Dashboard Historical Fuel Prices chart.
+ */
+export function getFuelPricePeriodBounds(
+  period: FuelPriceTimePeriod,
+  referenceDate: Date = new Date()
+): { start: string | null; end: string | null } {
+  const end = referenceDate.toISOString().slice(0, 10);
+  if (period === 'all') {
+    return { start: null, end: null };
+  }
+  if (period === 'ytd') {
+    return { start: `${referenceDate.getFullYear()}-01-01`, end };
+  }
+  const startDate = new Date(referenceDate.getTime());
+  if (period === '30d') {
+    startDate.setDate(startDate.getDate() - 30);
+  } else if (period === '90d') {
+    startDate.setDate(startDate.getDate() - 90);
+  } else if (period === '6m') {
+    startDate.setMonth(startDate.getMonth() - 6);
+  } else {
+    startDate.setFullYear(startDate.getFullYear() - 1);
+  }
+  return { start: startDate.toISOString().slice(0, 10), end };
+}
+
+/**
+ * Builds the chronological fuel price per litre history (net CAD/L after pump discounts)
+ * along with a 5-fill trailing rolling average and period summary statistics.
+ */
+export function calculateFuelPriceHistory(
+  expenses: Expense[],
+  vehicles: Vehicle[],
+  options: {
+    period?: FuelPriceTimePeriod;
+    fuelGrade?: FuelGrade | 'all';
+    referenceDate?: Date;
+    resolveLocationLabel?: (lat: number, lon: number) => string | undefined;
+  } = {}
+): FuelPricePeriodSummary {
+  const { period = '12m', fuelGrade = 'all', referenceDate, resolveLocationLabel } = options;
+  const { start, end } = getFuelPricePeriodBounds(period, referenceDate);
+  const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
+
+  const fuelEntries = expenses
+    .filter((exp) => {
+      if (exp.type !== 'fuel') return false;
+      if (fuelGrade !== 'all' && (exp.fuelGrade || 'Regular') !== fuelGrade) return false;
+      if (start && exp.date < start) return false;
+      if (end && exp.date > end) return false;
+      const eff = getEffectivePricePerLitre(exp);
+      return eff !== null && eff > 0;
+    })
+    .sort(compareExpensesAsc);
+
+  const points: FuelPricePoint[] = [];
+  let weightedSum = 0;
+  let totalLitres = 0;
+  let arithmeticSum = 0;
+  let totalDiscountSaved = 0;
+  let minPoint: FuelPricePoint | null = null;
+  let maxPoint: FuelPricePoint | null = null;
+
+  for (let i = 0; i < fuelEntries.length; i += 1) {
+    const exp = fuelEntries[i];
+    const effective = getEffectivePricePerLitre(exp)!;
+    const discount =
+      typeof exp.pumpDiscountPerLitre === 'number' && exp.pumpDiscountPerLitre > 0
+        ? exp.pumpDiscountPerLitre
+        : 0;
+    const posted =
+      typeof exp.pricePerLitre === 'number' && exp.pricePerLitre > 0
+        ? exp.pricePerLitre
+        : Number((effective + discount).toFixed(4));
+
+    const windowStart = Math.max(0, i - 4);
+    let windowSum = effective;
+    for (let j = windowStart; j < i; j += 1) {
+      windowSum += points[j].effectivePricePerLitre;
+    }
+    const rollingAvg = Number((windowSum / (i - windowStart + 1)).toFixed(4));
+
+    const veh = vehicleMap.get(exp.vehicleId);
+    const locationLabel =
+      typeof exp.latitude === 'number' &&
+      typeof exp.longitude === 'number' &&
+      resolveLocationLabel
+        ? resolveLocationLabel(exp.latitude, exp.longitude)
+        : undefined;
+
+    const pt: FuelPricePoint = {
+      expenseId: exp.id,
+      date: exp.date,
+      time: exp.time,
+      vehicleId: exp.vehicleId,
+      vehicleName: veh?.name || 'Vehicle',
+      vehicleColor: veh?.color || '#C96F43',
+      postedPricePerLitre: posted,
+      effectivePricePerLitre: effective,
+      pumpDiscountPerLitre: discount,
+      rollingAvgPricePerLitre: rollingAvg,
+      litres: exp.litres,
+      totalCost: exp.totalCost,
+      fuelGrade: exp.fuelGrade || 'Regular',
+      vendor: exp.vendor,
+      brand: exp.brand,
+      locationLabel,
+      currency: exp.currency,
+    };
+
+    points.push(pt);
+    arithmeticSum += effective;
+    if (typeof exp.litres === 'number' && exp.litres > 0) {
+      weightedSum += effective * exp.litres;
+      totalLitres += exp.litres;
+      if (discount > 0) {
+        totalDiscountSaved += discount * exp.litres;
+      }
+    }
+
+    if (!minPoint || effective < minPoint.effectivePricePerLitre) {
+      minPoint = pt;
+    }
+    if (!maxPoint || effective > maxPoint.effectivePricePerLitre) {
+      maxPoint = pt;
+    }
+  }
+
+  if (points.length === 0) {
+    return {
+      points: [],
+      startDate: start,
+      endDate: end,
+      latestPrice: null,
+      latestPoint: null,
+      averagePrice: null,
+      minPrice: null,
+      minPoint: null,
+      maxPrice: null,
+      maxPoint: null,
+      deltaFromStart: null,
+      deltaPct: null,
+      totalDiscountSaved: 0,
+    };
+  }
+
+  const firstPoint = points[0];
+  const latestPoint = points[points.length - 1];
+  const averagePrice =
+    totalLitres > 0
+      ? Number((weightedSum / totalLitres).toFixed(4))
+      : Number((arithmeticSum / points.length).toFixed(4));
+  const deltaFromStart =
+    points.length >= 2
+      ? Number((latestPoint.effectivePricePerLitre - firstPoint.effectivePricePerLitre).toFixed(4))
+      : null;
+  const deltaPct =
+    deltaFromStart !== null && firstPoint.effectivePricePerLitre > 0
+      ? Number(((deltaFromStart / firstPoint.effectivePricePerLitre) * 100).toFixed(1))
+      : null;
+
+  return {
+    points,
+    startDate: start,
+    endDate: end,
+    latestPrice: latestPoint.effectivePricePerLitre,
+    latestPoint,
+    averagePrice,
+    minPrice: minPoint?.effectivePricePerLitre ?? null,
+    minPoint,
+    maxPrice: maxPoint?.effectivePricePerLitre ?? null,
+    maxPoint,
+    deltaFromStart,
+    deltaPct,
+    totalDiscountSaved: Number(totalDiscountSaved.toFixed(2)),
+  };
+}
+
+/**
+ * Applies an opt-in ExpenseBulkEditPatch to a single Expense record while preserving
+ * all untouched fields and sanitizing category-specific attributes cleanly.
+ */
+export function applyExpenseBulkEditPatch(
+  expense: Expense,
+  patch: ExpenseBulkEditPatch,
+  nowIso: string,
+  syncStatus: SyncStatus
+): Expense {
+  const next: Expense = {
+    ...expense,
+    syncStatus,
+    updatedAt: nowIso,
+  };
+
+  if ('location' in patch) {
+    if (patch.location === null) {
+      delete next.latitude;
+      delete next.longitude;
+    } else if (
+      patch.location &&
+      Number.isFinite(patch.location.latitude) &&
+      Number.isFinite(patch.location.longitude)
+    ) {
+      next.latitude = Number(patch.location.latitude.toFixed(6));
+      next.longitude = Number(patch.location.longitude.toFixed(6));
+    }
+  }
+
+  if (patch.vendor !== undefined) {
+    next.vendor = patch.vendor.trim();
+  }
+
+  if ('brand' in patch) {
+    const cleaned = typeof patch.brand === 'string' ? patch.brand.trim() : '';
+    if (cleaned) {
+      next.brand = cleaned;
+    } else {
+      delete next.brand;
+    }
+  }
+
+  if (patch.vehicleId !== undefined && patch.vehicleId.trim()) {
+    next.vehicleId = patch.vehicleId.trim();
+  }
+
+  if (patch.type !== undefined) {
+    next.type = patch.type;
+  }
+
+  if ('subCategory' in patch) {
+    const cleaned = typeof patch.subCategory === 'string' ? patch.subCategory.trim() : '';
+    if (cleaned && next.type !== 'fuel') {
+      next.subCategory = cleaned;
+    } else {
+      delete next.subCategory;
+    }
+  }
+
+  if ('tripId' in patch) {
+    if (patch.tripId && patch.tripId.trim()) {
+      next.tripId = patch.tripId.trim();
+    } else {
+      delete next.tripId;
+    }
+  }
+
+  if (patch.submittedBy !== undefined && patch.submittedBy.trim()) {
+    next.submittedBy = patch.submittedBy.trim();
+  }
+
+  if (patch.notesMode === 'clear') {
+    next.notes = '';
+  } else if (patch.notesMode === 'replace') {
+    next.notes = (patch.notesText || '').trim();
+  } else if (patch.notesMode === 'append') {
+    const addition = (patch.notesText || '').trim();
+    if (addition) {
+      const existing = next.notes.trim();
+      next.notes = existing ? `${existing} · ${addition}` : addition;
+    }
+  }
+
+  // Apply fuel-specific edits only when resulting category is fuel
+  if (next.type === 'fuel') {
+    delete next.subCategory;
+    delete next.nextDueOdometer;
+    delete next.nextDueDate;
+    delete next.warrantyExpires;
+    delete next.maintenancePlanIds;
+
+    if (patch.fuelGrade !== undefined) {
+      next.fuelGrade = patch.fuelGrade;
+    }
+    if (patch.towing !== undefined) {
+      next.towing = patch.towing;
+      if (!patch.towing) {
+        delete next.trailerId;
+      }
+    }
+    if (patch.isOffRoad !== undefined) {
+      next.isOffRoad = patch.isOffRoad;
+    }
+    if (patch.isFullTank !== undefined) {
+      next.isFullTank = patch.isFullTank;
+    }
+    if ('trailerId' in patch) {
+      if (patch.trailerId && patch.trailerId.trim()) {
+        next.trailerId = patch.trailerId.trim();
+        next.towing = true;
+      } else {
+        delete next.trailerId;
+      }
+    }
+  } else {
+    // Strip fuel-only fields if category was switched away from fuel
+    delete next.litres;
+    delete next.pricePerLitre;
+    delete next.pumpDiscountPerLitre;
+    delete next.originalVolume;
+    delete next.originalVolumeUnit;
+    delete next.fuelGrade;
+    delete next.isFullTank;
+    delete next.missedFillUp;
+    delete next.towing;
+    delete next.isOffRoad;
+    delete next.trailerId;
+
+    if (next.type !== 'maintenance') {
+      delete next.nextDueOdometer;
+      delete next.nextDueDate;
+      delete next.warrantyExpires;
+      delete next.maintenancePlanIds;
+    }
+  }
+
+  return next;
+}
+

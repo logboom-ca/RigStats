@@ -1156,4 +1156,73 @@ export interface ChecklistDueItem {
   kmRemaining: number | null;
 }
 
+// --- Historical Fuel Prices (Dashboard) ---
+export type FuelPriceTimePeriod = '30d' | '90d' | '6m' | '12m' | 'ytd' | 'all';
 
+export interface FuelPricePoint {
+  expenseId: string;
+  date: string;
+  time?: string;
+  vehicleId: string;
+  vehicleName: string;
+  vehicleColor: string;
+  postedPricePerLitre: number; // Gross CAD/L
+  effectivePricePerLitre: number; // Net CAD/L after pump discount
+  pumpDiscountPerLitre: number;
+  rollingAvgPricePerLitre: number; // Trailing 5-fill average of effective CAD/L
+  litres?: number;
+  totalCost: number;
+  fuelGrade: FuelGrade;
+  vendor: string;
+  brand?: string;
+  locationLabel?: string;
+  currency?: CurrencyCode;
+}
+
+export interface FuelPricePeriodSummary {
+  points: FuelPricePoint[];
+  startDate: string | null;
+  endDate: string | null;
+  latestPrice: number | null;
+  latestPoint: FuelPricePoint | null;
+  averagePrice: number | null; // Litre-weighted average when litres exist
+  minPrice: number | null;
+  minPoint: FuelPricePoint | null;
+  maxPrice: number | null;
+  maxPoint: FuelPricePoint | null;
+  deltaFromStart: number | null; // latest - first effective CAD/L
+  deltaPct: number | null;
+  totalDiscountSaved: number;
+}
+
+// --- Expense Ledger Bulk Edit ---
+export type ExpenseBulkEditNotesMode = 'replace' | 'append' | 'clear';
+
+export interface ExpenseBulkEditPatch {
+  /** Set both latitude & longitude together, or `null` to clear GPS coordinates */
+  location?: { latitude: number; longitude: number } | null;
+  /** Update Location / Vendor text (empty string clears vendor) */
+  vendor?: string;
+  /** Update Brand (`null` clears brand) */
+  brand?: string | null;
+  /** Move records to a different vehicle */
+  vehicleId?: string;
+  /** Change transaction category */
+  type?: ExpenseType;
+  /** Set or clear subCategory (`null` clears) */
+  subCategory?: string | null;
+  /** Assign to a trip or `null` to unassign */
+  tripId?: string | null;
+  /** Update driver / submittedBy */
+  submittedBy?: string;
+  /** Fuel-only fields (ignored on non-fuel records) */
+  fuelGrade?: FuelGrade;
+  towing?: boolean;
+  isOffRoad?: boolean;
+  isFullTank?: boolean;
+  /** Assign trailer on towing fuel entries or `null` to clear */
+  trailerId?: string | null;
+  /** Update notes via replace, append, or clear */
+  notesMode?: ExpenseBulkEditNotesMode;
+  notesText?: string;
+}

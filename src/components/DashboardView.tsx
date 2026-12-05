@@ -65,6 +65,7 @@ import {
   lPer100KmToMpgUs,
 } from '../utils/calculations';
 import { FuelEconomyChart } from './charts/FuelEconomyChart';
+import { FuelPriceHistoryChart } from './charts/FuelPriceHistoryChart';
 import { MonthlyCostsChart } from './charts/MonthlyCostsChart';
 import { CostBreakdownChart } from './charts/CostBreakdownChart';
 import {
@@ -1358,6 +1359,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </section>
       )}
+
+      {/* Historical Fuel Prices Trend (with Time Period Options) */}
+      <FuelPriceHistoryChart
+        expenses={expenses}
+        vehicles={vehicles}
+        activeVehicle={activeVehicle}
+        onQuickAdd={onQuickAdd}
+      />
 
       {/* Primary Charts Row: 3-Way Analytics Switcher + Monthly Operating Costs */}
       <section className="grid grid-cols-1 xl:grid-cols-2 gap-5">

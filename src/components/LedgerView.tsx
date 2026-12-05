@@ -6,6 +6,7 @@ import {
   ArrowUp,
   CalendarClock,
   Caravan,
+  CheckSquare,
   Clock,
   Download,
   Edit3,
@@ -18,12 +19,15 @@ import {
   Route,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Tag,
   Trash2,
   Truck,
+  X,
 } from 'lucide-react';
 import { useFleet } from '../context/FleetContext';
 import { useRecords } from '../context/RecordsContext';
+import { BulkEditExpensesModal } from './BulkEditExpensesModal';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import {
   exportExpensesToCsv,
@@ -38,6 +42,7 @@ import { resolveCoordinatesOffline } from '../data/locationCatalog';
 import {
   CATEGORY_META,
   type Expense,
+  type ExpenseBulkEditPatch,
   type ExpenseReviewFlag,
   type ExpenseType,
   type MaintenancePlanItem,
@@ -85,7 +90,10 @@ interface LedgerRowItemProps {
   linkedTrip?: Trip;
   linkedTrailer?: Vehicle;
   planMap: Map<string, MaintenancePlanItem>;
+  isSelected: boolean;
+  showSelectionCheckbox: boolean;
   isConfirmingDelete: boolean;
+  onToggleSelect: (id: string, shiftKey: boolean) => void;
   onEdit: (exp: Expense) => void;
   onViewReceipt: (exp: Expense) => void;
   onRequestDelete: (id: string) => void;
@@ -101,7 +109,9 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
     linkedTrip,
     linkedTrailer,
     planMap,
+    isSelected,
     isConfirmingDelete,
+    onToggleSelect,
     onEdit,
     onViewReceipt,
     onRequestDelete,
@@ -118,10 +128,30 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
     return (
       <div
         role="row"
-        className={`grid grid-cols-[118px_168px_minmax(220px,1fr)_110px_118px_124px] xl:grid-cols-[118px_168px_minmax(240px,1fr)_110px_118px_100px_124px] items-start border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors text-sm ${
-          flags.length > 0 ? 'bg-[#C96F43]/5' : ''
+        aria-selected={isSelected}
+        className={`grid grid-cols-[44px_118px_168px_minmax(200px,1fr)_110px_118px_124px] xl:grid-cols-[44px_118px_168px_minmax(220px,1fr)_110px_118px_100px_124px] items-start border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors text-sm ${
+          isSelected
+            ? 'bg-[#C96F43]/10 dark:bg-[#C96F43]/15'
+            : flags.length > 0
+            ? 'bg-[#C96F43]/5'
+            : ''
         }`}
       >
+        {/* Selection Checkbox */}
+        <div role="cell" className="py-3 pl-3.5 pr-1 flex items-center justify-center">
+          <input
+            type="checkbox"
+            checked={isSelected}
+            onChange={() => undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect(exp.id, e.shiftKey);
+            }}
+            aria-label={`Select entry from ${exp.date} (${exp.vendor || CATEGORY_META[exp.type].label})`}
+            className="w-4 h-4 rounded accent-[#C96F43] cursor-pointer"
+          />
+        </div>
+
         {/* Date */}
         <div
           role="cell"
@@ -390,7 +420,10 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
     linkedTrip,
     linkedTrailer,
     planMap,
+    isSelected,
+    showSelectionCheckbox,
     isConfirmingDelete,
+    onToggleSelect,
     onEdit,
     onViewReceipt,
     onRequestDelete,
@@ -406,28 +439,47 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
 
     return (
       <div
-        className={`rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border p-4 space-y-2 h-full flex flex-col justify-between ${
-          flags.length > 0
+        className={`rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border p-4 space-y-2 h-full flex flex-col justify-between transition-colors ${
+          isSelected
+            ? 'border-[#C96F43] bg-[#C96F43]/8 dark:bg-[#C96F43]/12'
+            : flags.length > 0
             ? 'border-[#C96F43]/60'
             : 'border-[#D4CEC2] dark:border-[#343A35]'
         }`}
       >
         <div className="space-y-2">
           <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                {exp.brand && exp.vendor && exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
-                  ? `${exp.brand} — ${exp.vendor}`
-                  : exp.vendor || exp.brand || exp.subCategory || CATEGORY_META[exp.type].label}
-              </p>
-              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                <span style={{ color: CATEGORY_META[exp.type].color }} className="font-medium">
-                  {CATEGORY_META[exp.type].label}
-                </span>
-                {exp.towing ? ' · Towing' : ''}
-                {exp.isOffRoad ? ' · Off-Road' : ''}
-                {exp.missedFillUp ? ' · Missed' : ''}
-              </p>
+            <div className="flex items-start gap-2.5 min-w-0">
+              {showSelectionCheckbox && (
+                <label className="pt-0.5 flex items-center justify-center min-w-[28px] min-h-[28px] cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => undefined}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onToggleSelect(exp.id, e.shiftKey);
+                    }}
+                    aria-label={`Select entry from ${exp.date}`}
+                    className="w-4 h-4 rounded accent-[#C96F43]"
+                  />
+                </label>
+              )}
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                  {exp.brand && exp.vendor && exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
+                    ? `${exp.brand} — ${exp.vendor}`
+                    : exp.vendor || exp.brand || exp.subCategory || CATEGORY_META[exp.type].label}
+                </p>
+                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                  <span style={{ color: CATEGORY_META[exp.type].color }} className="font-medium">
+                    {CATEGORY_META[exp.type].label}
+                  </span>
+                  {exp.towing ? ' · Towing' : ''}
+                  {exp.isOffRoad ? ' · Off-Road' : ''}
+                  {exp.missedFillUp ? ' · Missed' : ''}
+                </p>
+              </div>
             </div>
             <div className="text-right shrink-0">
               <p className="text-base font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]">
@@ -627,6 +679,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     trips,
     maintenancePlans,
     attachments,
+    bulkEditExpenses,
     removeExpense,
     deleteAttachment,
     exportHouseholdBackupJson,
@@ -634,6 +687,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
 
   const viewportMode = useViewportMode();
   const listContainerRef = useRef<HTMLDivElement>(null);
+  const selectAllCheckboxRef = useRef<HTMLInputElement>(null);
+  const lastToggledIdRef = useRef<string | null>(null);
 
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -646,6 +701,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [viewingReceiptExpense, setViewingReceiptExpense] = useState<Expense | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [showBulkEditModal, setShowBulkEditModal] = useState(false);
 
   const trailerMap = useMemo(() => new Map(trailers.map((t) => [t.id, t])), [trailers]);
   const planMap = useMemo(
@@ -726,10 +784,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           .map((pid) => planMap.get(pid)?.title || '')
           .join(' ')
           .toLowerCase();
+        const locLabel =
+          typeof e.latitude === 'number' && typeof e.longitude === 'number'
+            ? (resolveCoordinatesOffline(e.latitude, e.longitude)?.label || '').toLowerCase()
+            : '';
         return (
           tName.includes(q) ||
           trName.includes(q) ||
           planText.includes(q) ||
+          locLabel.includes(q) ||
           e.vendor.toLowerCase().includes(q) ||
           (e.brand || '').toLowerCase().includes(q) ||
           (e.currency || 'CAD').toLowerCase().includes(q) ||
@@ -773,6 +836,114 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     [filtered]
   );
 
+  // Prune any selected IDs that no longer exist in the current vehicle's expenses
+  useEffect(() => {
+    const validIds = new Set(vehicleExpenses.map((e) => e.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [vehicleExpenses]);
+
+  const selectedExpenses = useMemo(
+    () => vehicleExpenses.filter((e) => selectedIds.has(e.id)),
+    [vehicleExpenses, selectedIds]
+  );
+
+  const selectedInFilteredCount = useMemo(() => {
+    if (selectedIds.size === 0) return 0;
+    let count = 0;
+    for (const e of filtered) {
+      if (selectedIds.has(e.id)) count += 1;
+    }
+    return count;
+  }, [filtered, selectedIds]);
+
+  const allFilteredSelected =
+    filtered.length > 0 && selectedInFilteredCount === filtered.length;
+  const someFilteredSelected =
+    selectedInFilteredCount > 0 && selectedInFilteredCount < filtered.length;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someFilteredSelected;
+    }
+  }, [someFilteredSelected]);
+
+  const handleToggleSelect = useCallback(
+    (id: string, shiftKey: boolean) => {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastToggledIdRef.current) {
+          const startIdx = filtered.findIndex((e) => e.id === lastToggledIdRef.current);
+          const endIdx = filtered.findIndex((e) => e.id === id);
+          if (startIdx !== -1 && endIdx !== -1) {
+            const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+            const shouldSelect = !prev.has(id);
+            for (let i = lo; i <= hi; i += 1) {
+              if (shouldSelect) next.add(filtered[i].id);
+              else next.delete(filtered[i].id);
+            }
+            return next;
+          }
+        }
+        if (next.has(id)) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
+        return next;
+      });
+      lastToggledIdRef.current = id;
+    },
+    [filtered]
+  );
+
+  const handleToggleSelectAllFiltered = useCallback(() => {
+    if (allFilteredSelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const e of filtered) next.delete(e.id);
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const e of filtered) next.add(e.id);
+        return next;
+      });
+    }
+  }, [allFilteredSelected, filtered]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setSelectionMode(false);
+    lastToggledIdRef.current = null;
+  }, []);
+
+  const handleApplyBulkEdit = useCallback(
+    async (patch: ExpenseBulkEditPatch) => {
+      const ids = Array.from(selectedIds);
+      if (ids.length === 0) return;
+      await bulkEditExpenses(ids, patch);
+      setSelectedIds(new Set());
+      setSelectionMode(false);
+      lastToggledIdRef.current = null;
+    },
+    [bulkEditExpenses, selectedIds]
+  );
+
+  const showMobileCheckboxes = selectionMode || selectedIds.size > 0;
+
   // Pair cards 2-per-row on portrait tablet (768–1023px); 1-per-row on mobile & desktop
   const virtualRowCount =
     viewportMode === 'tablet' ? Math.ceil(filtered.length / 2) : filtered.length;
@@ -787,7 +958,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     updateMargin();
     window.addEventListener('resize', updateMargin);
     return () => window.removeEventListener('resize', updateMargin);
-  }, [quickFlags.length, trailerFilter, maintenanceTagFilter, viewportMode]);
+  }, [quickFlags.length, trailerFilter, maintenanceTagFilter, viewportMode, selectedIds.size > 0, selectionMode]);
 
   const virtualizer = useWindowVirtualizer({
     count: virtualRowCount,
@@ -882,7 +1053,45 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          {filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedIds.size > 0) {
+                  setShowBulkEditModal(true);
+                } else if (viewportMode !== 'desktop') {
+                  setSelectionMode((prev) => !prev);
+                } else {
+                  handleToggleSelectAllFiltered();
+                }
+              }}
+              className={`flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-3.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                selectedIds.size > 0
+                  ? 'border-[#C96F43] bg-[#C96F43] text-white hover:bg-[#B05B32]'
+                  : selectionMode
+                  ? 'border-[#C96F43] bg-[#C96F43]/12 text-[#C96F43]'
+                  : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]'
+              }`}
+            >
+              {selectedIds.size > 0 ? (
+                <>
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Bulk Edit ({selectedIds.size})
+                </>
+              ) : selectionMode ? (
+                <>
+                  <X className="w-3.5 h-3.5" />
+                  Done Selecting
+                </>
+              ) : (
+                <>
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  Bulk Select
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCsv}
@@ -1029,6 +1238,56 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         </div>
       </div>
 
+      {/* Contextual Bulk Edit Action Bar */}
+      {(selectedIds.size > 0 || (selectionMode && viewportMode !== 'desktop')) && (
+        <div
+          role="region"
+          aria-label="Bulk selection actions"
+          className="lg:sticky lg:top-2 z-20 rounded-xl border border-[#C96F43]/50 bg-[#F7F5F0] dark:bg-[#242825] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <span className="font-semibold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]">
+              {selectedIds.size} selected
+            </span>
+            {filtered.length > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleSelectAllFiltered}
+                className="font-medium text-[#C96F43] hover:underline whitespace-nowrap"
+              >
+                {allFilteredSelected
+                  ? `Deselect all ${filtered.length} filtered`
+                  : `Select all ${filtered.length} filtered`}
+              </button>
+            )}
+            {viewportMode === 'desktop' && (
+              <span className="hidden xl:inline text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                · Hold Shift to select a range
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleClearSelection}
+              className="min-h-[34px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] transition-colors whitespace-nowrap"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => setShowBulkEditModal(true)}
+              className="min-h-[34px] px-3.5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Bulk Edit Fields
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Virtualized Ledger Viewport */}
       <div ref={listContainerRef}>
         {filtered.length === 0 ? (
@@ -1049,8 +1308,22 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
             >
               <div
                 role="row"
-                className="grid grid-cols-[118px_168px_minmax(220px,1fr)_110px_118px_124px] xl:grid-cols-[118px_168px_minmax(240px,1fr)_110px_118px_100px_124px]"
+                className="grid grid-cols-[44px_118px_168px_minmax(200px,1fr)_110px_118px_124px] xl:grid-cols-[44px_118px_168px_minmax(220px,1fr)_110px_118px_100px_124px]"
               >
+                <div role="columnheader" className="py-3 pl-3.5 pr-1 flex items-center justify-center">
+                  <input
+                    ref={selectAllCheckboxRef}
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={handleToggleSelectAllFiltered}
+                    aria-label={
+                      allFilteredSelected
+                        ? 'Deselect all filtered entries'
+                        : 'Select all filtered entries'
+                    }
+                    className="w-4 h-4 rounded accent-[#C96F43] cursor-pointer"
+                  />
+                </div>
                 <div role="columnheader" className="py-3 px-4">
                   <button
                     type="button"
@@ -1135,7 +1408,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                       linkedTrip={exp.tripId ? tripMap.get(exp.tripId) : undefined}
                       linkedTrailer={exp.trailerId ? trailerMap.get(exp.trailerId) : undefined}
                       planMap={planMap}
+                      isSelected={selectedIds.has(exp.id)}
+                      showSelectionCheckbox={true}
                       isConfirmingDelete={confirmDeleteId === exp.id}
+                      onToggleSelect={handleToggleSelect}
                       onEdit={onEditExpense}
                       onViewReceipt={handleViewReceipt}
                       onRequestDelete={handleRequestDelete}
@@ -1186,7 +1462,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         linkedTrip={exp.tripId ? tripMap.get(exp.tripId) : undefined}
                         linkedTrailer={exp.trailerId ? trailerMap.get(exp.trailerId) : undefined}
                         planMap={planMap}
+                        isSelected={selectedIds.has(exp.id)}
+                        showSelectionCheckbox={showMobileCheckboxes}
                         isConfirmingDelete={confirmDeleteId === exp.id}
+                        onToggleSelect={handleToggleSelect}
                         onEdit={onEditExpense}
                         onViewReceipt={handleViewReceipt}
                         onRequestDelete={handleRequestDelete}
@@ -1221,7 +1500,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                     linkedTrip={exp.tripId ? tripMap.get(exp.tripId) : undefined}
                     linkedTrailer={exp.trailerId ? trailerMap.get(exp.trailerId) : undefined}
                     planMap={planMap}
+                    isSelected={selectedIds.has(exp.id)}
+                    showSelectionCheckbox={showMobileCheckboxes}
                     isConfirmingDelete={confirmDeleteId === exp.id}
+                    onToggleSelect={handleToggleSelect}
                     onEdit={onEditExpense}
                     onViewReceipt={handleViewReceipt}
                     onRequestDelete={handleRequestDelete}
@@ -1234,6 +1516,19 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           </div>
         )}
       </div>
+
+      {/* Bulk Edit Selected Expenses Modal */}
+      {showBulkEditModal && selectedExpenses.length > 0 && (
+        <BulkEditExpensesModal
+          selectedExpenses={selectedExpenses}
+          allExpenses={expenses}
+          vehicles={vehicles}
+          trailers={trailers}
+          trips={vehicleTrips}
+          onApply={handleApplyBulkEdit}
+          onClose={() => setShowBulkEditModal(false)}
+        />
+      )}
 
       {/* Archived Receipt / Multi-Attachment Viewer Modal */}
       {viewingReceiptExpense && (

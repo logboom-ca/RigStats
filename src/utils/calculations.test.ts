@@ -9,7 +9,9 @@ import {
   type Vehicle,
 } from '../types';
 import {
+  applyExpenseBulkEditPatch,
   calculateFuelEconomySeries,
+  calculateFuelPriceHistory,
   calculateFuelTriFields,
   calculateTireSetStats,
   calculateTrailerMileage,
@@ -705,4 +707,198 @@ describe('Unified tire rotation calculation & service expense integration', () =
     expect(deduplicated).toEqual([]);
   });
 });
+
+describe('Historical fuel price series & time period filtering', () => {
+  it('filters by time period and grade, applies pump discounts, and computes volume-weighted avg and deltas', () => {
+    const truck = makeVehicle();
+    const refDate = new Date('2026-06-30T12:00:00Z');
+
+    const expenses: Expense[] = [
+      // Outside 90d, inside 12m
+      makeExpense({
+        id: 'p-old',
+        date: '2025-11-01',
+        odometer: 1000,
+        litres: 50,
+        pricePerLitre: 1.6,
+        totalCost: 80,
+        fuelGrade: 'Regular',
+        vendor: 'Costco Burnaby',
+      }),
+      // Inside 90d (with $0.05/L discount -> $1.750/L net, $2.50 saved)
+      makeExpense({
+        id: 'p-90d-1',
+        date: '2026-05-01',
+        odometer: 2000,
+        litres: 50,
+        pricePerLitre: 1.8,
+        pumpDiscountPerLitre: 0.05,
+        totalCost: 87.5,
+        fuelGrade: 'Regular',
+        vendor: 'Chevron Hope',
+      }),
+      // Inside 30d — Premium grade
+      makeExpense({
+        id: 'p-30d-prem',
+        date: '2026-06-15',
+        odometer: 2500,
+        litres: 40,
+        pricePerLitre: 2.05,
+        totalCost: 82,
+        fuelGrade: 'Premium',
+        vendor: 'Shell Kamloops',
+      }),
+      // Inside 30d — Regular grade
+      makeExpense({
+        id: 'p-30d-reg',
+        date: '2026-06-25',
+        odometer: 3000,
+        litres: 100,
+        pricePerLitre: 1.9,
+        totalCost: 190,
+        fuelGrade: 'Regular',
+        vendor: 'Petro-Canada',
+      }),
+      // Non-fuel expense must be ignored
+      makeExpense({
+        id: 'm-1',
+        date: '2026-06-26',
+        type: 'maintenance',
+        odometer: 3050,
+        totalCost: 200,
+        litres: undefined,
+        pricePerLitre: undefined,
+      }),
+    ];
+
+    const summary30dReg = calculateFuelPriceHistory(expenses, [truck], {
+      period: '30d',
+      fuelGrade: 'Regular',
+      referenceDate: refDate,
+    });
+    expect(summary30dReg.points.map((p) => p.expenseId)).toEqual(['p-30d-reg']);
+    expect(summary30dReg.latestPrice).toBe(1.9);
+    expect(summary30dReg.deltaFromStart).toBeNull();
+
+    const summary90dReg = calculateFuelPriceHistory(expenses, [truck], {
+      period: '90d',
+      fuelGrade: 'Regular',
+      referenceDate: refDate,
+    });
+    expect(summary90dReg.points.map((p) => p.expenseId)).toEqual(['p-90d-1', 'p-30d-reg']);
+    // Weighted avg: (50 * 1.75 + 100 * 1.90) / 150 = 277.5 / 150 = 1.85
+    expect(summary90dReg.averagePrice).toBeCloseTo(1.85, 4);
+    expect(summary90dReg.minPrice).toBe(1.75);
+    expect(summary90dReg.maxPrice).toBe(1.9);
+    expect(summary90dReg.deltaFromStart).toBeCloseTo(0.15, 4);
+    expect(summary90dReg.totalDiscountSaved).toBe(2.5);
+
+    const summaryAll = calculateFuelPriceHistory(expenses, [truck], {
+      period: 'all',
+      referenceDate: refDate,
+    });
+    expect(summaryAll.points.map((p) => p.expenseId)).toEqual([
+      'p-old',
+      'p-90d-1',
+      'p-30d-prem',
+      'p-30d-reg',
+    ]);
+    expect(summaryAll.minPoint?.expenseId).toBe('p-old');
+    expect(summaryAll.maxPoint?.expenseId).toBe('p-30d-prem');
+  });
+});
+
+describe('Expense ledger bulk edit patching', () => {
+  it('updates location, vendor, brand, trip, fuel flags, and appended notes while preserving untouched fields', () => {
+    const fuelExp = makeExpense({
+      id: 'exp-fuel',
+      type: 'fuel',
+      vendor: 'Old Station',
+      brand: 'Shell',
+      notes: 'Highway run',
+      odometer: 12_500,
+      litres: 64.5,
+      totalCost: 112.4,
+      towing: false,
+      fuelGrade: 'Regular',
+    });
+
+    const updated = applyExpenseBulkEditPatch(
+      fuelExp,
+      {
+        location: { latitude: 49.3858123, longitude: -121.4419123 },
+        vendor: 'Chevron Hope',
+        brand: 'Chevron',
+        tripId: 'trip-99',
+        fuelGrade: 'Premium',
+        trailerId: 'trl-1',
+        notesMode: 'append',
+        notesText: 'Summer trip',
+      },
+      '2026-07-01T10:00:00.000Z',
+      'pending'
+    );
+
+    expect(updated.latitude).toBe(49.385812);
+    expect(updated.longitude).toBe(-121.441912);
+    expect(updated.vendor).toBe('Chevron Hope');
+    expect(updated.brand).toBe('Chevron');
+    expect(updated.tripId).toBe('trip-99');
+    expect(updated.fuelGrade).toBe('Premium');
+    expect(updated.trailerId).toBe('trl-1');
+    expect(updated.towing).toBe(true);
+    expect(updated.notes).toBe('Highway run · Summer trip');
+    // Untouched fields stay intact
+    expect(updated.odometer).toBe(12_500);
+    expect(updated.litres).toBe(64.5);
+    expect(updated.totalCost).toBe(112.4);
+    expect(updated.syncStatus).toBe('pending');
+
+    // Clearing GPS coordinates and trip link removes those properties cleanly
+    const cleared = applyExpenseBulkEditPatch(
+      updated,
+      { location: null, tripId: null, brand: null, notesMode: 'clear' },
+      '2026-07-02T10:00:00.000Z',
+      'synced'
+    );
+    expect(cleared.latitude).toBeUndefined();
+    expect(cleared.longitude).toBeUndefined();
+    expect(cleared.tripId).toBeUndefined();
+    expect(cleared.brand).toBeUndefined();
+    expect(cleared.notes).toBe('');
+  });
+
+  it('ignores fuel-only bulk fields on maintenance entries and strips fuel fields when switching category', () => {
+    const maintExp = makeExpense({
+      id: 'exp-maint',
+      type: 'maintenance',
+      subCategory: 'Oil Change',
+      litres: undefined,
+      pricePerLitre: undefined,
+      isFullTank: undefined,
+      towing: undefined,
+      isOffRoad: undefined,
+      notes: 'Synthetic 0W-20',
+    });
+
+    const patchedMaint = applyExpenseBulkEditPatch(
+      maintExp,
+      {
+        location: { latitude: 50.6745, longitude: -120.3273 },
+        fuelGrade: 'Diesel',
+        towing: true,
+        isOffRoad: true,
+      },
+      '2026-07-01T10:00:00.000Z',
+      'pending'
+    );
+    expect(patchedMaint.latitude).toBe(50.6745);
+    expect(patchedMaint.longitude).toBe(-120.3273);
+    expect(patchedMaint.fuelGrade).toBeUndefined();
+    expect(patchedMaint.towing).toBeUndefined();
+    expect(patchedMaint.isOffRoad).toBeUndefined();
+    expect(patchedMaint.subCategory).toBe('Oil Change');
+  });
+});
+
 
