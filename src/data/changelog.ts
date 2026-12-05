@@ -17,10 +17,14 @@ export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
     version: '2.5.0',
     date: '2026-12-05',
-    title: 'Historical Fuel Prices, Ledger Batch Edit Grid & Tire Rotation Sync',
+    title: 'Fuel Price History, Ledger Batch Edit Grid & Insurance Renewal Reminders',
     summary:
-      'Added a Historical Fuel Prices Dashboard chart with period filters, a spreadsheet-style Batch Edit Grid and multi-row Bulk Edit in the Expense Ledger, automatic tire rotation tracking from service visits, and full Cloudflare Pages API hardening.',
+      'Added a Historical Fuel Prices Dashboard chart with period filters, a spreadsheet-style Batch Edit Grid and multi-row Bulk Edit in the Expense Ledger, insurance & registration expiry reminders for vehicles and trailers, automatic tire rotation tracking from service visits, and full Cloudflare Pages API hardening.',
     changes: [
+      {
+        category: 'Added',
+        text: 'Insurance & Registration Expiry Reminders: set explicit Policy or Registration Expiry Dates (with quick +6 mo / +12 mo buttons) or rely on Coverage Term auto-calculation to trigger 30-day Dashboard alerts, browser popup reminders, and Ledger expiry badges across both vehicles and trailers.',
+      },
       {
         category: 'Added',
         text: 'Dashboard Historical Fuel Prices chart with time period options (30D, 90D, 6M, 12M, YTD, All), optional fuel grade and fleet-wide toggles, 5-fill rolling average trendline, and latest/average/range/delta metrics.',

@@ -1537,8 +1537,7 @@ async function startServer() {
                   Number(e.nextDueOdometer) >= 1
                     ? { nextDueOdometer: Math.min(10_000_000, Math.round(Number(e.nextDueOdometer))) }
                     : {}),
-                  ...(type === 'maintenance' &&
-                  typeof e.nextDueDate === 'string' &&
+                  ...(typeof e.nextDueDate === 'string' &&
                   ISO_DATE_RE.test(e.nextDueDate.trim())
                     ? { nextDueDate: e.nextDueDate.trim() }
                     : {}),

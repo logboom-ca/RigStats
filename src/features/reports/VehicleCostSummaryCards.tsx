@@ -3,11 +3,16 @@ import { Pencil, X } from 'lucide-react';
 import {
   CURRENCY_CODES,
   type CurrencyCode,
+  type Expense,
   type KpiSummary,
   type MaintenancePlanItemStatus,
   type Vehicle,
 } from '../../types';
-import { formatCurrency, formatNumber } from '../../utils/calculations';
+import {
+  formatCurrency,
+  formatNumber,
+  type VehicleInsuranceExpirySummary,
+} from '../../utils/calculations';
 import { IsoDateInput } from '../../components/IsoDateInput';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 
@@ -37,7 +42,9 @@ interface VehicleCostSummaryCardsProps {
   lifetimeKpis: KpiSummary | null;
   accessoriesTotal: number;
   accessoriesCount: number;
+  insuranceExpiry: VehicleInsuranceExpirySummary | null;
   onEditVehicle: (id: string, patch: Partial<Vehicle>) => Promise<void>;
+  onEditExpense?: (expense: Expense) => void;
 }
 
 export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = ({
@@ -52,7 +59,9 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
   lifetimeKpis,
   accessoriesTotal,
   accessoriesCount,
+  insuranceExpiry,
   onEditVehicle,
+  onEditExpense,
 }) => {
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [pDate, setPDate] = useState('');
@@ -356,16 +365,61 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
             </div>
             <div>
               <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                Purchase Price
+                Insurance Expiry
               </span>
-              <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                {typeof selectedVehicle.purchasePrice === 'number'
-                  ? formatCurrency(
-                      selectedVehicle.purchasePrice,
-                      selectedVehicle.purchaseCurrency || 'CAD'
-                    )
-                  : '—'}
-              </span>
+              {insuranceExpiry ? (
+                <>
+                  {onEditExpense ? (
+                    <button
+                      type="button"
+                      onClick={() => onEditExpense(insuranceExpiry.expense)}
+                      className={`font-mono tabular-nums font-semibold hover:underline text-left ${
+                        insuranceExpiry.status === 'overdue'
+                          ? 'text-[#B8432E] dark:text-[#F07E68]'
+                          : insuranceExpiry.status === 'due_soon'
+                          ? 'text-[#C96F43]'
+                          : 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                      }`}
+                    >
+                      {insuranceExpiry.expiryDate}
+                    </button>
+                  ) : (
+                    <span
+                      className={`font-mono tabular-nums font-semibold ${
+                        insuranceExpiry.status === 'overdue'
+                          ? 'text-[#B8432E] dark:text-[#F07E68]'
+                          : insuranceExpiry.status === 'due_soon'
+                          ? 'text-[#C96F43]'
+                          : 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+                      }`}
+                    >
+                      {insuranceExpiry.expiryDate}
+                    </span>
+                  )}
+                  <span
+                    className={`block font-mono tabular-nums text-[10px] truncate ${
+                      insuranceExpiry.status === 'overdue'
+                        ? 'text-[#B8432E] dark:text-[#F07E68]'
+                        : insuranceExpiry.status === 'due_soon'
+                        ? 'text-[#C96F43]'
+                        : 'text-[#555B55] dark:text-[#9FA6A0]'
+                    }`}
+                  >
+                    {insuranceExpiry.daysLeft !== null && insuranceExpiry.daysLeft < 0
+                      ? `Expired ${Math.abs(insuranceExpiry.daysLeft)}d ago`
+                      : insuranceExpiry.daysLeft === 0
+                      ? 'Expires today'
+                      : insuranceExpiry.daysLeft !== null
+                      ? `${insuranceExpiry.daysLeft}d left`
+                      : 'Active'}
+                    {insuranceExpiry.vendor ? ` · ${insuranceExpiry.vendor}` : ''}
+                  </span>
+                </>
+              ) : (
+                <span className="font-mono tabular-nums font-semibold text-[#555B55] dark:text-[#9FA6A0]">
+                  —
+                </span>
+              )}
             </div>
             <div>
               <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">

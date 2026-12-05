@@ -20,6 +20,7 @@ import {
   calculateVehicleMileageBreakdown,
   formatPricePerLitre,
   getEffectivePricePerLitre,
+  getEffectiveRenewalExpiryDate,
   getExpenseReviewFlags,
   getServiceRotationEventId,
   getUnlinkedServiceRotationsForVehicle,
@@ -983,6 +984,129 @@ describe('Expense ledger bulk edit patching', () => {
     expect(converted.trailerId).toBeUndefined();
   });
 });
+
+describe('Insurance & registration expiry reminders', () => {
+  it('resolves explicit expiry dates and falls back to coverageMonths for insurance & registration', () => {
+    const explicit = makeExpense({
+      type: 'insurance',
+      subCategory: 'Insurance',
+      date: '2026-01-15',
+      coverageMonths: 12,
+      nextDueDate: '2027-01-14',
+    });
+    expect(getEffectiveRenewalExpiryDate(explicit)).toEqual({
+      expiryDate: '2027-01-14',
+      isEstimated: false,
+    });
+
+    const fromTerm = makeExpense({
+      type: 'insurance',
+      subCategory: 'Insurance',
+      date: '2026-01-15',
+      coverageMonths: 12,
+      nextDueDate: undefined,
+    });
+    expect(getEffectiveRenewalExpiryDate(fromTerm)).toEqual({
+      expiryDate: '2027-01-15',
+      isEstimated: true,
+    });
+
+    const parking = makeExpense({
+      type: 'operating',
+      subCategory: 'Parking/Tolls',
+      date: '2026-01-15',
+      coverageMonths: 1,
+      nextDueDate: undefined,
+    });
+    expect(getEffectiveRenewalExpiryDate(parking)).toBeNull();
+  });
+
+  it('tracks latest insurance & registration policies across vehicles and trailers and supersedes expired policies when renewed', () => {
+    const truck = makeVehicle({ id: 'veh-truck', name: '2026 Tundra' });
+    const trailer = makeVehicle({
+      id: 'trl-camper',
+      vehicleType: 'trailer',
+      name: '2025 Camper',
+    });
+
+    const expenses: Expense[] = [
+      // Old expired truck insurance (should be superseded by renewed policy below)
+      makeExpense({
+        id: 'ins-old',
+        vehicleId: truck.id,
+        type: 'insurance',
+        subCategory: 'Insurance',
+        date: '2025-06-01',
+        nextDueDate: '2026-06-01',
+        vendor: 'ICBC',
+      }),
+      // Renewed truck insurance expiring in 18 days from 2026-12-05 -> due_soon
+      makeExpense({
+        id: 'ins-current',
+        vehicleId: truck.id,
+        type: 'insurance',
+        subCategory: 'Insurance',
+        date: '2026-06-01',
+        nextDueDate: '2026-12-23',
+        vendor: 'ICBC',
+      }),
+      // Truck registration with 12-month coverage term (no explicit date) -> expired 5d ago
+      makeExpense({
+        id: 'reg-truck',
+        vehicleId: truck.id,
+        type: 'operating',
+        subCategory: 'Registration/Licensing',
+        date: '2025-11-30',
+        coverageMonths: 12,
+        vendor: 'Autoplan',
+      }),
+      // Trailer insurance expiring in 10 days -> due_soon on trailer
+      makeExpense({
+        id: 'ins-trailer',
+        vehicleId: trailer.id,
+        type: 'insurance',
+        subCategory: 'Insurance',
+        date: '2025-12-15',
+        nextDueDate: '2026-12-15',
+        vendor: 'TrailerGuard',
+      }),
+    ];
+
+    const alerts = calculateUpcomingMaintenanceAlerts(
+      [truck, trailer],
+      expenses,
+      [],
+      [],
+      'all',
+      '2026-12-05',
+      []
+    );
+
+    // Superseded old policy should NOT generate an alert
+    expect(alerts.find((a) => a.expenseId === 'ins-old')).toBeUndefined();
+
+    const truckIns = alerts.find((a) => a.expenseId === 'ins-current');
+    expect(truckIns?.source).toBe('insurance');
+    expect(truckIns?.status).toBe('due_soon');
+    expect(truckIns?.nextDueDate).toBe('2026-12-23');
+    expect(truckIns?.daysUntilDue).toBe(18);
+    expect(truckIns?.isEstimatedExpiry).toBe(false);
+
+    const truckReg = alerts.find((a) => a.expenseId === 'reg-truck');
+    expect(truckReg?.source).toBe('registration');
+    expect(truckReg?.status).toBe('overdue');
+    expect(truckReg?.nextDueDate).toBe('2026-11-30');
+    expect(truckReg?.daysUntilDue).toBe(-5);
+    expect(truckReg?.isEstimatedExpiry).toBe(true);
+
+    const trailerIns = alerts.find((a) => a.expenseId === 'ins-trailer');
+    expect(trailerIns?.source).toBe('insurance');
+    expect(trailerIns?.isTrailer).toBe(true);
+    expect(trailerIns?.status).toBe('due_soon');
+    expect(trailerIns?.daysUntilDue).toBe(10);
+  });
+});
+
 
 
 

@@ -1,6 +1,7 @@
 import React from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { CalendarClock, ChevronDown, ChevronUp } from 'lucide-react';
 import { IsoDateInput } from '../../components/IsoDateInput';
+import { addMonthsToIsoDate } from '../../utils/calculations';
 import {
   ACCESSORY_ITEM_PRESETS,
   CONSUMABLE_ITEM_PRESETS,
@@ -17,6 +18,7 @@ import {
 interface MaintenanceLinkSectionProps {
   compact: boolean;
   inputClass: string;
+  date: string;
   type: Exclude<ExpenseType, 'fuel'>;
   subCategory: string;
   setSubCategory: (v: string) => void;
@@ -49,6 +51,7 @@ interface MaintenanceLinkSectionProps {
 export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
   compact,
   inputClass,
+  date,
   type,
   subCategory,
   setSubCategory,
@@ -378,33 +381,123 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
         </div>
       )}
 
-      {/* Coverage Period for Insurance / Operating */}
-      {(type === 'insurance' || type === 'operating') && (
-        <div>
-          <div className="flex flex-wrap items-center justify-between gap-1 mb-1.5">
-            <label
-              htmlFor="exp-coverage"
-              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
-            >
-              Coverage Period (Optional, months)
-            </label>
-            <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-              Amortizes across monthly charts
-            </span>
+      {/* Coverage Period & Renewal Expiry Reminder for Insurance / Operating */}
+      {(type === 'insurance' || type === 'operating') && (() => {
+        const isInsurance = type === 'insurance' || subCategory === 'Insurance';
+        const isRegistration = /registration|licen[cs]ing|plate|permit/i.test(subCategory || '');
+        const parsedMonths = parseInt(coverageMonths, 10);
+        const autoExpiryPreview =
+          (isInsurance || isRegistration) &&
+          Number.isFinite(parsedMonths) &&
+          parsedMonths >= 1 &&
+          date
+            ? addMonthsToIsoDate(date, Math.min(60, parsedMonths))
+            : null;
+        const expiryLabel = isInsurance
+          ? 'Policy Expiry / Renewal Date'
+          : isRegistration
+          ? 'Registration Expiry Date'
+          : 'Renewal / Expiry Date (Optional)';
+
+        const applyMonthsQuick = (months: number) => {
+          setCoverageMonths(String(months));
+          if (date) {
+            const computed = addMonthsToIsoDate(date, months);
+            if (computed) setNextDueDate(computed);
+          }
+        };
+
+        return (
+          <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                <CalendarClock className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                {isInsurance
+                  ? 'Policy Coverage & Renewal Reminder'
+                  : isRegistration
+                  ? 'Registration Coverage & Expiry Reminder'
+                  : 'Coverage Period & Renewal Reminder (Optional)'}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => applyMonthsQuick(6)}
+                  className="min-h-[28px] px-2 rounded border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:border-[#C96F43] text-[11px] font-mono font-medium text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors"
+                >
+                  +6 mo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyMonthsQuick(12)}
+                  className="min-h-[28px] px-2 rounded border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:border-[#C96F43] text-[11px] font-mono font-medium text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors"
+                >
+                  +12 mo
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="exp-renewal-expiry"
+                  className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                >
+                  {expiryLabel}
+                </label>
+                <IsoDateInput
+                  id="exp-renewal-expiry"
+                  ariaLabel={`${expiryLabel} (yyyy-mm-dd)`}
+                  value={nextDueDate}
+                  onChange={setNextDueDate}
+                  className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'}`}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="exp-coverage"
+                  className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+                >
+                  Coverage Term (months · amortizes charts)
+                </label>
+                <input
+                  id="exp-coverage"
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max="60"
+                  placeholder="e.g. 12 for annual policy"
+                  value={coverageMonths}
+                  onChange={(e) => setCoverageMonths(e.target.value)}
+                  className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+                />
+              </div>
+            </div>
+
+            <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+              {nextDueDate.trim() ? (
+                <>
+                  Dashboard &amp; browser reminder alerts will flag this{' '}
+                  <strong className="font-mono text-[#1A1D1A] dark:text-[#F2EFE9]">
+                    30 days before {nextDueDate.trim()}
+                  </strong>
+                  .
+                </>
+              ) : autoExpiryPreview ? (
+                <>
+                  No exact date set — RigStats will automatically remind you based on{' '}
+                  <strong className="font-mono text-[#1A1D1A] dark:text-[#F2EFE9]">
+                    {autoExpiryPreview}
+                  </strong>{' '}
+                  ({parsedMonths} mo from entry date).
+                </>
+              ) : (
+                'Set an expiry date (or coverage term) to get Dashboard & browser renewal alerts 30 days before expiration.'
+              )}
+            </p>
           </div>
-          <input
-            id="exp-coverage"
-            type="number"
-            inputMode="numeric"
-            min="1"
-            max="60"
-            placeholder="e.g. 12 for annual policy"
-            value={coverageMonths}
-            onChange={(e) => setCoverageMonths(e.target.value)}
-            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
-          />
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

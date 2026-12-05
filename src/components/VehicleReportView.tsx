@@ -12,6 +12,7 @@ import {
   estimateVehicleKmPerDay,
   exportVehicleReportToCsv,
   getLatestOdometer,
+  getVehicleInsuranceExpiry,
   triggerFileDownload,
 } from '../utils/calculations';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
@@ -430,7 +431,9 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             lifetimeKpis={lifetimeKpis}
             accessoriesTotal={accessoriesTotal}
             accessoriesCount={vehicleAccessories.length}
+            insuranceExpiry={getVehicleInsuranceExpiry(selectedVehicle.id, expenses, todayIso)}
             onEditVehicle={editVehicle}
+            onEditExpense={onEditExpense}
           />
 
           <MaintenanceScheduleTable

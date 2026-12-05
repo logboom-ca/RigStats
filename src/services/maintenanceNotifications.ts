@@ -118,13 +118,24 @@ export function formatAlertSummaryLine(alert: MaintenanceAlertItem): string {
   }
   if (alert.nextDueDate) {
     const d = alert.daysUntilDue ?? 0;
-    parts.push(
-      d < 0
-        ? `${Math.abs(d)}d past due (${alert.nextDueDate})`
-        : d === 0
-        ? `Due today (${alert.nextDueDate})`
-        : `Due ${alert.nextDueDate} (${d}d)`
-    );
+    const isRenewal = alert.source === 'insurance' || alert.source === 'registration';
+    if (isRenewal) {
+      parts.push(
+        d < 0
+          ? `Expired ${Math.abs(d)}d ago (${alert.nextDueDate})`
+          : d === 0
+          ? `Expires today (${alert.nextDueDate})`
+          : `Expires ${alert.nextDueDate} (${d}d left)`
+      );
+    } else {
+      parts.push(
+        d < 0
+          ? `${Math.abs(d)}d past due (${alert.nextDueDate})`
+          : d === 0
+          ? `Due today (${alert.nextDueDate})`
+          : `Due ${alert.nextDueDate} (${d}d)`
+      );
+    }
   }
   if (alert.warrantyExpires) {
     const d = alert.daysUntilWarrantyExpires ?? 0;
@@ -134,7 +145,7 @@ export function formatAlertSummaryLine(alert: MaintenanceAlertItem): string {
         : `Warranty ends ${alert.warrantyExpires} (${d}d)`
     );
   }
-  return parts.length > 0 ? parts.join(' · ') : 'Service attention needed';
+  return parts.length > 0 ? parts.join(' · ') : 'Attention needed';
 }
 
 async function showSystemNotification(
@@ -206,9 +217,17 @@ export async function dispatchMaintenanceAlertsIfNeeded(
     for (const alert of dueToSend) {
       const prefix =
         alert.status === 'overdue'
-          ? alert.source === 'warranty'
+          ? alert.source === 'insurance'
+            ? 'Insurance Expired'
+            : alert.source === 'registration'
+            ? 'Registration Expired'
+            : alert.source === 'warranty'
             ? 'Warranty Expired'
             : 'Maintenance Overdue'
+          : alert.source === 'insurance'
+          ? 'Insurance Expiring Soon'
+          : alert.source === 'registration'
+          ? 'Registration Expiring Soon'
           : alert.source === 'warranty'
           ? 'Warranty Expiring Soon'
           : 'Maintenance Due Soon';
@@ -300,7 +319,7 @@ export async function sendTestMaintenanceNotification(
   return showSystemNotification(
     'RigStats Maintenance Reminders Active',
     {
-      body: 'Browser popup alerts are enabled for overdue and upcoming vehicle maintenance, tire rotations, and warranties.',
+      body: 'Browser popup alerts are enabled for overdue and upcoming maintenance, insurance & registration renewals, tire rotations, and warranties.',
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
       tag: 'rigstats-maint-test',

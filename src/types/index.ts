@@ -453,13 +453,20 @@ export type DataMode = 'demo' | 'synced';
 
 // --- Maintenance Alerts ---
 export type MaintenanceAlertStatus = 'overdue' | 'due_soon' | 'upcoming';
-export type MaintenanceAlertSource = 'service' | 'warranty' | 'tire_rotation' | 'plan';
+export type MaintenanceAlertSource =
+  | 'service'
+  | 'warranty'
+  | 'tire_rotation'
+  | 'plan'
+  | 'insurance'
+  | 'registration';
 
 export interface MaintenanceAlertItem {
   id: string;
   vehicleId: string;
   vehicleName: string;
   vehicleColor: string;
+  isTrailer?: boolean;
   source: MaintenanceAlertSource;
   title: string;
   subtitle?: string;
@@ -473,6 +480,7 @@ export interface MaintenanceAlertItem {
   kmRemaining?: number; // negative when overdue
   nextDueDate?: string;
   daysUntilDue?: number; // negative when overdue
+  isEstimatedExpiry?: boolean;
   estimatedDateByUsage?: string;
   triggerMode?: MaintenanceTriggerMode;
   warrantyExpires?: string;

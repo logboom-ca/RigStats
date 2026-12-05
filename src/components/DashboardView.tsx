@@ -281,19 +281,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     [activeVehicle, expenses, tireEvents]
   );
 
-  const maintenanceAlerts = useMemo(
-    () =>
-      calculateUpcomingMaintenanceAlerts(
-        vehicles,
-        expenses,
-        tireSets,
-        tireEvents,
-        effectiveVehicleScope,
-        undefined,
-        maintenancePlans
-      ),
-    [vehicles, expenses, tireSets, tireEvents, effectiveVehicleScope, maintenancePlans]
-  );
+  const maintenanceAlerts = useMemo(() => {
+    const trailerIdSet = new Set(trailers.map((t) => t.id));
+    const alertAssets =
+      effectiveVehicleScope === 'all'
+        ? allFleetVehicles
+        : allFleetVehicles.filter(
+            (v) => v.id === effectiveVehicleScope || trailerIdSet.has(v.id)
+          );
+    return calculateUpcomingMaintenanceAlerts(
+      alertAssets,
+      expenses,
+      tireSets,
+      tireEvents,
+      'all',
+      undefined,
+      maintenancePlans
+    );
+  }, [allFleetVehicles, trailers, expenses, tireSets, tireEvents, effectiveVehicleScope, maintenancePlans]);
 
   const alertCounts = useMemo(() => {
     let overdue = 0;
@@ -312,6 +317,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       vehicleId: string;
       vehicleName: string;
       vehicleColor: string;
+      isTrailer: boolean;
       latestOdometer: number;
       items: MaintenanceAlertItem[];
     }[] = [];
@@ -323,6 +329,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           vehicleId: alert.vehicleId,
           vehicleName: alert.vehicleName,
           vehicleColor: alert.vehicleColor,
+          isTrailer: Boolean(alert.isTrailer),
           latestOdometer: alert.latestOdometer,
           items: [],
         };
@@ -829,10 +836,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <Wrench className="w-4 h-4 text-[#C96F43] shrink-0 mt-1" />
               <div>
                 <h2 className="text-sm sm:text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                  Upcoming Maintenance &amp; Warranties
+                  Upcoming Maintenance, Renewals &amp; Warranties
                 </h2>
                 <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                  Compared against each vehicle&apos;s latest odometer &amp; today&apos;s date
+                  Tracks service intervals, insurance &amp; registration renewals, and warranties
                   (flags due within 1,000 km or 30 days)
                 </p>
               </div>
@@ -939,8 +946,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {alertsByVehicle.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[#D4CEC2] dark:border-[#343A35] px-4 py-5 text-center text-xs text-[#555B55] dark:text-[#9FA6A0]">
-              No service intervals or warranties scheduled yet. Apply a Manufacturer Maintenance
-              Plan in Vehicle Report or add a due odometer / date on any Maintenance entry.
+              No service intervals, renewals, or warranties scheduled yet. Add an expiry date or
+              coverage term on an Insurance / Registration entry, or apply a Manufacturer
+              Maintenance Plan in Vehicle Report.
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -972,25 +980,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </span>
                     )}
                     <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] shrink-0">
-                      Current {formatNumber(group.latestOdometer)} km
+                      {group.isTrailer
+                        ? 'Trailer'
+                        : `Current ${formatNumber(group.latestOdometer)} km`}
                     </span>
                   </div>
 
                   <div className="divide-y divide-[#D4CEC2]/60 dark:divide-[#343A35]/60">
                     {group.items.map((alert) => {
                       const isWarranty = alert.source === 'warranty';
+                      const isInsurance = alert.source === 'insurance';
+                      const isRegistration = alert.source === 'registration';
+                      const isRenewal = isInsurance || isRegistration;
+                      const isExpiryAlert = isWarranty || isRenewal;
                       const isTireRot = alert.source === 'tire_rotation';
                       const isPlan = alert.source === 'plan';
                       const statusLabel =
                         alert.status === 'overdue'
-                          ? isWarranty
+                          ? isExpiryAlert
                             ? 'Expired'
                             : 'Overdue'
                           : alert.status === 'due_soon'
-                          ? isWarranty
+                          ? isExpiryAlert
                             ? 'Expiring Soon'
                             : 'Due Soon'
-                          : isWarranty
+                          : isExpiryAlert
                           ? 'Active'
                           : 'Scheduled';
 
@@ -1003,6 +1017,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
                       const detailParts: string[] = [];
                       const overdueByDateWithKmLeft =
+                        !isRenewal &&
                         alert.triggerMode !== 'distance_only' &&
                         Boolean(alert.nextDueDate) &&
                         alert.daysUntilDue !== undefined &&
@@ -1010,7 +1025,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         alert.kmRemaining !== undefined &&
                         alert.kmRemaining > 0;
 
-                      if (overdueByDateWithKmLeft) {
+                      if (isRenewal && alert.nextDueDate) {
+                        const d = alert.daysUntilDue ?? 0;
+                        detailParts.push(
+                          d < 0
+                            ? `Expired ${Math.abs(d)}d ago (${alert.nextDueDate})`
+                            : d === 0
+                            ? `Expires today (${alert.nextDueDate})`
+                            : `Expires ${alert.nextDueDate} (${d}d left)`
+                        );
+                      } else if (overdueByDateWithKmLeft) {
                         detailParts.push(
                           `Overdue by date (${Math.abs(alert.daysUntilDue!)}d past ${
                             alert.nextDueDate
@@ -1068,7 +1092,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         >
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex items-center gap-1.5 min-w-0">
-                              {isWarranty ? (
+                              {isInsurance ? (
+                                <ShieldCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                              ) : isRegistration ? (
+                                <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                              ) : isWarranty ? (
                                 <ShieldCheck className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
                               ) : isTireRot ? (
                                 <CircleDot className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />

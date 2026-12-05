@@ -1787,6 +1787,95 @@ export function calculateVehicleMaintenancePlanStatuses(
  * Uses identical baseline fallback logic to `calculateVehicleMaintenancePlanStatuses`
  * and surfaces `overdue`, `due_soon`, and `upcoming` plan milestones.
  */
+export function isInsuranceRenewalExpense(exp: Pick<Expense, 'type' | 'subCategory'>): boolean {
+  if (exp.type === 'insurance') return true;
+  if (exp.type === 'operating' && (exp.subCategory || '').trim().toLowerCase() === 'insurance') {
+    return true;
+  }
+  return false;
+}
+
+export function isRegistrationRenewalExpense(exp: Pick<Expense, 'type' | 'subCategory'>): boolean {
+  return (
+    exp.type === 'operating' &&
+    /registration|licen[cs]ing|plate|permit/i.test(exp.subCategory || '')
+  );
+}
+
+/**
+ * Resolves the effective expiry / renewal date for an insurance or operating expense.
+ * Prefers an explicit `nextDueDate`; falls back to `date + coverageMonths` on
+ * insurance & registration entries so previously logged policies automatically get reminders.
+ */
+export function getEffectiveRenewalExpiryDate(
+  exp: Pick<Expense, 'type' | 'subCategory' | 'date' | 'nextDueDate' | 'coverageMonths'>
+): { expiryDate: string; isEstimated: boolean } | null {
+  if (exp.type !== 'insurance' && exp.type !== 'operating') return null;
+
+  if (exp.nextDueDate && /^\d{4}-\d{2}-\d{2}$/.test(exp.nextDueDate.trim())) {
+    return { expiryDate: exp.nextDueDate.trim(), isEstimated: false };
+  }
+
+  if (
+    (isInsuranceRenewalExpense(exp) || isRegistrationRenewalExpense(exp)) &&
+    typeof exp.coverageMonths === 'number' &&
+    Number.isFinite(exp.coverageMonths) &&
+    exp.coverageMonths >= 1
+  ) {
+    const computed = addMonthsToIsoDate(exp.date, Math.round(exp.coverageMonths));
+    if (computed) {
+      return { expiryDate: computed, isEstimated: true };
+    }
+  }
+
+  return null;
+}
+
+export interface VehicleInsuranceExpirySummary {
+  expiryDate: string;
+  daysLeft: number | null;
+  status: MaintenanceAlertStatus;
+  isEstimated: boolean;
+  vendor: string;
+  expense: Expense;
+}
+
+/**
+ * Returns the latest insurance policy expiry summary for a given vehicle or trailer.
+ */
+export function getVehicleInsuranceExpiry(
+  vehicleId: string,
+  expenses: Expense[],
+  todayIso: string = new Date().toISOString().slice(0, 10)
+): VehicleInsuranceExpirySummary | null {
+  const insuranceEntries = expenses
+    .filter((e) => e.vehicleId === vehicleId && isInsuranceRenewalExpense(e))
+    .sort(compareExpensesAsc);
+
+  if (insuranceEntries.length === 0) return null;
+
+  const latest = insuranceEntries[insuranceEntries.length - 1];
+  const resolved = getEffectiveRenewalExpiryDate(latest);
+  if (!resolved) return null;
+
+  const daysLeft = daysBetweenIsoDates(todayIso, resolved.expiryDate);
+  let status: MaintenanceAlertStatus = 'upcoming';
+  if (daysLeft !== null && daysLeft < 0) {
+    status = 'overdue';
+  } else if (daysLeft !== null && daysLeft <= 30) {
+    status = 'due_soon';
+  }
+
+  return {
+    expiryDate: resolved.expiryDate,
+    daysLeft,
+    status,
+    isEstimated: resolved.isEstimated,
+    vendor: latest.vendor || '',
+    expense: latest,
+  };
+}
+
 export function calculateUpcomingMaintenanceAlerts(
   vehicles: Vehicle[],
   expenses: Expense[],
@@ -1797,7 +1886,7 @@ export function calculateUpcomingMaintenanceAlerts(
   maintenancePlans: MaintenancePlanItem[] = []
 ): MaintenanceAlertItem[] {
   const scopedVehicles = vehicles.filter((v) => {
-    if (v.isActive === false || v.vehicleType === 'trailer') return false;
+    if (v.isActive === false) return false;
     if (vehicleScope !== 'all' && vehicleScope !== 'compare') {
       return v.id === vehicleScope;
     }
@@ -1807,7 +1896,10 @@ export function calculateUpcomingMaintenanceAlerts(
   const alerts: MaintenanceAlertItem[] = [];
 
   for (const vehicle of scopedVehicles) {
-    const latestOdo = getLatestOdometer(expenses, vehicle.id, vehicle.initialOdometer, tireEvents);
+    const isTrailer = vehicle.vehicleType === 'trailer';
+    const latestOdo = isTrailer
+      ? 0
+      : getLatestOdometer(expenses, vehicle.id, vehicle.initialOdometer, tireEvents);
     const vehicleMaint = expenses
       .filter((e) => e.vehicleId === vehicle.id && e.type === 'maintenance')
       .sort(compareExpensesAsc);
@@ -1985,6 +2077,77 @@ export function calculateUpcomingMaintenanceAlerts(
           triggerMode: ps.triggerMode,
         });
       }
+    }
+
+    // Insurance & Registration / Licensing Renewal Reminders (vehicles & trailers)
+    const vehicleRenewals = expenses
+      .filter((e) => e.vehicleId === vehicle.id && (e.type === 'insurance' || e.type === 'operating'))
+      .sort(compareExpensesAsc);
+
+    const latestByRenewalTrack = new Map<
+      string,
+      { exp: Expense; source: 'insurance' | 'registration'; defaultTitle: string }
+    >();
+
+    for (const exp of vehicleRenewals) {
+      if (isInsuranceRenewalExpense(exp)) {
+        latestByRenewalTrack.set('insurance', {
+          exp,
+          source: 'insurance',
+          defaultTitle: 'Insurance Renewal',
+        });
+      } else if (isRegistrationRenewalExpense(exp)) {
+        latestByRenewalTrack.set('registration', {
+          exp,
+          source: 'registration',
+          defaultTitle: 'Registration & Licensing Renewal',
+        });
+      } else if (exp.nextDueDate && /^\d{4}-\d{2}-\d{2}$/.test(exp.nextDueDate.trim())) {
+        const subKey = (exp.subCategory || 'Operating').trim().toLowerCase();
+        latestByRenewalTrack.set(`other:${subKey}`, {
+          exp,
+          source: 'registration',
+          defaultTitle: exp.subCategory ? `${exp.subCategory} Renewal` : 'Policy / Permit Renewal',
+        });
+      }
+    }
+
+    for (const { exp, source, defaultTitle } of latestByRenewalTrack.values()) {
+      const resolved = getEffectiveRenewalExpiryDate(exp);
+      if (!resolved) continue;
+      const daysLeft = daysBetweenIsoDates(todayIso, resolved.expiryDate);
+      if (daysLeft === null) continue;
+
+      let status: MaintenanceAlertStatus = 'upcoming';
+      if (daysLeft < 0) {
+        status = 'overdue';
+      } else if (daysLeft <= 30) {
+        status = 'due_soon';
+      }
+
+      const subtitleParts: string[] = [];
+      if (exp.vendor) subtitleParts.push(exp.vendor);
+      if (resolved.isEstimated && exp.coverageMonths) {
+        subtitleParts.push(`Est. from ${exp.coverageMonths} mo term`);
+      }
+
+      alerts.push({
+        id: `${source}:${exp.id}`,
+        vehicleId: vehicle.id,
+        vehicleName: vehicle.name,
+        vehicleColor: vehicle.color,
+        isTrailer,
+        source,
+        title: defaultTitle,
+        subtitle: subtitleParts.length > 0 ? subtitleParts.join(' · ') : undefined,
+        status,
+        expenseId: exp.id,
+        serviceDate: exp.date,
+        latestOdometer: latestOdo,
+        nextDueDate: resolved.expiryDate,
+        daysUntilDue: daysLeft,
+        isEstimatedExpiry: resolved.isEstimated,
+      });
     }
   }
 
@@ -2412,7 +2575,7 @@ export function exportExpensesToCsv(
         e.type === 'fuel' ? (e.isOffRoad ? 'Yes' : 'No') : '',
         e.coverageMonths ?? '',
         e.type === 'maintenance' ? e.nextDueOdometer ?? '' : '',
-        e.type === 'maintenance' ? e.nextDueDate || '' : '',
+        e.type !== 'fuel' ? e.nextDueDate || '' : '',
         e.type === 'maintenance' ? e.warrantyExpires || '' : '',
         e.vendor,
         e.brand || '',
@@ -2986,7 +3149,6 @@ export function applyExpenseBulkEditPatch(
 
     if (next.type !== 'maintenance') {
       delete next.nextDueOdometer;
-      delete next.nextDueDate;
       delete next.warrantyExpires;
       delete next.maintenancePlanIds;
     }
@@ -3136,7 +3298,6 @@ export function applyExpenseRowPatch(
 
     if (next.type !== 'maintenance') {
       delete next.nextDueOdometer;
-      delete next.nextDueDate;
       delete next.warrantyExpires;
       delete next.maintenancePlanIds;
     }

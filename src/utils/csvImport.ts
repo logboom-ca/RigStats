@@ -127,7 +127,7 @@ const FIELD_HEADER_PATTERNS: Record<CsvMappableField, RegExp[]> = {
   isOffRoad: [/off[\s_-]?road/i, /gravel/i, /4x4/i, /trail/i],
   coverageMonths: [/month/i, /coverage/i, /term/i, /amort/i],
   nextDueOdometer: [/next.*due.*odo/i, /next.*service.*odo/i, /due.*km/i, /next.*km/i],
-  nextDueDate: [/next.*due.*date/i, /next.*service.*date/i, /service.*due/i],
+  nextDueDate: [/next.*due.*date/i, /next.*service.*date/i, /service.*due/i, /expir/i, /renewal/i],
   warrantyExpires: [/warranty.*exp/i, /warranty.*until/i, /warranty.*date/i, /^warranty$/i],
   vendor: [/vendor/i, /station/i, /shop/i, /merchant/i, /location/i, /store/i, /payee/i],
   brand: [/^brand$/i, /chain/i, /fuel.*brand/i],
@@ -712,7 +712,7 @@ export function validateCsvRows(
     const nextDueOdometer =
       nextDueOdoRaw !== null && nextDueOdoRaw >= 1 ? Math.round(nextDueOdoRaw) : undefined;
     const nextDueDate =
-      resolvedType === 'maintenance' && mapping.nextDueDate && raw[mapping.nextDueDate]?.trim()
+      resolvedType !== 'fuel' && mapping.nextDueDate && raw[mapping.nextDueDate]?.trim()
         ? parseFlexibleDate(raw[mapping.nextDueDate]) || undefined
         : undefined;
     const warrantyExpires =
@@ -792,7 +792,7 @@ export function validateCsvRows(
                   ...(resolvedType === 'maintenance' && nextDueOdometer
                     ? { nextDueOdometer }
                     : {}),
-                  ...(resolvedType === 'maintenance' && nextDueDate ? { nextDueDate } : {}),
+                  ...(nextDueDate ? { nextDueDate } : {}),
                   ...(resolvedType === 'maintenance' && warrantyExpires
                     ? { warrantyExpires }
                     : {}),

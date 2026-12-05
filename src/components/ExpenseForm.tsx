@@ -287,6 +287,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
         <MaintenanceLinkSection
           compact={compact}
           inputClass={inputClass}
+          date={state.date}
           type={state.type}
           subCategory={state.subCategory}
           setSubCategory={state.setSubCategory}

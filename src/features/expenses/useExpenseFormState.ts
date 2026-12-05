@@ -174,7 +174,7 @@ export function useExpenseFormState({
       : ''
   );
   const [nextDueDate, setNextDueDate] = useState<string>(
-    initialExpense?.type === 'maintenance' ? initialExpense?.nextDueDate || '' : ''
+    initialExpense && initialExpense.type !== 'fuel' ? initialExpense.nextDueDate || '' : ''
   );
   const [warrantyExpires, setWarrantyExpires] = useState<string>(
     initialExpense?.type === 'maintenance' ? initialExpense?.warrantyExpires || '' : ''
@@ -872,7 +872,7 @@ export function useExpenseFormState({
       parsedNextDueOdo = rawNextOdo;
     }
 
-    const trimmedNextDueDate = type === 'maintenance' ? nextDueDate.trim() : '';
+    const trimmedNextDueDate = type !== 'fuel' ? nextDueDate.trim() : '';
     const trimmedWarrantyExpires = type === 'maintenance' ? warrantyExpires.trim() : '';
 
     const draft: ExpenseDraft = {
@@ -925,9 +925,7 @@ export function useExpenseFormState({
             ...(type === 'maintenance' && parsedNextDueOdo !== undefined
               ? { nextDueOdometer: parsedNextDueOdo }
               : {}),
-            ...(type === 'maintenance' && trimmedNextDueDate
-              ? { nextDueDate: trimmedNextDueDate }
-              : {}),
+            ...(trimmedNextDueDate ? { nextDueDate: trimmedNextDueDate } : {}),
             ...(type === 'maintenance' && trimmedWarrantyExpires
               ? { warrantyExpires: trimmedWarrantyExpires }
               : {}),

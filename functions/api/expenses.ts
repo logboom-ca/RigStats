@@ -148,7 +148,7 @@ function mapExpenseRow(row: ExpenseJoinRow) {
           Number(row.nextDueOdometer) >= 1
             ? { nextDueOdometer: Math.round(Number(row.nextDueOdometer)) }
             : {}),
-          ...(type === 'maintenance' && row.nextDueDate && ISO_DATE_RE.test(row.nextDueDate)
+          ...(row.nextDueDate && ISO_DATE_RE.test(row.nextDueDate)
             ? { nextDueDate: row.nextDueDate }
             : {}),
           ...(type === 'maintenance' &&
@@ -428,7 +428,7 @@ export const onRequestPost = withApiErrorHandling(
           ? Math.min(10_000_000, Math.round(rawNextDueOdo))
           : null;
       const nextDueDate =
-        type === 'maintenance' &&
+        type !== 'fuel' &&
         typeof e.nextDueDate === 'string' &&
         ISO_DATE_RE.test(e.nextDueDate.trim())
           ? e.nextDueDate.trim()

@@ -7,6 +7,7 @@ import {
   Fuel,
   Paperclip,
   Plus,
+  ShieldCheck,
   Trash2,
   Truck,
   Wrench,
@@ -30,9 +31,9 @@ import {
 import {
   calculateTrailerMileage,
   calculateVehicleMileageBreakdown,
-  formatCurrency,
   formatNumber,
   getLatestOdometer,
+  getVehicleInsuranceExpiry,
 } from '../utils/calculations';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
@@ -161,6 +162,14 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
     }
     return map;
   }, [trailers, trips, expenses, motorizedVehicles]);
+
+  const insuranceExpiryByAsset = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getVehicleInsuranceExpiry>>();
+    for (const asset of vehicles) {
+      map.set(asset.id, getVehicleInsuranceExpiry(asset.id, expenses));
+    }
+    return map;
+  }, [vehicles, expenses]);
 
   const openAdd = (vehicleType: VehicleType) => {
     setEditingId(null);
@@ -748,17 +757,48 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
                   </div>
                 </div>
 
-                {(v.vin || v.purchasePrice) && (
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums">
-                    {v.vin && <span>VIN: {v.vin}</span>}
-                    {typeof v.purchasePrice === 'number' && (
-                      <span>
-                        Purchase: {formatCurrency(v.purchasePrice, v.purchaseCurrency || 'CAD')}
-                        {v.purchaseDate ? ` (${v.purchaseDate})` : ''}
+                {(() => {
+                  const ins = insuranceExpiryByAsset.get(v.id);
+                  return (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums">
+                      <span
+                        className={`inline-flex items-center gap-1 ${
+                          ins?.status === 'overdue'
+                            ? 'text-[#B8432E] dark:text-[#F07E68] font-semibold'
+                            : ins?.status === 'due_soon'
+                            ? 'text-[#C96F43] font-semibold'
+                            : 'text-[#555B55] dark:text-[#9FA6A0]'
+                        }`}
+                      >
+                        <ShieldCheck
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            ins?.status === 'overdue'
+                              ? 'text-[#B8432E] dark:text-[#F07E68]'
+                              : ins?.status === 'due_soon'
+                              ? 'text-[#C96F43]'
+                              : 'text-[#87968D]'
+                          }`}
+                        />
+                        {ins ? (
+                          <>
+                            Insurance:{' '}
+                            {ins.daysLeft !== null && ins.daysLeft < 0
+                              ? `Expired ${ins.expiryDate}`
+                              : `Expires ${ins.expiryDate}`}
+                            {ins.daysLeft !== null && ins.daysLeft >= 0 && ins.daysLeft <= 60
+                              ? ` (${ins.daysLeft}d left)`
+                              : ''}
+                          </>
+                        ) : (
+                          'Insurance: Not set'
+                        )}
                       </span>
-                    )}
-                  </div>
-                )}
+                      {v.vin && (
+                        <span className="text-[#555B55] dark:text-[#9FA6A0]">VIN: {v.vin}</span>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {renderSpecStrip(v)}
 
@@ -908,6 +948,49 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
                       </p>
                     </div>
                   </div>
+
+                  {(() => {
+                    const ins = insuranceExpiryByAsset.get(tr.id);
+                    return (
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums">
+                        <span
+                          className={`inline-flex items-center gap-1 ${
+                            ins?.status === 'overdue'
+                              ? 'text-[#B8432E] dark:text-[#F07E68] font-semibold'
+                              : ins?.status === 'due_soon'
+                              ? 'text-[#C96F43] font-semibold'
+                              : 'text-[#555B55] dark:text-[#9FA6A0]'
+                          }`}
+                        >
+                          <ShieldCheck
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              ins?.status === 'overdue'
+                                ? 'text-[#B8432E] dark:text-[#F07E68]'
+                                : ins?.status === 'due_soon'
+                                ? 'text-[#C96F43]'
+                                : 'text-[#87968D]'
+                            }`}
+                          />
+                          {ins ? (
+                            <>
+                              Insurance:{' '}
+                              {ins.daysLeft !== null && ins.daysLeft < 0
+                                ? `Expired ${ins.expiryDate}`
+                                : `Expires ${ins.expiryDate}`}
+                              {ins.daysLeft !== null && ins.daysLeft >= 0 && ins.daysLeft <= 60
+                                ? ` (${ins.daysLeft}d left)`
+                                : ''}
+                            </>
+                          ) : (
+                            'Insurance: Not set'
+                          )}
+                        </span>
+                        {tr.vin && (
+                          <span className="text-[#555B55] dark:text-[#9FA6A0]">VIN: {tr.vin}</span>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {renderSpecStrip(tr)}
 

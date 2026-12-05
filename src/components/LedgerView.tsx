@@ -36,6 +36,7 @@ import {
   formatCurrency,
   formatNumber,
   formatPricePerLitre,
+  getEffectiveRenewalExpiryDate,
   getExpenseReviewFlags,
   triggerFileDownload,
 } from '../utils/calculations';
@@ -319,6 +320,18 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
                 )}
               </div>
             )}
+          {(exp.type === 'insurance' || exp.type === 'operating') && (() => {
+            const renewal = getEffectiveRenewalExpiryDate(exp);
+            if (!renewal) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 mt-1 font-mono tabular-nums text-[10px]">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                  <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                  {renewal.isEstimated ? 'Est. expires' : 'Expires'} {renewal.expiryDate}
+                </span>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Odometer */}
@@ -603,6 +616,18 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
                 )}
               </div>
             )}
+          {(exp.type === 'insurance' || exp.type === 'operating') && (() => {
+            const renewal = getEffectiveRenewalExpiryDate(exp);
+            if (!renewal) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px]">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                  <CalendarClock className="w-3 h-3 shrink-0" />
+                  {renewal.isEstimated ? 'Est. expires' : 'Expires'} {renewal.expiryDate}
+                </span>
+              </div>
+            );
+          })()}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
