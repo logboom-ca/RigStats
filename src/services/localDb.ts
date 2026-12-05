@@ -15,7 +15,21 @@ import type {
 } from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 8;
+const DB_VERSION = 9;
+export const CURRENT_SYNC_SCHEMA_VERSION = DB_VERSION;
+
+export interface SyncWatermark {
+  householdId: string;
+  lastSyncedAt: string;
+  dbSchemaVersion: number;
+  updatedAt: string;
+}
+
+interface MetadataRecord<T = unknown> {
+  key: string;
+  value: T;
+  updatedAt: string;
+}
 
 const STORES = {
   vehicles: 'vehicles',
@@ -31,6 +45,7 @@ const STORES = {
   receiptBlobs: 'receiptBlobs',
   pendingAttachmentBlobs: 'pendingAttachmentBlobs',
   pendingDeletes: 'pendingDeletes',
+  metadata: 'metadata',
 } as const;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -122,6 +137,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.pendingDeletes)) {
         db.createObjectStore(STORES.pendingDeletes, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(STORES.metadata)) {
+        db.createObjectStore(STORES.metadata, { keyPath: 'key' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -475,6 +493,44 @@ export async function clearAllHouseholdIndexedDb(): Promise<void> {
       tx.objectStore(storeName).clear();
     }
   });
+}
+
+// --- Sync Watermark Metadata (Delta Sync Cursors) ---
+function syncWatermarkKey(householdId: string): string {
+  return `syncWatermark:${householdId}`;
+}
+
+export async function getSyncWatermarkLocal(householdId: string): Promise<SyncWatermark | null> {
+  if (!householdId.trim()) return null;
+  const record = await runTx<MetadataRecord<SyncWatermark> | undefined>(
+    STORES.metadata,
+    'readonly',
+    (tx) => tx.objectStore(STORES.metadata).get(syncWatermarkKey(householdId.trim()))
+  );
+  if (!record || !record.value || typeof record.value.lastSyncedAt !== 'string') {
+    return null;
+  }
+  return record.value;
+}
+
+export async function setSyncWatermarkLocal(watermark: SyncWatermark): Promise<void> {
+  if (!watermark.householdId.trim()) return;
+  const record: MetadataRecord<SyncWatermark> = {
+    key: syncWatermarkKey(watermark.householdId.trim()),
+    value: watermark,
+    updatedAt: watermark.updatedAt || new Date().toISOString(),
+  };
+  await runTx(STORES.metadata, 'readwrite', (tx) => tx.objectStore(STORES.metadata).put(record));
+}
+
+export async function clearSyncWatermarkLocal(householdId?: string): Promise<void> {
+  if (householdId && householdId.trim()) {
+    await runTx(STORES.metadata, 'readwrite', (tx) =>
+      tx.objectStore(STORES.metadata).delete(syncWatermarkKey(householdId.trim()))
+    );
+    return;
+  }
+  await runTx(STORES.metadata, 'readwrite', (tx) => tx.objectStore(STORES.metadata).clear());
 }
 
 // --- Tire Sets ---

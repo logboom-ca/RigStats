@@ -39,6 +39,7 @@ export interface Env {
   DB: D1Database;
   RECEIPTS_BUCKET: R2Bucket;
   GEMINI_API_KEY: string;
+  SESSION_SECRET?: string;
 }
 
 export interface PagesContext {

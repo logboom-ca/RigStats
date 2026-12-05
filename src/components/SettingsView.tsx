@@ -459,7 +459,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
         </div>
 
         {/* Active Household Banner */}
-        {mode === 'synced' && profile.householdPin && (
+        {mode === 'synced' && (profile.householdId || profile.householdPin) && (
           <div className="rounded-lg border border-[#87968D]/50 bg-[#87968D]/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 min-w-0">
               <ShieldCheck className="w-4 h-4 text-[#87968D] mt-0.5 shrink-0" />
@@ -488,6 +488,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                 {isSyncing ? 'Syncing…' : 'Sync Now'}
+              </button>
+              <button
+                type="button"
+                disabled={!isOnline || isSyncing}
+                onClick={() => void syncNow({ forceFull: true })}
+                title="Re-fetch complete household snapshot from Cloudflare D1 and refresh sync watermark"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] disabled:opacity-50 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]"
+              >
+                <RefreshCw className="w-3.5 h-3.5 text-[#87968D]" />
+                Force Full Sync
               </button>
               <button
                 type="button"
@@ -576,7 +586,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
                   {verifyingPin && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   {verifyingPin
                     ? 'Verifying…'
-                    : profile.householdPin && pinInput.trim() !== profile.householdPin
+                    : profile.householdId || (profile.householdPin && pinInput.trim() !== profile.householdPin)
                     ? 'Switch PIN'
                     : 'Verify & Sync'}
                 </button>

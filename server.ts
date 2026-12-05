@@ -6,29 +6,37 @@ import path from 'node:path';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  AuthRateLimiter,
+  buildClearSessionCookie,
+  buildContentDisposition,
+  buildSessionSetCookie,
+  hashPinPbkdf2,
+  MAX_RECEIPT_BYTES,
+  MAX_SCAN_BYTES,
+  MAX_VIDEO_BYTES,
+  parseCookieHeader,
+  parseUpdatedAfterParam,
+  resolveSessionSecret,
+  sanitizeFilename,
+  SESSION_COOKIE_NAME,
+  signSessionToken,
+  validateUploadFile,
+  verifyPinAgainstHash,
+  verifySameOriginHeader,
+  verifySessionToken,
+} from './functions/api/_security';
 
 const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), '.rigstats-dev-data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const RECEIPTS_ROOT = path.join(DATA_DIR, 'receipts');
-const MAX_RECEIPT_BYTES = 15 * 1024 * 1024;
-const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
-
-const ALLOWED_MIME: Record<string, string> = {
-  'image/jpeg': 'jpg',
-  'image/jpg': 'jpg',
-  'image/png': 'png',
-  'image/webp': 'webp',
-  'image/heic': 'heic',
-  'image/heif': 'heif',
-  'application/pdf': 'pdf',
-};
-
-const ALLOWED_VIDEO_MIME: Record<string, string> = {
-  'video/mp4': 'mp4',
-  'video/quicktime': 'mov',
-  'video/webm': 'webm',
-};
+const MULTIPART_OVERHEAD_BYTES = 512 * 1024;
+const localAuthRateLimiter = new AuthRateLimiter({
+  maxFailures: 5,
+  windowMs: 15 * 60 * 1000,
+  baseLockoutMs: 60 * 1000,
+});
 
 const VALID_VEHICLE_TYPES = new Set(['vehicle', 'trailer']);
 const VALID_TRAILER_TYPES = new Set(['travel', 'utility', 'flatbed', 'boat', 'cargo', 'other']);
@@ -126,10 +134,34 @@ interface AuthedRequest extends Request {
     distanceUnit: 'km' | 'mi';
     volumeUnit: 'L' | 'gal';
   };
+  authMethod?: 'cookie' | 'pin';
 }
 
-function sha256Hex(input: string): string {
-  return crypto.createHash('sha256').update(input, 'utf8').digest('hex').toLowerCase();
+function getExpressCookieOptions(req: Request) {
+  const isHttps =
+    req.secure || req.header('X-Forwarded-Proto')?.split(',')[0]?.trim().toLowerCase() === 'https';
+  // Over HTTPS preview iframe use SameSite=None; Secure; Partitioned; on plain HTTP localhost omit Secure
+  if (isHttps) {
+    return { secure: true, sameSite: 'None' as const, partitioned: true };
+  }
+  return { secure: false, sameSite: 'Strict' as const, partitioned: false };
+}
+
+function getExpressClientIp(req: Request): string {
+  const xff = req.header('X-Forwarded-For')?.split(',')[0]?.trim();
+  return xff || req.ip || req.socket.remoteAddress || 'local';
+}
+
+function matchesDeltaRow(row: Record<string, unknown>, updatedAfter: string | null): boolean {
+  if (!updatedAfter) return true;
+  const updatedAt = typeof row.updatedAt === 'string' ? row.updatedAt : '';
+  const createdAt = typeof row.createdAt === 'string' ? row.createdAt : '';
+  const deletedAt = typeof row.deletedAt === 'string' ? row.deletedAt : '';
+  return (
+    (updatedAt !== '' && updatedAt > updatedAfter) ||
+    (updatedAt === '' && createdAt !== '' && createdAt > updatedAfter) ||
+    (deletedAt !== '' && deletedAt > updatedAfter)
+  );
 }
 
 function isValidId(value: unknown): value is string {
@@ -478,8 +510,16 @@ async function readStore(): Promise<StoreData> {
   const envPin = process.env.LOCAL_HOUSEHOLD_PIN?.trim();
   const envName = process.env.LOCAL_HOUSEHOLD_NAME?.trim() || 'Local Household';
   if (envPin && envPin.length >= 4) {
-    const pinHash = sha256Hex(envPin);
-    if (!data.households.some((h) => h.pinHash === pinHash)) {
+    let matchedExisting = false;
+    for (const h of data.households) {
+      const check = await verifyPinAgainstHash(envPin, h.pinHash);
+      if (check.valid) {
+        matchedExisting = true;
+        break;
+      }
+    }
+    if (!matchedExisting) {
+      const pinHash = await hashPinPbkdf2(envPin);
       data.households.push({
         id: crypto.randomUUID(),
         name: envName,
@@ -524,33 +564,87 @@ function stripDeletedFlag(row: Record<string, unknown>): Record<string, unknown>
   return { ...copy, syncStatus: 'synced' };
 }
 
+function mapLocalHousehold(matched: HouseholdRow) {
+  return {
+    householdId: matched.id,
+    householdName: matched.name,
+    defaultCurrency: (matched.defaultCurrency === 'USD' ? 'USD' : 'CAD') as 'CAD' | 'USD',
+    distanceUnit: (matched.distanceUnit === 'mi' ? 'mi' : 'km') as 'km' | 'mi',
+    volumeUnit: (matched.volumeUnit === 'gal' ? 'gal' : 'L') as 'L' | 'gal',
+  };
+}
+
+async function verifyLocalPinAndAutoUpgrade(rawPin: string): Promise<HouseholdRow | null> {
+  const trimmedPin = rawPin.trim();
+  if (!trimmedPin) return null;
+  const store = await readStore();
+  for (const household of store.households) {
+    const check = await verifyPinAgainstHash(trimmedPin, household.pinHash);
+    if (check.valid) {
+      if (check.needsUpgrade) {
+        try {
+          const upgradedHash = await hashPinPbkdf2(trimmedPin);
+          const now = new Date().toISOString();
+          await withStoreLock(async () => {
+            const fresh = await readStore();
+            fresh.households = fresh.households.map((h) =>
+              h.id === household.id ? { ...h, pinHash: upgradedHash, updatedAt: now } : h
+            );
+            await writeStore(fresh);
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
+      return household;
+    }
+  }
+  return null;
+}
+
 async function requireHouseholdAuth(
   req: AuthedRequest,
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  // 1. Check signed HttpOnly session cookie first
+  const cookies = parseCookieHeader(req.header('Cookie'));
+  const sessionToken = cookies[SESSION_COOKIE_NAME];
+  if (sessionToken) {
+    const secret = resolveSessionSecret(process.env.SESSION_SECRET);
+    const verified = await verifySessionToken(sessionToken, secret);
+    if (verified.valid) {
+      const expectedHost = req.header('X-Forwarded-Host') || req.header('Host') || null;
+      if (!verifySameOriginHeader(req.method, req.header('Origin') || null, expectedHost)) {
+        res.status(403).json({ error: 'Cross-origin request rejected.' });
+        return;
+      }
+      const store = await readStore();
+      const matched = store.households.find((h) => h.id === verified.householdId);
+      if (matched) {
+        req.household = mapLocalHousehold(matched);
+        req.authMethod = 'cookie';
+        next();
+        return;
+      }
+    }
+  }
+
+  // 2. Temporary fallback: X-Household-Pin header for cached clients
   const rawPin = req.header('X-Household-Pin')?.trim();
   if (!rawPin) {
-    res.status(401).json({ error: 'Missing X-Household-Pin header.' });
+    res.status(401).json({ error: 'Authentication required. Sign in with your Household PIN.' });
     return;
   }
 
-  const pinHash = sha256Hex(rawPin);
-  const store = await readStore();
-  const matched = store.households.find((h) => h.pinHash === pinHash);
-
+  const matched = await verifyLocalPinAndAutoUpgrade(rawPin);
   if (!matched) {
     res.status(401).json({ error: 'Invalid household PIN.' });
     return;
   }
 
-  req.household = {
-    householdId: matched.id,
-    householdName: matched.name,
-    defaultCurrency: matched.defaultCurrency === 'USD' ? 'USD' : 'CAD',
-    distanceUnit: matched.distanceUnit === 'mi' ? 'mi' : 'km',
-    volumeUnit: matched.volumeUnit === 'gal' ? 'gal' : 'L',
-  };
+  req.household = mapLocalHousehold(matched);
+  req.authMethod = 'pin';
   next();
 }
 
@@ -603,13 +697,16 @@ async function startServer() {
       return;
     }
 
-    const pinHash = sha256Hex(pin);
     try {
       const created = await withStoreLock(async () => {
         const store = await readStore();
-        if (store.households.some((h) => h.pinHash === pinHash)) {
-          throw new Error('PIN_TAKEN');
+        for (const existing of store.households) {
+          const check = await verifyPinAgainstHash(pin, existing.pinHash);
+          if (check.valid) {
+            throw new Error('PIN_TAKEN');
+          }
         }
+        const pinHash = await hashPinPbkdf2(pin);
         const household: HouseholdRow = {
           id: crypto.randomUUID(),
           name,
@@ -621,9 +718,14 @@ async function startServer() {
         return household;
       });
 
+      const secret = resolveSessionSecret(process.env.SESSION_SECRET);
+      const token = await signSessionToken(created.id, secret);
+      res.setHeader('Set-Cookie', buildSessionSetCookie(token, getExpressCookieOptions(req)));
+
       res.status(201).json({
         householdId: created.id,
         householdName: created.name,
+        sessionActive: true,
       });
     } catch (err) {
       if (err instanceof Error && err.message === 'PIN_TAKEN') {
@@ -634,15 +736,88 @@ async function startServer() {
     }
   });
 
-  // --- /api/auth/verify ---
-  app.get('/api/auth/verify', requireHouseholdAuth, (req: AuthedRequest, res) => {
-    res.json({
-      householdId: req.household!.householdId,
-      householdName: req.household!.householdName,
-      defaultCurrency: req.household!.defaultCurrency,
-      distanceUnit: req.household!.distanceUnit,
-      volumeUnit: req.household!.volumeUnit,
+  // --- /api/auth/verify & /api/auth/logout ---
+  app.post('/api/auth/verify', async (req, res) => {
+    const clientIp = getExpressClientIp(req);
+    const rateCheck = localAuthRateLimiter.check(clientIp);
+    if (rateCheck.blocked) {
+      res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
+      res.status(429).json({
+        error: `Too many invalid PIN attempts. Please wait ${rateCheck.retryAfterSec} seconds and try again.`,
+        retryAfter: rateCheck.retryAfterSec,
+      });
+      return;
+    }
+
+    const rawPin = String(req.header('X-Household-Pin') || req.body?.pin || '').trim();
+    if (!rawPin) {
+      res.status(400).json({ error: 'Household PIN is required.' });
+      return;
+    }
+
+    const matched = await verifyLocalPinAndAutoUpgrade(rawPin);
+    if (!matched) {
+      const failure = localAuthRateLimiter.recordFailure(clientIp);
+      if (failure.blocked) {
+        res.setHeader('Retry-After', String(failure.retryAfterSec));
+        res.status(429).json({
+          error: `Too many invalid PIN attempts. Please wait ${failure.retryAfterSec} seconds and try again.`,
+          retryAfter: failure.retryAfterSec,
+        });
+        return;
+      }
+      res.status(401).json({ error: 'Invalid household PIN.' });
+      return;
+    }
+
+    localAuthRateLimiter.recordSuccess(clientIp);
+    const info = mapLocalHousehold(matched);
+    const secret = resolveSessionSecret(process.env.SESSION_SECRET);
+    const token = await signSessionToken(info.householdId, secret);
+    res.setHeader('Set-Cookie', buildSessionSetCookie(token, getExpressCookieOptions(req)));
+    res.json({ ...info, sessionActive: true });
+  });
+
+  app.get('/api/auth/verify', async (req: AuthedRequest, res) => {
+    const clientIp = getExpressClientIp(req);
+    const hasPinHeader = Boolean(req.header('X-Household-Pin')?.trim());
+    if (hasPinHeader) {
+      const rateCheck = localAuthRateLimiter.check(clientIp);
+      if (rateCheck.blocked) {
+        res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
+        res.status(429).json({
+          error: `Too many invalid PIN attempts. Please wait ${rateCheck.retryAfterSec} seconds and try again.`,
+          retryAfter: rateCheck.retryAfterSec,
+        });
+        return;
+      }
+    }
+
+    await requireHouseholdAuth(req, res, async () => {
+      if (hasPinHeader) localAuthRateLimiter.recordSuccess(clientIp);
+      if (req.authMethod === 'pin') {
+        const secret = resolveSessionSecret(process.env.SESSION_SECRET);
+        const token = await signSessionToken(req.household!.householdId, secret);
+        res.setHeader('Set-Cookie', buildSessionSetCookie(token, getExpressCookieOptions(req)));
+      }
+      res.json({
+        householdId: req.household!.householdId,
+        householdName: req.household!.householdName,
+        defaultCurrency: req.household!.defaultCurrency,
+        distanceUnit: req.household!.distanceUnit,
+        volumeUnit: req.household!.volumeUnit,
+        sessionActive: true,
+      });
     });
+
+    if (res.statusCode === 401 && hasPinHeader) {
+      localAuthRateLimiter.recordFailure(clientIp);
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    res.setHeader('Set-Cookie', buildClearSessionCookie(getExpressCookieOptions(req)));
+    res.json({ ok: true });
   });
 
   app.patch('/api/auth/verify', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -688,9 +863,19 @@ async function startServer() {
 
   // --- /api/vehicles ---
   app.get('/api/vehicles', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const updatedAfterCheck = parseUpdatedAfterParam(
+      typeof req.query.updatedAfter === 'string' ? req.query.updatedAfter : null
+    );
+    if (!updatedAfterCheck.valid) {
+      res.status(400).json({ error: updatedAfterCheck.error });
+      return;
+    }
+    const serverTime = new Date().toISOString();
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const rows = store.vehicles.filter((v) => v.householdId === householdId);
+    const rows = store.vehicles.filter(
+      (v) => v.householdId === householdId && matchesDeltaRow(v, updatedAfterCheck.value)
+    );
     const records = rows
       .filter((v) => !v.deletedAt)
       .sort((a, b) => {
@@ -714,7 +899,7 @@ async function startServer() {
         return clean;
       });
     const deletedIds = rows.filter((v) => Boolean(v.deletedAt)).map((v) => String(v.id));
-    res.json({ records, deletedIds });
+    res.json({ records, deletedIds, serverTime });
   });
 
   app.post('/api/vehicles', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -962,15 +1147,25 @@ async function startServer() {
 
   // --- /api/trips ---
   app.get('/api/trips', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const updatedAfterCheck = parseUpdatedAfterParam(
+      typeof req.query.updatedAfter === 'string' ? req.query.updatedAfter : null
+    );
+    if (!updatedAfterCheck.valid) {
+      res.status(400).json({ error: updatedAfterCheck.error });
+      return;
+    }
+    const serverTime = new Date().toISOString();
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const rows = store.trips.filter((t) => t.householdId === householdId);
+    const rows = store.trips.filter(
+      (t) => t.householdId === householdId && matchesDeltaRow(t, updatedAfterCheck.value)
+    );
     const records = rows
       .filter((t) => !t.deletedAt)
       .sort((a, b) => String(b.startDate || '').localeCompare(String(a.startDate || '')))
       .map(stripDeletedFlag);
     const deletedIds = rows.filter((t) => Boolean(t.deletedAt)).map((t) => String(t.id));
-    res.json({ records, deletedIds });
+    res.json({ records, deletedIds, serverTime });
   });
 
   app.post('/api/trips', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -1124,9 +1319,19 @@ async function startServer() {
 
   // --- /api/expenses ---
   app.get('/api/expenses', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const updatedAfterCheck = parseUpdatedAfterParam(
+      typeof req.query.updatedAfter === 'string' ? req.query.updatedAfter : null
+    );
+    if (!updatedAfterCheck.valid) {
+      res.status(400).json({ error: updatedAfterCheck.error });
+      return;
+    }
+    const serverTime = new Date().toISOString();
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const rows = store.expenses.filter((e) => e.householdId === householdId);
+    const rows = store.expenses.filter(
+      (e) => e.householdId === householdId && matchesDeltaRow(e, updatedAfterCheck.value)
+    );
     const records = rows
       .filter((e) => !e.deletedAt)
       .sort((a, b) => {
@@ -1149,7 +1354,7 @@ async function startServer() {
           : {}),
       }));
     const deletedIds = rows.filter((e) => Boolean(e.deletedAt)).map((e) => String(e.id));
-    res.json({ records, deletedIds });
+    res.json({ records, deletedIds, serverTime });
   });
 
   app.post('/api/expenses', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -1405,10 +1610,22 @@ async function startServer() {
   };
 
   app.get('/api/tires', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const updatedAfterCheck = parseUpdatedAfterParam(
+      typeof req.query.updatedAfter === 'string' ? req.query.updatedAfter : null
+    );
+    if (!updatedAfterCheck.valid) {
+      res.status(400).json({ error: updatedAfterCheck.error });
+      return;
+    }
+    const serverTime = new Date().toISOString();
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const setRows = store.tireSets.filter((s) => s.householdId === householdId);
-    const eventRows = store.tireEvents.filter((ev) => ev.householdId === householdId);
+    const setRows = store.tireSets.filter(
+      (s) => s.householdId === householdId && matchesDeltaRow(s, updatedAfterCheck.value)
+    );
+    const eventRows = store.tireEvents.filter(
+      (ev) => ev.householdId === householdId && matchesDeltaRow(ev, updatedAfterCheck.value)
+    );
 
     const tireSets = setRows
       .filter((s) => !s.deletedAt)
@@ -1430,7 +1647,7 @@ async function startServer() {
       .filter((ev) => Boolean(ev.deletedAt))
       .map((ev) => String(ev.id));
 
-    res.json({ tireSets, tireEvents, deletedTireSetIds, deletedTireEventIds });
+    res.json({ tireSets, tireEvents, deletedTireSetIds, deletedTireEventIds, serverTime });
   });
 
   app.post('/api/tires', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -1709,9 +1926,19 @@ async function startServer() {
   };
 
   app.get('/api/maintenance-plans', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const updatedAfterCheck = parseUpdatedAfterParam(
+      typeof req.query.updatedAfter === 'string' ? req.query.updatedAfter : null
+    );
+    if (!updatedAfterCheck.valid) {
+      res.status(400).json({ error: updatedAfterCheck.error });
+      return;
+    }
+    const serverTime = new Date().toISOString();
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const rows = store.maintenancePlans.filter((p) => p.householdId === householdId);
+    const rows = store.maintenancePlans.filter(
+      (p) => p.householdId === householdId && matchesDeltaRow(p, updatedAfterCheck.value)
+    );
     const records = rows
       .filter((p) => !p.deletedAt)
       .sort((a, b) => {
@@ -1735,7 +1962,7 @@ async function startServer() {
         };
       });
     const deletedIds = rows.filter((p) => Boolean(p.deletedAt)).map((p) => String(p.id));
-    res.json({ records, deletedIds });
+    res.json({ records, deletedIds, serverTime });
   });
 
   app.post('/api/maintenance-plans', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -1924,9 +2151,19 @@ async function startServer() {
 
   // --- /api/issues ---
   app.get('/api/issues', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const updatedAfterCheck = parseUpdatedAfterParam(
+      typeof req.query.updatedAfter === 'string' ? req.query.updatedAfter : null
+    );
+    if (!updatedAfterCheck.valid) {
+      res.status(400).json({ error: updatedAfterCheck.error });
+      return;
+    }
+    const serverTime = new Date().toISOString();
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const rows = store.vehicleIssues.filter((iss) => iss.householdId === householdId);
+    const rows = store.vehicleIssues.filter(
+      (iss) => iss.householdId === householdId && matchesDeltaRow(iss, updatedAfterCheck.value)
+    );
     const records = rows
       .filter((iss) => !iss.deletedAt)
       .sort((a, b) => {
@@ -1936,7 +2173,7 @@ async function startServer() {
       })
       .map(stripDeletedFlag);
     const deletedIds = rows.filter((iss) => Boolean(iss.deletedAt)).map((iss) => String(iss.id));
-    res.json({ records, deletedIds });
+    res.json({ records, deletedIds, serverTime });
   });
 
   app.post('/api/issues', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -2143,10 +2380,22 @@ async function startServer() {
 
   // --- /api/checklists (Templates & Inspection Runs) ---
   app.get('/api/checklists', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const updatedAfterCheck = parseUpdatedAfterParam(
+      typeof req.query.updatedAfter === 'string' ? req.query.updatedAfter : null
+    );
+    if (!updatedAfterCheck.valid) {
+      res.status(400).json({ error: updatedAfterCheck.error });
+      return;
+    }
+    const serverTime = new Date().toISOString();
     const store = await readStore();
     const householdId = req.household!.householdId;
-    const tplRows = store.checklistTemplates.filter((t) => t.householdId === householdId);
-    const runRows = store.checklistRuns.filter((r) => r.householdId === householdId);
+    const tplRows = store.checklistTemplates.filter(
+      (t) => t.householdId === householdId && matchesDeltaRow(t, updatedAfterCheck.value)
+    );
+    const runRows = store.checklistRuns.filter(
+      (r) => r.householdId === householdId && matchesDeltaRow(r, updatedAfterCheck.value)
+    );
 
     const templates = tplRows
       .filter((t) => !t.deletedAt)
@@ -2165,7 +2414,7 @@ async function startServer() {
       .map(stripDeletedFlag);
     const deletedRunIds = runRows.filter((r) => Boolean(r.deletedAt)).map((r) => String(r.id));
 
-    res.json({ templates, runs, deletedTemplateIds, deletedRunIds });
+    res.json({ templates, runs, deletedTemplateIds, deletedRunIds, serverTime });
   });
 
   app.post('/api/checklists', requireHouseholdAuth, async (req: AuthedRequest, res) => {
@@ -2409,10 +2658,27 @@ async function startServer() {
     res.json({ deletedKind: kind, deletedId: id });
   });
 
+  const rejectOversizedUpload =
+    (maxBytes: number, message: string) => (req: Request, res: Response, next: NextFunction) => {
+      const contentLengthHeader = req.header('Content-Length');
+      if (contentLengthHeader) {
+        const contentLength = Number(contentLengthHeader);
+        if (Number.isFinite(contentLength) && contentLength > maxBytes + MULTIPART_OVERHEAD_BYTES) {
+          res.status(413).json({ error: message });
+          return;
+        }
+      }
+      next();
+    };
+
   // --- /api/receipts (Polymorphic R2 Attachments CRUD) ---
   app.post(
     '/api/receipts',
     requireHouseholdAuth,
+    rejectOversizedUpload(
+      MAX_VIDEO_BYTES,
+      'Uploaded payload exceeds the maximum allowed file size.'
+    ),
     upload.single('file'),
     async (req: AuthedRequest, res) => {
       const file = req.file;
@@ -2437,27 +2703,25 @@ async function startServer() {
         return;
       }
 
-      const mimeType = (file.mimetype || '').toLowerCase();
-      const isVideo = Boolean(ALLOWED_VIDEO_MIME[mimeType]);
-      const ext =
-        ALLOWED_MIME[mimeType] ||
-        (entityType === 'issue' ? ALLOWED_VIDEO_MIME[mimeType] : undefined);
-      if (!ext) {
-        res.status(400).json({
-          error:
-            entityType === 'issue'
-              ? 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF, MP4, MOV, or WebM.'
-              : 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF.',
-        });
+      if (file.size === 0) {
+        res.status(400).json({ error: 'Uploaded file cannot be empty.' });
         return;
       }
 
-      const maxAllowedBytes = isVideo ? MAX_VIDEO_BYTES : MAX_RECEIPT_BYTES;
-      if (file.size === 0 || file.size > maxAllowedBytes) {
+      const validation = validateUploadFile(file.mimetype, file.buffer.subarray(0, 16), {
+        allowVideo: entityType === 'issue',
+      });
+      if (!validation.valid) {
+        res.status(415).json({ error: validation.error });
+        return;
+      }
+
+      const maxAllowedBytes = validation.isVideo ? MAX_VIDEO_BYTES : MAX_RECEIPT_BYTES;
+      if (file.size > maxAllowedBytes) {
         res.status(413).json({
-          error: isVideo
-            ? 'Video attachment must be between 1 byte and 25 MB.'
-            : 'Photo or PDF attachment must be between 1 byte and 15 MB.',
+          error: validation.isVideo
+            ? 'Video attachment exceeds the 25 MB maximum limit.'
+            : 'Receipt or photo attachment exceeds the 10 MB maximum limit.',
         });
         return;
       }
@@ -2489,11 +2753,9 @@ async function startServer() {
       const attachmentId = isValidId(rawAttachmentId) ? rawAttachmentId : crypto.randomUUID();
       const yearMatch = rawDate.match(/^(\d{4})-\d{2}-\d{2}$/);
       const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
-      const r2Key = `receipts/${householdId}/${year}/${entityId}/${attachmentId}.${ext}`;
-      const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType;
-      const safeFileName = (file.originalname || `attachment.${ext}`)
-        .replace(/[^a-zA-Z0-9._ -]/g, '_')
-        .slice(0, 120);
+      const r2Key = `receipts/${householdId}/${year}/${entityId}/${attachmentId}.${validation.ext}`;
+      const normalizedMime = validation.normalizedMime;
+      const safeFileName = sanitizeFilename(file.originalname, validation.ext);
       const now = new Date().toISOString();
 
       const targetPath = resolveReceiptFilePath(r2Key, householdId);
@@ -2543,6 +2805,14 @@ async function startServer() {
     const store = await readStore();
 
     if (String(req.query.list || '') === '1') {
+      const updatedAfterCheck = parseUpdatedAfterParam(
+        typeof req.query.updatedAfter === 'string' ? req.query.updatedAfter : null
+      );
+      if (!updatedAfterCheck.valid) {
+        res.status(400).json({ error: updatedAfterCheck.error });
+        return;
+      }
+      const serverTime = new Date().toISOString();
       const entityType = String(req.query.entityType || '');
       const entityId = String(req.query.entityId || '');
       const rows = store.attachments.filter((a) => {
@@ -2551,14 +2821,14 @@ async function startServer() {
           return false;
         }
         if (entityId && isValidId(entityId) && a.entityId !== entityId) return false;
-        return true;
+        return matchesDeltaRow(a, updatedAfterCheck.value);
       });
       const records = rows
         .filter((a) => !a.deletedAt)
         .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
         .map(stripDeletedFlag);
       const deletedIds = rows.filter((a) => Boolean(a.deletedAt)).map((a) => String(a.id));
-      res.json({ records, deletedIds });
+      res.json({ records, deletedIds, serverTime });
       return;
     }
 
@@ -2612,7 +2882,13 @@ async function startServer() {
 
     try {
       const bytes = await fs.readFile(targetPath);
-      res.setHeader('Content-Type', contentType || 'application/octet-stream');
+      const safeName = sanitizeFilename(
+        typeof row?.fileName === 'string' ? row.fileName : path.basename(targetPath),
+        'bin'
+      );
+      const resolvedMime = contentType || 'application/octet-stream';
+      res.setHeader('Content-Type', resolvedMime);
+      res.setHeader('Content-Disposition', buildContentDisposition(resolvedMime, safeName));
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, max-age=300');
       res.send(bytes);
@@ -2658,6 +2934,10 @@ async function startServer() {
   app.post(
     '/api/scan-receipt',
     requireHouseholdAuth,
+    rejectOversizedUpload(
+      MAX_SCAN_BYTES,
+      'Receipt file exceeds the 8 MB maximum limit for AI scanning.'
+    ),
     upload.single('file'),
     async (req: AuthedRequest, res) => {
       const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -2672,15 +2952,22 @@ async function startServer() {
         return;
       }
 
-      const mimeType = (file.mimetype || '').toLowerCase();
-      if (!ALLOWED_MIME[mimeType]) {
-        res.status(400).json({
-          error: 'Unsupported file type. Upload a JPEG, PNG, WebP, HEIC image, or PDF.',
+      if (file.size === 0) {
+        res.status(400).json({ error: 'Receipt file cannot be empty.' });
+        return;
+      }
+      if (file.size > MAX_SCAN_BYTES) {
+        res.status(413).json({
+          error: 'Receipt file exceeds the 8 MB maximum limit for AI scanning.',
         });
         return;
       }
-      if (file.size > MAX_RECEIPT_BYTES) {
-        res.status(413).json({ error: 'Receipt file exceeds the 15 MB maximum limit.' });
+
+      const validation = validateUploadFile(file.mimetype, file.buffer.subarray(0, 16), {
+        allowVideo: false,
+      });
+      if (!validation.valid) {
+        res.status(415).json({ error: validation.error });
         return;
       }
 
@@ -2700,7 +2987,7 @@ async function startServer() {
             parts: [
               {
                 inlineData: {
-                  mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+                  mimeType: validation.normalizedMime,
                   data: file.buffer.toString('base64'),
                 },
               },

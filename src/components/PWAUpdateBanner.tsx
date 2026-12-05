@@ -5,7 +5,7 @@ import { registerSW } from 'virtual:pwa-register';
 const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Check every 5 minutes while active
 const RELOAD_GUARD_KEY = 'rigstats_sw_last_reload_ts';
 
-export const PWAUpdateBanner: React.FC = () => {
+export const PWAUpdateBanner: React.FC = React.memo(() => {
   const [needRefresh, setNeedRefresh] = useState(false);
   const [applying, setApplying] = useState(false);
   const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
@@ -138,4 +138,5 @@ export const PWAUpdateBanner: React.FC = () => {
       )}
     </div>
   );
-};
+});
+PWAUpdateBanner.displayName = 'PWAUpdateBanner';

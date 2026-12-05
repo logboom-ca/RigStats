@@ -1,4 +1,4 @@
-import { isValidId, jsonResponse, requireHouseholdAuth } from './_auth';
+import { isValidId, jsonResponse, parseUpdatedAfterParam, requireHouseholdAuth } from './_auth';
 import type { PagesContext, SyncConflictRecord } from './_types';
 
 interface TireSetRow {
@@ -140,17 +140,37 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
   if ('response' in auth) return auth.response;
 
+  const url = new URL(context.request.url);
+  const updatedAfterCheck = parseUpdatedAfterParam(url.searchParams.get('updatedAfter'));
+  if (!updatedAfterCheck.valid) {
+    return jsonResponse({ error: updatedAfterCheck.error }, 400);
+  }
+
   const householdId = auth.household.householdId;
+  const serverTime = new Date().toISOString();
+  const after = updatedAfterCheck.value;
 
   const [setsRes, eventsRes] = await Promise.all([
-    context.env.DB.prepare('SELECT * FROM tire_sets WHERE householdId = ? ORDER BY name ASC')
-      .bind(householdId)
-      .all<TireSetRow>(),
-    context.env.DB.prepare(
-      'SELECT * FROM tire_events WHERE householdId = ? ORDER BY date DESC, time DESC, odometer DESC'
-    )
-      .bind(householdId)
-      .all<TireEventRow>(),
+    after
+      ? context.env.DB.prepare(
+          'SELECT * FROM tire_sets WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY name ASC'
+        )
+          .bind(householdId, after, after)
+          .all<TireSetRow>()
+      : context.env.DB.prepare('SELECT * FROM tire_sets WHERE householdId = ? ORDER BY name ASC')
+          .bind(householdId)
+          .all<TireSetRow>(),
+    after
+      ? context.env.DB.prepare(
+          'SELECT * FROM tire_events WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY date DESC, time DESC, odometer DESC'
+        )
+          .bind(householdId, after, after)
+          .all<TireEventRow>()
+      : context.env.DB.prepare(
+          'SELECT * FROM tire_events WHERE householdId = ? ORDER BY date DESC, time DESC, odometer DESC'
+        )
+          .bind(householdId)
+          .all<TireEventRow>(),
   ]);
 
   const tireSets = [];
@@ -167,7 +187,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     else tireEvents.push(mapTireEventRow(row));
   }
 
-  return jsonResponse({ tireSets, tireEvents, deletedTireSetIds, deletedTireEventIds });
+  return jsonResponse({ tireSets, tireEvents, deletedTireSetIds, deletedTireEventIds, serverTime });
 }
 
 export async function onRequestPost(context: PagesContext): Promise<Response> {

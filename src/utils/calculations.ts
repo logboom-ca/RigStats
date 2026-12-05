@@ -1947,9 +1947,24 @@ export function calculateTripStats(
   };
 }
 
-function escapeCsvCell(val: unknown): string {
-  const str = val === undefined || val === null ? '' : String(val);
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+const CSV_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+
+/**
+ * Neutralizes CSV formula-injection payloads (cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r`)
+ * by prefixing a single quote `'`, then applies RFC 4180 quoting when needed.
+ * Pure finite JavaScript numbers (e.g. negative GPS longitudes) are left unprefixed since
+ * numeric primitives cannot carry spreadsheet formula payloads.
+ */
+export function escapeCsvCell(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? String(val) : '';
+  }
+  let str = String(val);
+  if (CSV_FORMULA_PREFIX_RE.test(str)) {
+    str = `'${str}`;
+  }
+  if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;

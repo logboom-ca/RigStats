@@ -38,5 +38,8 @@ jobs:
       - name: TypeScript type-check
         run: bunx tsc --noEmit
 
+      - name: Run unit tests
+        run: bun run test
+
       - name: Production Vite build
         run: bun run build

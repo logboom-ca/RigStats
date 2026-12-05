@@ -321,8 +321,9 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
     try {
       const prepared = await prepareReceiptFile(rawFile);
 
-      // Can run AI scan when online and connected to a Household PIN
-      const canAiScan = mode === 'synced' && Boolean(profile.householdPin) && isOnline;
+      // Can run AI scan when online and connected to a Household session
+      const canAiScan =
+        mode === 'synced' && Boolean(profile.householdId || profile.householdPin) && isOnline;
 
       if (!canAiScan) {
         setReviewFile(prepared);
@@ -1056,7 +1057,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = ({
                 <span>Scan or Attach Receipt (Photo / PDF)</span>
               </div>
               <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                {mode === 'synced' && profile.householdPin && isOnline
+                {mode === 'synced' && (profile.householdId || profile.householdPin) && isOnline
                   ? 'AI Review & Approve'
                   : 'Offline / Manual Attach'}
               </span>

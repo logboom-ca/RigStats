@@ -31,7 +31,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useApp } from '../context/AppContext';
+import { useFleet } from '../context/FleetContext';
+import { useRecords } from '../context/RecordsContext';
+import { useDataLoading, useUiPreferences } from '../context/SyncContext';
 import {
   clearSentNotificationHistory,
   dispatchMaintenanceAlertsIfNeeded,
@@ -106,6 +108,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     trailers,
     activeVehicleId,
     activeVehicle,
+  } = useFleet();
+  const {
     trips,
     expenses,
     tireSets,
@@ -114,10 +118,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     vehicleIssues,
     checklistTemplates,
     checklistRuns,
-    dataLoading,
-    theme,
-    pushToast,
-  } = useApp();
+  } = useRecords();
+  const { theme, pushToast } = useUiPreferences();
+  const dataLoading = useDataLoading();
 
   const [chartMode, setChartMode] = useState<PrimaryChartMode>('economy');
 

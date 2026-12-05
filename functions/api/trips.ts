@@ -1,4 +1,4 @@
-import { isValidId, jsonResponse, requireHouseholdAuth } from './_auth';
+import { isValidId, jsonResponse, parseUpdatedAfterParam, requireHouseholdAuth } from './_auth';
 import type { PagesContext, SyncConflictRecord } from './_types';
 
 interface TripRow {
@@ -106,11 +106,22 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
   if ('response' in auth) return auth.response;
 
-  const { results } = await context.env.DB.prepare(
-    'SELECT * FROM trips WHERE householdId = ? ORDER BY startDate DESC, createdAt DESC'
-  )
-    .bind(auth.household.householdId)
-    .all<TripRow>();
+  const url = new URL(context.request.url);
+  const updatedAfterCheck = parseUpdatedAfterParam(url.searchParams.get('updatedAfter'));
+  if (!updatedAfterCheck.valid) {
+    return jsonResponse({ error: updatedAfterCheck.error }, 400);
+  }
+
+  const serverTime = new Date().toISOString();
+  const stmt = updatedAfterCheck.value
+    ? context.env.DB.prepare(
+        'SELECT * FROM trips WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY startDate DESC, createdAt DESC'
+      ).bind(auth.household.householdId, updatedAfterCheck.value, updatedAfterCheck.value)
+    : context.env.DB.prepare(
+        'SELECT * FROM trips WHERE householdId = ? ORDER BY startDate DESC, createdAt DESC'
+      ).bind(auth.household.householdId);
+
+  const { results } = await stmt.all<TripRow>();
 
   const records = [];
   const deletedIds: string[] = [];
@@ -123,7 +134,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     }
   }
 
-  return jsonResponse({ records, deletedIds });
+  return jsonResponse({ records, deletedIds, serverTime });
 }
 
 export async function onRequestPost(context: PagesContext): Promise<Response> {

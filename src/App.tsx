@@ -16,7 +16,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { useApp } from './context/AppContext';
+import { useFleet } from './context/FleetContext';
+import { useRecords } from './context/RecordsContext';
+import { useSync, useToasts } from './context/SyncContext';
 import type { QuickAddDefaults } from './components/QuickAddDrawer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ViewLoadingSkeleton } from './components/ViewLoadingSkeleton';
@@ -113,26 +115,108 @@ const RigStatsMark: React.FC = () => (
   </svg>
 );
 
+const SidebarDriverInfo: React.FC = React.memo(() => {
+  const { driverDisplayName, mode, profile } = useSync();
+  return (
+    <>
+      <p className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+        {driverDisplayName}
+      </p>
+      {mode === 'synced' && profile.householdName && (
+        <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+          {profile.householdName}
+        </p>
+      )}
+    </>
+  );
+});
+SidebarDriverInfo.displayName = 'SidebarDriverInfo';
+
+const ConflictBadge: React.FC = React.memo(() => {
+  const { syncConflicts } = useSync();
+  if (syncConflicts.length === 0) return null;
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#C96F43]/15 text-[#C96F43] text-[11px] font-semibold">
+      <AlertTriangle className="w-3.5 h-3.5" />
+      {syncConflicts.length}
+    </span>
+  );
+});
+ConflictBadge.displayName = 'ConflictBadge';
+
+const ConflictModalGate: React.FC = React.memo(() => {
+  const { syncConflicts } = useSync();
+  if (syncConflicts.length === 0) return null;
+  return (
+    <ErrorBoundary compact resetKey="conflict-modal">
+      <Suspense fallback={null}>
+        <ConflictResolutionModal />
+      </Suspense>
+    </ErrorBoundary>
+  );
+});
+ConflictModalGate.displayName = 'ConflictModalGate';
+
+const OfflineBanner: React.FC = React.memo(() => {
+  const { isOnline } = useSync();
+  if (isOnline) return null;
+  return (
+    <div className="print:hidden px-4 md:px-5 lg:px-8 py-2 bg-[#C96F43]/15 border-b border-[#C96F43]/30 flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+      <WifiOff className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+      <span>Offline Mode — Entries save locally and sync automatically once back online.</span>
+    </div>
+  );
+});
+OfflineBanner.displayName = 'OfflineBanner';
+
+const ToastStack: React.FC = React.memo(() => {
+  const { toasts, dismissToast } = useToasts();
+  if (toasts.length === 0) return null;
+  return (
+    <div
+      aria-live="polite"
+      className="fixed bottom-20 md:bottom-6 inset-x-3.5 sm:inset-x-auto sm:right-6 z-50 flex flex-col gap-2 sm:max-w-sm"
+    >
+      {toasts.map((toast) => (
+        <div
+          key={toast.id}
+          className={`flex items-center justify-between gap-3 rounded-lg px-4 py-3 text-xs font-medium shadow-md border ${
+            toast.variant === 'error'
+              ? 'bg-[#C96F43] text-white border-[#B05B32]'
+              : 'bg-[#181A18] dark:bg-[#F7F5F0] text-[#F2EFE9] dark:text-[#1A1D1A] border-[#343A35] dark:border-[#D4CEC2]'
+          }`}
+        >
+          <span>{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => dismissToast(toast.id)}
+            aria-label="Dismiss notification"
+            className="opacity-70 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+});
+ToastStack.displayName = 'ToastStack';
+
 export default function App() {
   const {
-    isOnline,
-    driverDisplayName,
-    profile,
-    mode,
     vehicles,
     motorizedVehicles,
     activeVehicle,
     activeVehicleId,
+    requestVehicleSwitch,
+  } = useFleet();
+  const {
     expenses,
     tireEvents,
     vehicleIssues,
     checklistTemplates,
     checklistRuns,
-    requestVehicleSwitch,
-    syncConflicts,
-    toasts,
-    dismissToast,
-  } = useApp();
+  } = useRecords();
 
   const [activeView, setActiveView] = useState<AppView>(getInitialAdaptiveView);
   const [issuesTargetVehicleId, setIssuesTargetVehicleId] = useState<string | null>(null);
@@ -376,14 +460,7 @@ export default function App() {
         <div className="hidden lg:block p-4 border-t border-[#D4CEC2] dark:border-[#343A35] space-y-3">
           <PWAInstallButton />
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-              {driverDisplayName}
-            </p>
-            {mode === 'synced' && profile.householdName && (
-              <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
-                {profile.householdName}
-              </p>
-            )}
+            <SidebarDriverInfo />
             <button
               type="button"
               onClick={openChangelog}
@@ -438,12 +515,7 @@ export default function App() {
 
           {/* Right Utilities: Sync Status + Fleet (mobile) + Settings + Primary Quick Add */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {syncConflicts.length > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#C96F43]/15 text-[#C96F43] text-[11px] font-semibold">
-                <AlertTriangle className="w-3.5 h-3.5" />
-                {syncConflicts.length}
-              </span>
-            )}
+            <ConflictBadge />
 
             <SyncStatusBadge onClick={() => setActiveView('settings')} />
 
@@ -494,12 +566,7 @@ export default function App() {
         </header>
 
         {/* Non-Intrusive Offline Banner */}
-        {!isOnline && (
-          <div className="print:hidden px-4 md:px-5 lg:px-8 py-2 bg-[#C96F43]/15 border-b border-[#C96F43]/30 flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
-            <WifiOff className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-            <span>Offline Mode — Entries save locally and sync automatically once back online.</span>
-          </div>
-        )}
+        <OfflineBanner />
 
         {/* Active View Viewport */}
         <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10 print:max-w-none print:p-0">
@@ -600,13 +667,7 @@ export default function App() {
       <VehicleSwitchModal />
 
       {/* Optimistic Concurrency Version Conflict Modal */}
-      {syncConflicts.length > 0 && (
-        <ErrorBoundary compact resetKey="conflict-modal">
-          <Suspense fallback={null}>
-            <ConflictResolutionModal />
-          </Suspense>
-        </ErrorBoundary>
-      )}
+      <ConflictModalGate />
 
       {/* Version History & Changelog Modal */}
       {changelogOpen && (
@@ -626,33 +687,7 @@ export default function App() {
       <MaintenanceNotificationManager onOpenReport={openVehicleReport} />
 
       {/* Toast Stack */}
-      {toasts.length > 0 && (
-        <div
-          aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 inset-x-3.5 sm:inset-x-auto sm:right-6 z-50 flex flex-col gap-2 sm:max-w-sm"
-        >
-          {toasts.map((toast) => (
-            <div
-              key={toast.id}
-              className={`flex items-center justify-between gap-3 rounded-lg px-4 py-3 text-xs font-medium shadow-md border ${
-                toast.variant === 'error'
-                  ? 'bg-[#C96F43] text-white border-[#B05B32]'
-                  : 'bg-[#181A18] dark:bg-[#F7F5F0] text-[#F2EFE9] dark:text-[#1A1D1A] border-[#343A35] dark:border-[#D4CEC2]'
-              }`}
-            >
-              <span>{toast.text}</span>
-              <button
-                type="button"
-                onClick={() => dismissToast(toast.id)}
-                aria-label="Dismiss notification"
-                className="opacity-70 hover:opacity-100"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      <ToastStack />
     </div>
   );
 }

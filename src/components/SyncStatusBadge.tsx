@@ -1,13 +1,13 @@
 import React from 'react';
 import { Cloud, CloudOff, Database, RefreshCw } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useSync } from '../context/SyncContext';
 
 interface SyncStatusBadgeProps {
   onClick?: () => void;
 }
 
 export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({ onClick }) => {
-  const { mode, profile, isOnline, isSyncing, pendingCount, syncNow } = useApp();
+  const { mode, profile, isOnline, isSyncing, pendingCount, syncNow } = useSync();
 
   if (mode === 'demo') {
     return (
@@ -23,7 +23,7 @@ export const SyncStatusBadge: React.FC<SyncStatusBadgeProps> = ({ onClick }) => 
     );
   }
 
-  if (!profile.householdPin) {
+  if (!profile.householdId && !profile.householdPin) {
     return (
       <button
         type="button"

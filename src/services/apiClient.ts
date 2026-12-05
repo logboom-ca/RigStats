@@ -19,11 +19,13 @@ import type {
 export class ApiError extends Error {
   status: number;
   conflicts?: SyncConflict[];
-  constructor(message: string, status: number, conflicts?: SyncConflict[]) {
+  retryAfter?: number;
+  constructor(message: string, status: number, conflicts?: SyncConflict[], retryAfter?: number) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.conflicts = conflicts;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -35,12 +37,19 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
     // non-json response
   }
   if (!res.ok) {
+    const retryAfterHeader = res.headers.get('Retry-After');
+    const retryAfter =
+      typeof body?.retryAfter === 'number'
+        ? body.retryAfter
+        : retryAfterHeader && Number.isFinite(Number(retryAfterHeader))
+        ? Number(retryAfterHeader)
+        : undefined;
     const msg =
       (body && typeof body.error === 'string' && body.error) ||
       `Request failed with status ${res.status}`;
     const conflicts =
       body && Array.isArray(body.conflicts) ? (body.conflicts as SyncConflict[]) : undefined;
-    throw new ApiError(msg, res.status, conflicts);
+    throw new ApiError(msg, res.status, conflicts, retryAfter);
   }
   return (body ?? {}) as T;
 }
@@ -72,11 +81,23 @@ async function parseUpsertResponse(res: Response): Promise<RemoteUpsertResult> {
   };
 }
 
-function pinHeaders(pin: string, extra?: Record<string, string>): HeadersInit {
-  return {
-    'X-Household-Pin': pin.trim(),
-    ...(extra || {}),
-  };
+/**
+ * Builds request headers. When an HttpOnly session cookie is active (`pin` is empty),
+ * omits `X-Household-Pin` completely so the raw PIN is never transmitted on routine API calls.
+ */
+function authHeaders(pin?: string, extra?: Record<string, string>): HeadersInit {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const trimmed = (pin || '').trim();
+  if (trimmed) {
+    headers['X-Household-Pin'] = trimmed;
+  }
+  return headers;
+}
+
+function appendUpdatedAfter(path: string, updatedAfter?: string): string {
+  if (!updatedAfter || !updatedAfter.trim()) return path;
+  const separator = path.includes('?') ? '&' : '?';
+  return `${path}${separator}updatedAfter=${encodeURIComponent(updatedAfter.trim())}`;
 }
 
 export interface VerifiedHouseholdInfo {
@@ -85,14 +106,38 @@ export interface VerifiedHouseholdInfo {
   defaultCurrency?: 'CAD' | 'USD';
   distanceUnit?: 'km' | 'mi';
   volumeUnit?: 'L' | 'gal';
+  sessionActive?: boolean;
 }
 
-export async function verifyHouseholdPin(pin: string): Promise<VerifiedHouseholdInfo> {
+/**
+ * Authenticates via POST /api/auth/verify when a PIN is provided (issuing an HttpOnly
+ * signed session cookie and transparently upgrading legacy SHA-256 hashes to PBKDF2),
+ * or validates the active HttpOnly session cookie via GET /api/auth/verify when omitted.
+ */
+export async function verifyHouseholdPin(pin?: string): Promise<VerifiedHouseholdInfo> {
+  const trimmed = (pin || '').trim();
+  if (trimmed) {
+    const res = await fetch('/api/auth/verify', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: trimmed }),
+    });
+    return parseJsonOrThrow<VerifiedHouseholdInfo>(res);
+  }
+
   const res = await fetch('/api/auth/verify', {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
   });
   return parseJsonOrThrow<VerifiedHouseholdInfo>(res);
+}
+
+export async function logoutHouseholdSession(): Promise<void> {
+  await fetch('/api/auth/logout', {
+    method: 'POST',
+    credentials: 'include',
+  });
 }
 
 export async function updateHouseholdPreferencesRemote(
@@ -105,7 +150,8 @@ export async function updateHouseholdPreferencesRemote(
 ): Promise<VerifiedHouseholdInfo> {
   const res = await fetch('/api/auth/verify', {
     method: 'PATCH',
-    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify(prefs),
   });
   return parseJsonOrThrow<VerifiedHouseholdInfo>(res);
@@ -116,7 +162,10 @@ export async function checkLocalBootstrapStatus(): Promise<{
   hasHouseholds: boolean;
 }> {
   try {
-    const res = await fetch('/api/auth/bootstrap-status', { method: 'GET' });
+    const res = await fetch('/api/auth/bootstrap-status', {
+      method: 'GET',
+      credentials: 'include',
+    });
     if (!res.ok) return { supported: false, hasHouseholds: true };
     const data = (await res.json()) as { supported?: boolean; hasHouseholds?: boolean };
     return {
@@ -131,25 +180,37 @@ export async function checkLocalBootstrapStatus(): Promise<{
 export async function createLocalPreviewHousehold(
   householdName: string,
   pin: string
-): Promise<{ householdId: string; householdName: string }> {
+): Promise<{ householdId: string; householdName: string; sessionActive?: boolean }> {
   const res = await fetch('/api/auth/bootstrap', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ householdName, pin }),
   });
-  return parseJsonOrThrow<{ householdId: string; householdName: string }>(res);
+  return parseJsonOrThrow<{ householdId: string; householdName: string; sessionActive?: boolean }>(
+    res
+  );
 }
 
 // --- Vehicles (Motorized Vehicles & Trailers) ---
-export async function fetchVehiclesRemote(pin: string): Promise<RemoteFetchResult<Vehicle>> {
-  const res = await fetch('/api/vehicles', {
+export async function fetchVehiclesRemote(
+  pin: string,
+  updatedAfter?: string
+): Promise<RemoteFetchResult<Vehicle> & { serverTime?: string }> {
+  const res = await fetch(appendUpdatedAfter('/api/vehicles', updatedAfter), {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
-  const data = await parseJsonOrThrow<{ records?: Vehicle[]; deletedIds?: string[] }>(res);
+  const data = await parseJsonOrThrow<{
+    records?: Vehicle[];
+    deletedIds?: string[];
+    serverTime?: string;
+  }>(res);
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+    serverTime: typeof data.serverTime === 'string' ? data.serverTime : undefined,
   };
 }
 
@@ -161,7 +222,8 @@ export async function upsertVehiclesRemote(
   if (records.length === 0) return { syncedIds: [], updatedVersions: {}, conflicts: [] };
   const res = await fetch('/api/vehicles', {
     method: 'POST',
-    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
   return parseUpsertResponse(res);
@@ -170,21 +232,31 @@ export async function upsertVehiclesRemote(
 export async function deleteVehicleRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/vehicles?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
 
 // --- Trips ---
-export async function fetchTripsRemote(pin: string): Promise<RemoteFetchResult<Trip>> {
-  const res = await fetch('/api/trips', {
+export async function fetchTripsRemote(
+  pin: string,
+  updatedAfter?: string
+): Promise<RemoteFetchResult<Trip> & { serverTime?: string }> {
+  const res = await fetch(appendUpdatedAfter('/api/trips', updatedAfter), {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
-  const data = await parseJsonOrThrow<{ records?: Trip[]; deletedIds?: string[] }>(res);
+  const data = await parseJsonOrThrow<{
+    records?: Trip[];
+    deletedIds?: string[];
+    serverTime?: string;
+  }>(res);
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+    serverTime: typeof data.serverTime === 'string' ? data.serverTime : undefined,
   };
 }
 
@@ -196,7 +268,8 @@ export async function upsertTripsRemote(
   if (records.length === 0) return { syncedIds: [], updatedVersions: {}, conflicts: [] };
   const res = await fetch('/api/trips', {
     method: 'POST',
-    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
   return parseUpsertResponse(res);
@@ -205,21 +278,31 @@ export async function upsertTripsRemote(
 export async function deleteTripRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/trips?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
 
 // --- Expenses (joined with fuel_details) ---
-export async function fetchExpensesRemote(pin: string): Promise<RemoteFetchResult<Expense>> {
-  const res = await fetch('/api/expenses', {
+export async function fetchExpensesRemote(
+  pin: string,
+  updatedAfter?: string
+): Promise<RemoteFetchResult<Expense> & { serverTime?: string }> {
+  const res = await fetch(appendUpdatedAfter('/api/expenses', updatedAfter), {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
-  const data = await parseJsonOrThrow<{ records?: Expense[]; deletedIds?: string[] }>(res);
+  const data = await parseJsonOrThrow<{
+    records?: Expense[];
+    deletedIds?: string[];
+    serverTime?: string;
+  }>(res);
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+    serverTime: typeof data.serverTime === 'string' ? data.serverTime : undefined,
   };
 }
 
@@ -231,7 +314,8 @@ export async function upsertExpensesRemote(
   if (records.length === 0) return { syncedIds: [], updatedVersions: {}, conflicts: [] };
   const res = await fetch('/api/expenses', {
     method: 'POST',
-    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
   return parseUpsertResponse(res);
@@ -240,33 +324,41 @@ export async function upsertExpensesRemote(
 export async function deleteExpenseRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/expenses?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
 
 // --- Tires (Sets & Mount/Remove/Rotation Events) ---
-export async function fetchTiresRemote(pin: string): Promise<{
+export async function fetchTiresRemote(
+  pin: string,
+  updatedAfter?: string
+): Promise<{
   tireSets: TireSet[];
   tireEvents: TireEvent[];
   deletedTireSetIds: string[];
   deletedTireEventIds: string[];
+  serverTime?: string;
 }> {
-  const res = await fetch('/api/tires', {
+  const res = await fetch(appendUpdatedAfter('/api/tires', updatedAfter), {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   const data = await parseJsonOrThrow<{
     tireSets?: TireSet[];
     tireEvents?: TireEvent[];
     deletedTireSetIds?: string[];
     deletedTireEventIds?: string[];
+    serverTime?: string;
   }>(res);
   return {
     tireSets: Array.isArray(data.tireSets) ? data.tireSets : [],
     tireEvents: Array.isArray(data.tireEvents) ? data.tireEvents : [],
     deletedTireSetIds: Array.isArray(data.deletedTireSetIds) ? data.deletedTireSetIds : [],
     deletedTireEventIds: Array.isArray(data.deletedTireEventIds) ? data.deletedTireEventIds : [],
+    serverTime: typeof data.serverTime === 'string' ? data.serverTime : undefined,
   };
 }
 
@@ -293,7 +385,8 @@ export async function upsertTiresRemote(
   }
   const res = await fetch('/api/tires', {
     method: 'POST',
-    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       tireSets: sets,
       tireEvents: events,
@@ -330,7 +423,8 @@ export async function upsertTiresRemote(
 export async function deleteTireSetRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/tires?kind=set&id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
@@ -338,26 +432,31 @@ export async function deleteTireSetRemote(pin: string, id: string): Promise<void
 export async function deleteTireEventRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/tires?kind=event&id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
 
 // --- Manufacturer Maintenance Plans ---
 export async function fetchMaintenancePlansRemote(
-  pin: string
-): Promise<RemoteFetchResult<MaintenancePlanItem>> {
-  const res = await fetch('/api/maintenance-plans', {
+  pin: string,
+  updatedAfter?: string
+): Promise<RemoteFetchResult<MaintenancePlanItem> & { serverTime?: string }> {
+  const res = await fetch(appendUpdatedAfter('/api/maintenance-plans', updatedAfter), {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   const data = await parseJsonOrThrow<{
     records?: MaintenancePlanItem[];
     deletedIds?: string[];
+    serverTime?: string;
   }>(res);
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+    serverTime: typeof data.serverTime === 'string' ? data.serverTime : undefined,
   };
 }
 
@@ -369,7 +468,8 @@ export async function upsertMaintenancePlansRemote(
   if (records.length === 0) return { syncedIds: [], updatedVersions: {}, conflicts: [] };
   const res = await fetch('/api/maintenance-plans', {
     method: 'POST',
-    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
   return parseUpsertResponse(res);
@@ -378,26 +478,31 @@ export async function upsertMaintenancePlansRemote(
 export async function deleteMaintenancePlanRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/maintenance-plans?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
 
 // --- Vehicle & Trailer Issues / Snag Tracking ---
 export async function fetchVehicleIssuesRemote(
-  pin: string
-): Promise<RemoteFetchResult<VehicleIssue>> {
-  const res = await fetch('/api/issues', {
+  pin: string,
+  updatedAfter?: string
+): Promise<RemoteFetchResult<VehicleIssue> & { serverTime?: string }> {
+  const res = await fetch(appendUpdatedAfter('/api/issues', updatedAfter), {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   const data = await parseJsonOrThrow<{
     records?: VehicleIssue[];
     deletedIds?: string[];
+    serverTime?: string;
   }>(res);
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+    serverTime: typeof data.serverTime === 'string' ? data.serverTime : undefined,
   };
 }
 
@@ -409,7 +514,8 @@ export async function upsertVehicleIssuesRemote(
   if (records.length === 0) return { syncedIds: [], updatedVersions: {}, conflicts: [] };
   const res = await fetch('/api/issues', {
     method: 'POST',
-    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({ records, forceOverwriteIds }),
   });
   return parseUpsertResponse(res);
@@ -418,33 +524,41 @@ export async function upsertVehicleIssuesRemote(
 export async function deleteVehicleIssueRemote(pin: string, id: string): Promise<void> {
   const res = await fetch(`/api/issues?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
 
 // --- Inspection Checklists & Seasonal Reports ---
-export async function fetchChecklistsRemote(pin: string): Promise<{
+export async function fetchChecklistsRemote(
+  pin: string,
+  updatedAfter?: string
+): Promise<{
   templates: ChecklistTemplate[];
   runs: ChecklistRun[];
   deletedTemplateIds: string[];
   deletedRunIds: string[];
+  serverTime?: string;
 }> {
-  const res = await fetch('/api/checklists', {
+  const res = await fetch(appendUpdatedAfter('/api/checklists', updatedAfter), {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   const data = await parseJsonOrThrow<{
     templates?: ChecklistTemplate[];
     runs?: ChecklistRun[];
     deletedTemplateIds?: string[];
     deletedRunIds?: string[];
+    serverTime?: string;
   }>(res);
   return {
     templates: Array.isArray(data.templates) ? data.templates : [],
     runs: Array.isArray(data.runs) ? data.runs : [],
     deletedTemplateIds: Array.isArray(data.deletedTemplateIds) ? data.deletedTemplateIds : [],
     deletedRunIds: Array.isArray(data.deletedRunIds) ? data.deletedRunIds : [],
+    serverTime: typeof data.serverTime === 'string' ? data.serverTime : undefined,
   };
 }
 
@@ -475,7 +589,8 @@ export async function upsertChecklistsRemote(
   }
   const res = await fetch('/api/checklists', {
     method: 'POST',
-    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       templates,
       runs,
@@ -518,7 +633,8 @@ export async function deleteChecklistRemote(
 ): Promise<void> {
   const res = await fetch(`/api/checklists?kind=${kind}&id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
@@ -532,7 +648,8 @@ export async function scanReceiptRemote(
   form.append('file', file, file.name);
   const res = await fetch('/api/scan-receipt', {
     method: 'POST',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
     body: form,
   });
   const data = await parseJsonOrThrow<{ extracted: ScannedReceiptData }>(res);
@@ -541,19 +658,26 @@ export async function scanReceiptRemote(
 
 export async function fetchAttachmentsRemote(
   pin: string,
-  filter?: { entityType?: AttachmentEntityType; entityId?: string }
-): Promise<RemoteFetchResult<Attachment>> {
+  filter?: { entityType?: AttachmentEntityType; entityId?: string; updatedAfter?: string }
+): Promise<RemoteFetchResult<Attachment> & { serverTime?: string }> {
   const params = new URLSearchParams({ list: '1' });
   if (filter?.entityType) params.set('entityType', filter.entityType);
   if (filter?.entityId) params.set('entityId', filter.entityId);
+  if (filter?.updatedAfter) params.set('updatedAfter', filter.updatedAfter);
   const res = await fetch(`/api/receipts?${params.toString()}`, {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
-  const data = await parseJsonOrThrow<{ records?: Attachment[]; deletedIds?: string[] }>(res);
+  const data = await parseJsonOrThrow<{
+    records?: Attachment[];
+    deletedIds?: string[];
+    serverTime?: string;
+  }>(res);
   return {
     records: Array.isArray(data.records) ? data.records : [],
     deletedIds: Array.isArray(data.deletedIds) ? data.deletedIds : [],
+    serverTime: typeof data.serverTime === 'string' ? data.serverTime : undefined,
   };
 }
 
@@ -575,7 +699,8 @@ export async function uploadAttachmentRemote(
 
   const res = await fetch('/api/receipts', {
     method: 'POST',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
     body: form,
   });
   const data = await parseJsonOrThrow<{ attachment: Attachment }>(res);
@@ -588,7 +713,8 @@ export async function fetchAttachmentBlobRemote(
 ): Promise<{ blob: Blob; contentType: string }> {
   const res = await fetch(`/api/receipts?attachmentId=${encodeURIComponent(attachmentId)}`, {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   if (!res.ok) {
     await parseJsonOrThrow(res);
@@ -601,7 +727,8 @@ export async function fetchAttachmentBlobRemote(
 export async function deleteAttachmentRemote(pin: string, attachmentId: string): Promise<void> {
   const res = await fetch(`/api/receipts?id=${encodeURIComponent(attachmentId)}`, {
     method: 'DELETE',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   await parseJsonOrThrow(res);
 }
@@ -628,7 +755,8 @@ export async function fetchReceiptRemote(
 ): Promise<{ blob: Blob; contentType: string }> {
   const res = await fetch(`/api/receipts?expenseId=${encodeURIComponent(expenseId)}`, {
     method: 'GET',
-    headers: pinHeaders(pin),
+    credentials: 'include',
+    headers: authHeaders(pin),
   });
   if (!res.ok) {
     await parseJsonOrThrow(res);

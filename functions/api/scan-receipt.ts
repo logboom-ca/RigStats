@@ -1,10 +1,12 @@
 import {
-  ALLOWED_RECEIPT_MIME_TYPES,
   jsonResponse,
-  MAX_RECEIPT_BYTES,
+  MAX_SCAN_BYTES,
   requireHouseholdAuth,
+  validateUploadFile,
 } from './_auth';
 import type { PagesContext } from './_types';
+
+const MULTIPART_OVERHEAD_BYTES = 256 * 1024; // 256 KB allowance for multipart headers
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -50,6 +52,21 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     );
   }
 
+  // Pre-buffer Content-Length guard before reading multipart body into memory
+  const contentLengthHeader = context.request.headers.get('Content-Length');
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (
+      Number.isFinite(contentLength) &&
+      contentLength > MAX_SCAN_BYTES + MULTIPART_OVERHEAD_BYTES
+    ) {
+      return jsonResponse(
+        { error: 'Receipt file exceeds the 8 MB maximum limit for AI scanning.' },
+        413
+      );
+    }
+  }
+
   let formData: FormData;
   try {
     formData = await context.request.formData();
@@ -62,16 +79,23 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return jsonResponse({ error: 'No receipt file uploaded.' }, 400);
   }
 
-  if (file.size === 0 || file.size > MAX_RECEIPT_BYTES) {
-    return jsonResponse({ error: 'Receipt file must be between 1 byte and 15 MB.' }, 400);
+  if (file.size === 0) {
+    return jsonResponse({ error: 'Receipt file cannot be empty.' }, 400);
+  }
+  if (file.size > MAX_SCAN_BYTES) {
+    return jsonResponse(
+      { error: 'Receipt file exceeds the 8 MB maximum limit for AI scanning.' },
+      413
+    );
   }
 
-  const mimeType = (file.type || '').toLowerCase();
-  if (!ALLOWED_RECEIPT_MIME_TYPES[mimeType]) {
-    return jsonResponse(
-      { error: 'Unsupported file type. Upload a JPEG, PNG, WebP, HEIC image, or PDF.' },
-      400
-    );
+  // Validate both Content-Type and magic-byte signature before buffering full payload
+  const headerSlice = await file.slice(0, 16).arrayBuffer();
+  const validation = validateUploadFile(file.type, new Uint8Array(headerSlice), {
+    allowVideo: false,
+  });
+  if (!validation.valid) {
+    return jsonResponse({ error: validation.error }, 415);
   }
 
   const base64Data = arrayBufferToBase64(await file.arrayBuffer());
@@ -85,7 +109,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         parts: [
           {
             inline_data: {
-              mime_type: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+              mime_type: validation.normalizedMime,
               data: base64Data,
             },
           },

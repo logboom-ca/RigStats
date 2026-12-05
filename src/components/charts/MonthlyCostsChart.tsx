@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useApp } from '../../context/AppContext';
+import { useUiPreferences } from '../../context/SyncContext';
 import { formatCurrency } from '../../utils/calculations';
 import { CATEGORY_META, type MonthlyCostPoint } from '../../types';
 
@@ -21,7 +21,7 @@ export const MonthlyCostsChart: React.FC<MonthlyCostsChartProps> = ({
   data,
   amortizeCoverage,
 }) => {
-  const { theme } = useApp();
+  const { theme } = useUiPreferences();
 
   const gridColor = theme === 'dark' ? 'rgba(242,239,233,0.08)' : 'rgba(26,29,26,0.08)';
   const tickColor = theme === 'dark' ? '#9FA6A0' : '#555B55';

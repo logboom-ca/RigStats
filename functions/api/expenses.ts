@@ -1,4 +1,4 @@
-import { isValidId, jsonResponse, requireHouseholdAuth } from './_auth';
+import { isValidId, jsonResponse, parseUpdatedAfterParam, requireHouseholdAuth } from './_auth';
 import type { PagesContext, SyncConflictRecord } from './_types';
 
 interface ExpenseJoinRow {
@@ -173,13 +173,47 @@ const SELECT_EXPENSES_JOIN = `
   ORDER BY e.date DESC, e.createdAt DESC
 `;
 
+const SELECT_EXPENSES_JOIN_DELTA = `
+  SELECT
+    e.*,
+    fd.trailerId AS fdTrailerId,
+    fd.litres AS fdLitres,
+    fd.pricePerLitre AS fdPricePerLitre,
+    fd.pumpDiscountPerLitre AS fdPumpDiscountPerLitre,
+    fd.originalVolume AS fdOriginalVolume,
+    fd.originalVolumeUnit AS fdOriginalVolumeUnit,
+    fd.fuelGrade AS fdFuelGrade,
+    fd.isFullTank AS fdIsFullTank,
+    fd.missedFillUp AS fdMissedFillUp,
+    fd.towing AS fdTowing,
+    fd.isOffRoad AS fdIsOffRoad
+  FROM expenses e
+  LEFT JOIN fuel_details fd ON fd.expenseId = e.id
+  WHERE e.householdId = ?
+    AND (e.updatedAt > ? OR (e.deletedAt IS NOT NULL AND e.deletedAt > ?))
+  ORDER BY e.date DESC, e.createdAt DESC
+`;
+
 export async function onRequestGet(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
   if ('response' in auth) return auth.response;
 
-  const { results } = await context.env.DB.prepare(SELECT_EXPENSES_JOIN)
-    .bind(auth.household.householdId)
-    .all<ExpenseJoinRow>();
+  const url = new URL(context.request.url);
+  const updatedAfterCheck = parseUpdatedAfterParam(url.searchParams.get('updatedAfter'));
+  if (!updatedAfterCheck.valid) {
+    return jsonResponse({ error: updatedAfterCheck.error }, 400);
+  }
+
+  const serverTime = new Date().toISOString();
+  const stmt = updatedAfterCheck.value
+    ? context.env.DB.prepare(SELECT_EXPENSES_JOIN_DELTA).bind(
+        auth.household.householdId,
+        updatedAfterCheck.value,
+        updatedAfterCheck.value
+      )
+    : context.env.DB.prepare(SELECT_EXPENSES_JOIN).bind(auth.household.householdId);
+
+  const { results } = await stmt.all<ExpenseJoinRow>();
 
   const records = [];
   const deletedIds: string[] = [];
@@ -192,7 +226,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     }
   }
 
-  return jsonResponse({ records, deletedIds });
+  return jsonResponse({ records, deletedIds, serverTime });
 }
 
 export async function onRequestPost(context: PagesContext): Promise<Response> {

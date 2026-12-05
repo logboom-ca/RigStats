@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { useApp } from '../../context/AppContext';
+import { useUiPreferences } from '../../context/SyncContext';
 import { formatPricePerLitre } from '../../utils/calculations';
 import type { FuelEconomyPoint, Vehicle } from '../../types';
 
@@ -29,7 +29,7 @@ export const FuelEconomyChart: React.FC<FuelEconomyChartProps> = ({
   vehicles,
   showComparisonOverlay,
 }) => {
-  const { theme } = useApp();
+  const { theme } = useUiPreferences();
 
   const activeVehicles = useMemo(() => {
     const ids = new Set(points.map((p) => p.vehicleId));

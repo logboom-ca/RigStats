@@ -21,7 +21,8 @@ import {
   Trash2,
   Truck,
 } from 'lucide-react';
-import { useApp } from '../context/AppContext';
+import { useFleet } from '../context/FleetContext';
+import { useRecords } from '../context/RecordsContext';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import {
   exportExpensesToCsv,
@@ -43,19 +44,16 @@ type SortKey = 'date' | 'odometer' | 'totalCost' | 'type';
 type QuickFlagFilter = 'towing' | 'offRoad' | 'missed' | 'review' | 'usd';
 
 export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
+  const { vehicles, trailers, activeVehicleId, activeVehicle } = useFleet();
   const {
     expenses,
-    vehicles,
-    trailers,
-    activeVehicleId,
-    activeVehicle,
     trips,
     maintenancePlans,
     removeExpense,
     getEntityAttachments,
     deleteAttachment,
     exportHouseholdBackupJson,
-  } = useApp();
+  } = useRecords();
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<ExpenseType | 'all'>('all');

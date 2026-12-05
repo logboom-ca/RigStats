@@ -1,4 +1,4 @@
-import { isValidId, jsonResponse, requireHouseholdAuth } from './_auth';
+import { isValidId, jsonResponse, parseUpdatedAfterParam, requireHouseholdAuth } from './_auth';
 import type { PagesContext, SyncConflictRecord } from './_types';
 
 interface ChecklistTemplateRow {
@@ -205,18 +205,39 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
   if ('response' in auth) return auth.response;
 
+  const url = new URL(context.request.url);
+  const updatedAfterCheck = parseUpdatedAfterParam(url.searchParams.get('updatedAfter'));
+  if (!updatedAfterCheck.valid) {
+    return jsonResponse({ error: updatedAfterCheck.error }, 400);
+  }
+
   const householdId = auth.household.householdId;
+  const serverTime = new Date().toISOString();
+  const after = updatedAfterCheck.value;
+
   const [tplRes, runRes] = await Promise.all([
-    context.env.DB.prepare(
-      'SELECT * FROM checklist_templates WHERE householdId = ? ORDER BY title ASC'
-    )
-      .bind(householdId)
-      .all<ChecklistTemplateRow>(),
-    context.env.DB.prepare(
-      'SELECT * FROM checklist_runs WHERE householdId = ? ORDER BY startedDate DESC, createdAt DESC'
-    )
-      .bind(householdId)
-      .all<ChecklistRunRow>(),
+    after
+      ? context.env.DB.prepare(
+          'SELECT * FROM checklist_templates WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY title ASC'
+        )
+          .bind(householdId, after, after)
+          .all<ChecklistTemplateRow>()
+      : context.env.DB.prepare(
+          'SELECT * FROM checklist_templates WHERE householdId = ? ORDER BY title ASC'
+        )
+          .bind(householdId)
+          .all<ChecklistTemplateRow>(),
+    after
+      ? context.env.DB.prepare(
+          'SELECT * FROM checklist_runs WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY startedDate DESC, createdAt DESC'
+        )
+          .bind(householdId, after, after)
+          .all<ChecklistRunRow>()
+      : context.env.DB.prepare(
+          'SELECT * FROM checklist_runs WHERE householdId = ? ORDER BY startedDate DESC, createdAt DESC'
+        )
+          .bind(householdId)
+          .all<ChecklistRunRow>(),
   ]);
 
   const templates = [];
@@ -233,7 +254,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     else runs.push(mapRunRow(row));
   }
 
-  return jsonResponse({ templates, runs, deletedTemplateIds, deletedRunIds });
+  return jsonResponse({ templates, runs, deletedTemplateIds, deletedRunIds, serverTime });
 }
 
 export async function onRequestPost(context: PagesContext): Promise<Response> {
@@ -371,13 +392,13 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       ).bind(
         t.id,
         householdId,
-        vehicleId,
+        vehicleId ?? null,
         title,
         category,
         assetScope,
-        intervalMonths,
-        intervalKm,
-        dueMonth,
+        intervalMonths ?? null,
+        intervalKm ?? null,
+        dueMonth ?? null,
         itemsJson,
         isPreset,
         nextVersion,
@@ -474,8 +495,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         title,
         status,
         startedDate,
-        completedDate,
-        odometer,
+        completedDate ?? null,
+        odometer ?? null,
         resultsJson,
         notes,
         completedBy,

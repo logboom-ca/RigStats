@@ -1,11 +1,13 @@
 import {
-  ALLOWED_RECEIPT_MIME_TYPES,
-  ALLOWED_VIDEO_MIME_TYPES,
+  buildContentDisposition,
   isValidId,
   jsonResponse,
   MAX_RECEIPT_BYTES,
   MAX_VIDEO_BYTES,
+  parseUpdatedAfterParam,
   requireHouseholdAuth,
+  sanitizeFilename,
+  validateUploadFile,
 } from './_auth';
 import type { PagesContext } from './_types';
 
@@ -40,6 +42,8 @@ const ENTITY_TABLE_MAP: Record<string, string> = {
   checklist_run: 'checklist_runs',
 };
 
+const MULTIPART_OVERHEAD_BYTES = 512 * 1024; // 512 KB allowance for multipart boundaries & fields
+
 function mapAttachmentRow(row: AttachmentRow) {
   return {
     id: row.id,
@@ -60,6 +64,21 @@ function mapAttachmentRow(row: AttachmentRow) {
 export async function onRequestPost(context: PagesContext): Promise<Response> {
   const auth = await requireHouseholdAuth(context.request, context.env);
   if ('response' in auth) return auth.response;
+
+  // Pre-buffer Content-Length guard to reject oversized payloads before reading into memory
+  const contentLengthHeader = context.request.headers.get('Content-Length');
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (
+      Number.isFinite(contentLength) &&
+      contentLength > MAX_VIDEO_BYTES + MULTIPART_OVERHEAD_BYTES
+    ) {
+      return jsonResponse(
+        { error: 'Uploaded payload exceeds the maximum allowed file size.' },
+        413
+      );
+    }
+  }
 
   let formData: FormData;
   try {
@@ -90,32 +109,28 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return jsonResponse({ error: 'Valid entityId is required.' }, 400);
   }
 
-  const mimeType = (file.type || '').toLowerCase();
-  const isVideo = Boolean(ALLOWED_VIDEO_MIME_TYPES[mimeType]);
-  const ext =
-    ALLOWED_RECEIPT_MIME_TYPES[mimeType] ||
-    (rawEntityType === 'issue' ? ALLOWED_VIDEO_MIME_TYPES[mimeType] : undefined);
-  if (!ext) {
-    return jsonResponse(
-      {
-        error:
-          rawEntityType === 'issue'
-            ? 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF, MP4, MOV, or WebM.'
-            : 'Unsupported format. Allowed: JPEG, PNG, WebP, HEIC, PDF.',
-      },
-      400
-    );
+  if (file.size === 0) {
+    return jsonResponse({ error: 'Uploaded file cannot be empty.' }, 400);
   }
 
-  const maxAllowedBytes = isVideo ? MAX_VIDEO_BYTES : MAX_RECEIPT_BYTES;
-  if (file.size === 0 || file.size > maxAllowedBytes) {
+  // Validate declared Content-Type AND leading magic bytes (first 16 bytes)
+  const headerSlice = await file.slice(0, 16).arrayBuffer();
+  const validation = validateUploadFile(file.type, new Uint8Array(headerSlice), {
+    allowVideo: rawEntityType === 'issue',
+  });
+  if (!validation.valid) {
+    return jsonResponse({ error: validation.error }, 415);
+  }
+
+  const maxAllowedBytes = validation.isVideo ? MAX_VIDEO_BYTES : MAX_RECEIPT_BYTES;
+  if (file.size > maxAllowedBytes) {
     return jsonResponse(
       {
-        error: isVideo
-          ? 'Video attachment must be between 1 byte and 25 MB.'
-          : 'Photo or PDF attachment must be between 1 byte and 15 MB.',
+        error: validation.isVideo
+          ? 'Video attachment exceeds the 25 MB maximum limit.'
+          : 'Receipt or photo attachment exceeds the 10 MB maximum limit.',
       },
-      400
+      413
     );
   }
 
@@ -137,14 +152,16 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const attachmentId = isValidId(rawAttachmentId) ? rawAttachmentId : crypto.randomUUID();
   const yearMatch = typeof rawDate === 'string' ? rawDate.match(/^(\d{4})-\d{2}-\d{2}$/) : null;
   const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear());
-  const r2Key = `receipts/${householdId}/${year}/${entityId}/${attachmentId}.${ext}`;
-  const normalizedMime = mimeType === 'image/jpg' ? 'image/jpeg' : mimeType;
-  const safeFileName = (file.name || `attachment.${ext}`).replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120);
+  const r2Key = `receipts/${householdId}/${year}/${entityId}/${attachmentId}.${validation.ext}`;
+  const normalizedMime = validation.normalizedMime;
+  const safeFileName = sanitizeFilename(file.name, validation.ext);
+  const contentDisposition = buildContentDisposition(normalizedMime, safeFileName);
   const now = new Date().toISOString();
 
   await context.env.RECEIPTS_BUCKET.put(r2Key, file.stream(), {
     httpMetadata: {
       contentType: normalizedMime,
+      contentDisposition,
     },
   });
 
@@ -169,7 +186,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       r2Key,
       safeFileName,
       normalizedMime,
-      file.size,
+      file.size ?? null,
       now
     )
     .run();
@@ -203,6 +220,11 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
   const isList = url.searchParams.get('list') === '1';
 
   if (isList) {
+    const updatedAfterCheck = parseUpdatedAfterParam(url.searchParams.get('updatedAfter'));
+    if (!updatedAfterCheck.valid) {
+      return jsonResponse({ error: updatedAfterCheck.error }, 400);
+    }
+
     const entityType = url.searchParams.get('entityType');
     const entityId = url.searchParams.get('entityId');
     let query = 'SELECT * FROM attachments WHERE householdId = ?';
@@ -215,8 +237,13 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       query += ' AND entityId = ?';
       bindings.push(entityId);
     }
+    if (updatedAfterCheck.value) {
+      query += ' AND (createdAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?))';
+      bindings.push(updatedAfterCheck.value, updatedAfterCheck.value);
+    }
     query += ' ORDER BY createdAt DESC';
 
+    const serverTime = new Date().toISOString();
     const { results } = await context.env.DB.prepare(query)
       .bind(...bindings)
       .all<AttachmentRow>();
@@ -227,7 +254,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       if (row.deletedAt) deletedIds.push(row.id);
       else records.push(mapAttachmentRow(row));
     }
-    return jsonResponse({ records, deletedIds });
+    return jsonResponse({ records, deletedIds, serverTime });
   }
 
   const attachmentId = url.searchParams.get('attachmentId');
@@ -265,11 +292,14 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
 
   const contentType =
     row.mimeType || object.httpMetadata?.contentType || 'application/octet-stream';
+  const safeFileName = sanitizeFilename(row.fileName, 'bin');
+  const contentDisposition = buildContentDisposition(contentType, safeFileName);
 
   return new Response(object.body, {
     status: 200,
     headers: {
       'Content-Type': contentType,
+      'Content-Disposition': contentDisposition,
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'private, max-age=300',
     },
@@ -318,7 +348,7 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
   await context.env.DB.prepare(
     'UPDATE attachments SET deletedAt = ?, r2PurgedAt = COALESCE(?, r2PurgedAt) WHERE id = ? AND householdId = ?'
   )
-    .bind(now, purgedAt, id, householdId)
+    .bind(now, purgedAt ?? null, id, householdId)
     .run();
 
   return jsonResponse({ deletedId: id, r2Purged: Boolean(purgedAt) });
