@@ -17,7 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from './context/AppContext';
-import { QuickAddDrawer, type QuickAddDefaults } from './components/QuickAddDrawer';
+import type { QuickAddDefaults } from './components/QuickAddDrawer';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { ViewLoadingSkeleton } from './components/ViewLoadingSkeleton';
 
 const DashboardView = lazy(() =>
   import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
@@ -46,9 +48,18 @@ const IssuesView = lazy(() =>
 const ChecklistsView = lazy(() =>
   import('./components/ChecklistsView').then((m) => ({ default: m.ChecklistsView }))
 );
+const QuickAddDrawer = lazy(() =>
+  import('./components/QuickAddDrawer').then((m) => ({ default: m.QuickAddDrawer }))
+);
+const ChangelogModal = lazy(() =>
+  import('./components/ChangelogModal').then((m) => ({ default: m.ChangelogModal }))
+);
+const ConflictResolutionModal = lazy(() =>
+  import('./components/ConflictResolutionModal').then((m) => ({
+    default: m.ConflictResolutionModal,
+  }))
+);
 import { calculateChecklistDueItems } from './data/checklists';
-import { ChangelogModal } from './components/ChangelogModal';
-import { ConflictResolutionModal } from './components/ConflictResolutionModal';
 import { HouseholdSetupModal } from './components/HouseholdSetupModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
 import { VehicleSwitchModal } from './components/VehicleSwitchModal';
@@ -492,59 +503,55 @@ export default function App() {
 
         {/* Active View Viewport */}
         <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10 print:max-w-none print:p-0">
-          <Suspense
-            fallback={
-              <div className="py-16 text-center text-sm text-[#555B55] dark:text-[#9FA6A0]">
-                Loading view...
-              </div>
-            }
-          >
-            {activeView === 'dashboard' && (
-              <DashboardView
-                onQuickAdd={() => openQuickAdd()}
-                onEditExpense={openEditExpense}
-                onOpenReport={openVehicleReport}
-                onOpenIssues={openIssuesView}
-                onOpenChecklists={openChecklistsView}
-                onLogRepairForIssue={handleLogRepairForIssue}
-              />
-            )}
-            {activeView === 'fleet' && (
-              <FleetView
-                onOpenVehicleSpecs={(vehicleId) => openVehicleReport(vehicleId, 'specs')}
-              />
-            )}
-            {activeView === 'reports' && (
-              <VehicleReportView
-                initialVehicleId={reportNav.vehicleId || activeVehicleId}
-                initialTab={reportNav.tab}
-                navigationSeq={reportNav.seq}
-                onEditExpense={openEditExpense}
-                onQuickLogExpense={(opts) => openQuickAdd(opts)}
-                onLogRepairForIssue={handleLogRepairForIssue}
-              />
-            )}
-            {activeView === 'checklists' && (
-              <ChecklistsView
-                initialVehicleId={checklistsNav.vehicleId}
-                initialRunId={checklistsNav.runId}
-                initialTemplateId={checklistsNav.templateId}
-                navigationSeq={checklistsNav.seq}
-                onOpenIssues={openIssuesView}
-              />
-            )}
-            {activeView === 'issues' && (
-              <IssuesView
-                initialVehicleId={issuesTargetVehicleId || activeVehicleId}
-                onLogRepairForIssue={handleLogRepairForIssue}
-                onViewExpense={openEditExpense}
-              />
-            )}
-            {activeView === 'entry' && <BatchEntryView />}
-            {activeView === 'trips' && <TripsView onEditExpense={openEditExpense} />}
-            {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
-            {activeView === 'settings' && <SettingsView onOpenChangelog={openChangelog} />}
-          </Suspense>
+          <ErrorBoundary compact resetKey={activeView}>
+            <Suspense fallback={<ViewLoadingSkeleton variant="page" />}>
+              {activeView === 'dashboard' && (
+                <DashboardView
+                  onQuickAdd={() => openQuickAdd()}
+                  onEditExpense={openEditExpense}
+                  onOpenReport={openVehicleReport}
+                  onOpenIssues={openIssuesView}
+                  onOpenChecklists={openChecklistsView}
+                  onLogRepairForIssue={handleLogRepairForIssue}
+                />
+              )}
+              {activeView === 'fleet' && (
+                <FleetView
+                  onOpenVehicleSpecs={(vehicleId) => openVehicleReport(vehicleId, 'specs')}
+                />
+              )}
+              {activeView === 'reports' && (
+                <VehicleReportView
+                  initialVehicleId={reportNav.vehicleId || activeVehicleId}
+                  initialTab={reportNav.tab}
+                  navigationSeq={reportNav.seq}
+                  onEditExpense={openEditExpense}
+                  onQuickLogExpense={(opts) => openQuickAdd(opts)}
+                  onLogRepairForIssue={handleLogRepairForIssue}
+                />
+              )}
+              {activeView === 'checklists' && (
+                <ChecklistsView
+                  initialVehicleId={checklistsNav.vehicleId}
+                  initialRunId={checklistsNav.runId}
+                  initialTemplateId={checklistsNav.templateId}
+                  navigationSeq={checklistsNav.seq}
+                  onOpenIssues={openIssuesView}
+                />
+              )}
+              {activeView === 'issues' && (
+                <IssuesView
+                  initialVehicleId={issuesTargetVehicleId || activeVehicleId}
+                  onLogRepairForIssue={handleLogRepairForIssue}
+                  onViewExpense={openEditExpense}
+                />
+              )}
+              {activeView === 'entry' && <BatchEntryView />}
+              {activeView === 'trips' && <TripsView onEditExpense={openEditExpense} />}
+              {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
+              {activeView === 'settings' && <SettingsView onOpenChangelog={openChangelog} />}
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -576,21 +583,39 @@ export default function App() {
       </nav>
 
       {/* Slide-Over Quick Add / Edit Expense Drawer */}
-      <QuickAddDrawer
-        open={drawerOpen}
-        onClose={closeDrawer}
-        editingExpense={editingExpense}
-        defaults={quickAddDefaults}
-      />
+      {drawerOpen && (
+        <ErrorBoundary compact resetKey="quick-add-drawer">
+          <Suspense fallback={null}>
+            <QuickAddDrawer
+              open={drawerOpen}
+              onClose={closeDrawer}
+              editingExpense={editingExpense}
+              defaults={quickAddDefaults}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* Active Vehicle Switch Confirmation Modal */}
       <VehicleSwitchModal />
 
       {/* Optimistic Concurrency Version Conflict Modal */}
-      <ConflictResolutionModal />
+      {syncConflicts.length > 0 && (
+        <ErrorBoundary compact resetKey="conflict-modal">
+          <Suspense fallback={null}>
+            <ConflictResolutionModal />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* Version History & Changelog Modal */}
-      <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+      {changelogOpen && (
+        <ErrorBoundary compact resetKey="changelog-modal">
+          <Suspense fallback={null}>
+            <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       {/* First-Launch Household PIN / Local Demo Setup Modal */}
       <HouseholdSetupModal />

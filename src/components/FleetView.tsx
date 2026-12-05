@@ -35,7 +35,11 @@ import {
   getLatestOdometer,
 } from '../utils/calculations';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
-import { VehicleSpecsPanel } from './VehicleSpecsPanel';
+import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
+
+const VehicleSpecsPanel = React.lazy(() =>
+  import('./VehicleSpecsPanel').then((m) => ({ default: m.VehicleSpecsPanel }))
+);
 
 const COLOR_SWATCHES = ['#87968D', '#C96F43', '#5C6B63', '#4B6B7A', '#A89F91', '#3B423D'];
 
@@ -965,20 +969,22 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
           }}
         >
           <div className="w-full max-w-3xl h-full overflow-y-auto bg-[#EBE7DF] dark:bg-[#181A18] border-l border-[#D4CEC2] dark:border-[#343A35] shadow-2xl p-4 sm:p-6 print:max-w-none print:h-auto print:overflow-visible print:bg-white print:border-0 print:shadow-none print:p-0">
-            <VehicleSpecsPanel
-              vehicle={specsDrawerVehicle}
-              variant="drawer"
-              onCloseDrawer={() => setSpecsDrawerVehicleId(null)}
-              onOpenInReport={
-                specsDrawerVehicle.vehicleType !== 'trailer' && onOpenVehicleSpecs
-                  ? () => {
-                      const targetId = specsDrawerVehicle.id;
-                      setSpecsDrawerVehicleId(null);
-                      onOpenVehicleSpecs(targetId);
-                    }
-                  : undefined
-              }
-            />
+            <React.Suspense fallback={<ViewLoadingSkeleton variant="drawer" />}>
+              <VehicleSpecsPanel
+                vehicle={specsDrawerVehicle}
+                variant="drawer"
+                onCloseDrawer={() => setSpecsDrawerVehicleId(null)}
+                onOpenInReport={
+                  specsDrawerVehicle.vehicleType !== 'trailer' && onOpenVehicleSpecs
+                    ? () => {
+                        const targetId = specsDrawerVehicle.id;
+                        setSpecsDrawerVehicleId(null);
+                        onOpenVehicleSpecs(targetId);
+                      }
+                    : undefined
+                }
+              />
+            </React.Suspense>
           </div>
         </div>
       )}

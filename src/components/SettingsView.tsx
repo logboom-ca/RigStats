@@ -26,9 +26,13 @@ import {
   User,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { CsvImportWizard } from './CsvImportWizard';
 import { IsoDateInput } from './IsoDateInput';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
+
+const CsvImportWizard = React.lazy(() =>
+  import('./CsvImportWizard').then((m) => ({ default: m.CsvImportWizard }))
+);
 import {
   calculateUpcomingMaintenanceAlerts,
   exportExpensesToCsv,
@@ -1099,7 +1103,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onOpenChangelog }) =
               pass.
             </p>
           </div>
-          <CsvImportWizard />
+          <React.Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
+            <CsvImportWizard />
+          </React.Suspense>
         </div>
       </section>
 

@@ -110,13 +110,15 @@ import {
   sortVehicleIssuesDesc,
   unbindChecklistTemplatesForVehicleLocal,
 } from '../services/localDb';
-import {
-  clearDemoExpensesOnly,
-  DEMO_HOUSEHOLD_ID,
-  loadDemoState,
-  resetDemoToSampleData,
-  saveDemoState,
-} from '../data/demoSeed';
+const DEMO_HOUSEHOLD_ID = 'demo-household';
+type DemoSeedModule = typeof import('../data/demoSeed');
+let demoSeedPromise: Promise<DemoSeedModule> | null = null;
+function loadDemoSeedModule(): Promise<DemoSeedModule> {
+  if (!demoSeedPromise) {
+    demoSeedPromise = import('../data/demoSeed');
+  }
+  return demoSeedPromise;
+}
 import { CHECKLIST_STARTER_PRESETS, presetToTemplateDraft } from '../data/checklists';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 import {
@@ -727,18 +729,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       checklistRuns?: ChecklistRun[];
       attachments?: Attachment[];
     }) => {
-      saveDemoState(
-        overrides?.vehicles ?? vehiclesRef.current,
-        overrides?.expenses ?? expensesRef.current,
-        overrides?.trips ?? tripsRef.current,
-        overrides?.tireSets ?? tireSetsRef.current,
-        overrides?.tireEvents ?? tireEventsRef.current,
-        overrides?.maintenancePlans ?? maintenancePlansRef.current,
-        overrides?.attachments ?? attachmentsRef.current,
-        overrides?.vehicleIssues ?? vehicleIssuesRef.current,
-        overrides?.checklistTemplates ?? checklistTemplatesRef.current,
-        overrides?.checklistRuns ?? checklistRunsRef.current
-      );
+      const nextVehicles = overrides?.vehicles ?? vehiclesRef.current;
+      const nextExpenses = overrides?.expenses ?? expensesRef.current;
+      const nextTrips = overrides?.trips ?? tripsRef.current;
+      const nextTireSets = overrides?.tireSets ?? tireSetsRef.current;
+      const nextTireEvents = overrides?.tireEvents ?? tireEventsRef.current;
+      const nextMaintenancePlans = overrides?.maintenancePlans ?? maintenancePlansRef.current;
+      const nextAttachments = overrides?.attachments ?? attachmentsRef.current;
+      const nextVehicleIssues = overrides?.vehicleIssues ?? vehicleIssuesRef.current;
+      const nextChecklistTemplates = overrides?.checklistTemplates ?? checklistTemplatesRef.current;
+      const nextChecklistRuns = overrides?.checklistRuns ?? checklistRunsRef.current;
+
+      void loadDemoSeedModule()
+        .then((mod) => {
+          mod.saveDemoState(
+            nextVehicles,
+            nextExpenses,
+            nextTrips,
+            nextTireSets,
+            nextTireEvents,
+            nextMaintenancePlans,
+            nextAttachments,
+            nextVehicleIssues,
+            nextChecklistTemplates,
+            nextChecklistRuns
+          );
+        })
+        .catch(() => {
+          // ignore dynamic demo module load failure
+        });
     },
     []
   );
@@ -1700,37 +1719,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Load Demo Mode or IndexedDB state whenever mode changes
   useEffect(() => {
+    let cancelled = false;
+
     if (mode === 'demo') {
       setSyncError(null);
       setSyncConflicts([]);
       setPendingCount(0);
-      setDataLoading(false);
-      const {
-        vehicles: demoVehicles,
-        expenses: demoExpenses,
-        trips: demoTrips,
-        tireSets: demoTireSets,
-        tireEvents: demoTireEvents,
-        maintenancePlans: demoPlans,
-        vehicleIssues: demoIssues,
-        checklistTemplates: demoChecklistTemplates,
-        checklistRuns: demoChecklistRuns,
-        attachments: demoAttachments,
-      } = loadDemoState();
-      setVehicles(demoVehicles);
-      setExpenses(sortExpensesDesc(demoExpenses));
-      setTrips(sortTripsDesc(demoTrips));
-      setTireSets(demoTireSets);
-      setTireEvents(sortTireEventsDesc(demoTireEvents));
-      setMaintenancePlans(sortMaintenancePlans(demoPlans));
-      setVehicleIssues(sortVehicleIssuesDesc(demoIssues || []));
-      setChecklistTemplates(sortChecklistTemplates(demoChecklistTemplates || []));
-      setChecklistRuns(sortChecklistRunsDesc(demoChecklistRuns || []));
-      setAttachments(demoAttachments || []);
-      return;
+      setDataLoading(true);
+
+      void loadDemoSeedModule()
+        .then((mod) => {
+          if (cancelled) return;
+          const {
+            vehicles: demoVehicles,
+            expenses: demoExpenses,
+            trips: demoTrips,
+            tireSets: demoTireSets,
+            tireEvents: demoTireEvents,
+            maintenancePlans: demoPlans,
+            vehicleIssues: demoIssues,
+            checklistTemplates: demoChecklistTemplates,
+            checklistRuns: demoChecklistRuns,
+            attachments: demoAttachments,
+          } = mod.loadDemoState();
+          setVehicles(demoVehicles);
+          setExpenses(sortExpensesDesc(demoExpenses));
+          setTrips(sortTripsDesc(demoTrips));
+          setTireSets(demoTireSets);
+          setTireEvents(sortTireEventsDesc(demoTireEvents));
+          setMaintenancePlans(sortMaintenancePlans(demoPlans));
+          setVehicleIssues(sortVehicleIssuesDesc(demoIssues || []));
+          setChecklistTemplates(sortChecklistTemplates(demoChecklistTemplates || []));
+          setChecklistRuns(sortChecklistRunsDesc(demoChecklistRuns || []));
+          setAttachments(demoAttachments || []);
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setSyncError(err instanceof Error ? err.message : 'Could not load demo sample data.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setDataLoading(false);
+        });
+
+      return () => {
+        cancelled = true;
+      };
     }
 
-    let cancelled = false;
     setDataLoading(true);
     setSyncError(null);
 
@@ -4935,50 +4971,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const clearDemoHistory = useCallback(() => {
-    const empty = clearDemoExpensesOnly(
-      vehiclesRef.current,
-      tireSetsRef.current,
-      tireEventsRef.current,
-      maintenancePlansRef.current,
-      attachmentsRef.current,
-      vehicleIssuesRef.current,
-      checklistTemplatesRef.current,
-      checklistRunsRef.current
-    );
-    expensesRef.current = empty.expenses;
-    tripsRef.current = empty.trips;
-    vehicleIssuesRef.current = sortVehicleIssuesDesc(empty.vehicleIssues);
-    setExpenses(empty.expenses);
-    setTrips(empty.trips);
-    setVehicleIssues(vehicleIssuesRef.current);
-    pushToast('Cleared sample expense & trip history.', 'info');
+    void loadDemoSeedModule().then((mod) => {
+      const empty = mod.clearDemoExpensesOnly(
+        vehiclesRef.current,
+        tireSetsRef.current,
+        tireEventsRef.current,
+        maintenancePlansRef.current,
+        attachmentsRef.current,
+        vehicleIssuesRef.current,
+        checklistTemplatesRef.current,
+        checklistRunsRef.current
+      );
+      expensesRef.current = empty.expenses;
+      tripsRef.current = empty.trips;
+      vehicleIssuesRef.current = sortVehicleIssuesDesc(empty.vehicleIssues);
+      setExpenses(empty.expenses);
+      setTrips(empty.trips);
+      setVehicleIssues(vehicleIssuesRef.current);
+      pushToast('Cleared sample expense & trip history.', 'info');
+    });
   }, [pushToast]);
 
   const resetDemoHistory = useCallback(() => {
-    const fresh = resetDemoToSampleData();
-    vehiclesRef.current = fresh.vehicles;
-    expensesRef.current = sortExpensesDesc(fresh.expenses);
-    tripsRef.current = sortTripsDesc(fresh.trips);
-    tireSetsRef.current = fresh.tireSets;
-    tireEventsRef.current = sortTireEventsDesc(fresh.tireEvents);
-    maintenancePlansRef.current = sortMaintenancePlans(fresh.maintenancePlans);
-    vehicleIssuesRef.current = sortVehicleIssuesDesc(fresh.vehicleIssues);
-    checklistTemplatesRef.current = sortChecklistTemplates(fresh.checklistTemplates);
-    checklistRunsRef.current = sortChecklistRunsDesc(fresh.checklistRuns);
-    attachmentsRef.current = fresh.attachments;
-    setVehicles(fresh.vehicles);
-    setExpenses(expensesRef.current);
-    setTrips(tripsRef.current);
-    setTireSets(fresh.tireSets);
-    setTireEvents(tireEventsRef.current);
-    setMaintenancePlans(maintenancePlansRef.current);
-    setVehicleIssues(vehicleIssuesRef.current);
-    setChecklistTemplates(checklistTemplatesRef.current);
-    setChecklistRuns(checklistRunsRef.current);
-    setAttachments(fresh.attachments);
-    pushToast(
-      'Restored 12-month sample history, trailer, trips, tire sets, plans, issues, and checklists.'
-    );
+    void loadDemoSeedModule().then((mod) => {
+      const fresh = mod.resetDemoToSampleData();
+      vehiclesRef.current = fresh.vehicles;
+      expensesRef.current = sortExpensesDesc(fresh.expenses);
+      tripsRef.current = sortTripsDesc(fresh.trips);
+      tireSetsRef.current = fresh.tireSets;
+      tireEventsRef.current = sortTireEventsDesc(fresh.tireEvents);
+      maintenancePlansRef.current = sortMaintenancePlans(fresh.maintenancePlans);
+      vehicleIssuesRef.current = sortVehicleIssuesDesc(fresh.vehicleIssues);
+      checklistTemplatesRef.current = sortChecklistTemplates(fresh.checklistTemplates);
+      checklistRunsRef.current = sortChecklistRunsDesc(fresh.checklistRuns);
+      attachmentsRef.current = fresh.attachments;
+      setVehicles(fresh.vehicles);
+      setExpenses(expensesRef.current);
+      setTrips(tripsRef.current);
+      setTireSets(fresh.tireSets);
+      setTireEvents(tireEventsRef.current);
+      setMaintenancePlans(maintenancePlansRef.current);
+      setVehicleIssues(vehicleIssuesRef.current);
+      setChecklistTemplates(checklistTemplatesRef.current);
+      setChecklistRuns(checklistRunsRef.current);
+      setAttachments(fresh.attachments);
+      pushToast(
+        'Restored 12-month sample history, trailer, trips, tire sets, plans, issues, and checklists.'
+      );
+    });
   }, [pushToast]);
 
   const value: AppContextValue = {

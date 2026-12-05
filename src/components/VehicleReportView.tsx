@@ -46,13 +46,23 @@ import {
   getLatestOdometer,
   triggerFileDownload,
 } from '../utils/calculations';
-import { ChecklistsView } from './ChecklistsView';
 import { IsoDateInput } from './IsoDateInput';
-import { IssuesView } from './IssuesView';
-import { TiresView } from './TiresView';
-import { VehicleSpecsPanel } from './VehicleSpecsPanel';
+import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
 import { calculateChecklistDueItems } from '../data/checklists';
 import { countPopulatedSpecs } from '../data/vehicleSpecs';
+
+const ChecklistsView = React.lazy(() =>
+  import('./ChecklistsView').then((m) => ({ default: m.ChecklistsView }))
+);
+const IssuesView = React.lazy(() =>
+  import('./IssuesView').then((m) => ({ default: m.IssuesView }))
+);
+const TiresView = React.lazy(() =>
+  import('./TiresView').then((m) => ({ default: m.TiresView }))
+);
+const VehicleSpecsPanel = React.lazy(() =>
+  import('./VehicleSpecsPanel').then((m) => ({ default: m.VehicleSpecsPanel }))
+);
 import {
   CURRENCY_CODES,
   MAINTENANCE_SUBCATEGORIES,
@@ -1286,22 +1296,30 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       </section>
 
       {activeSubTab === 'tires' ? (
-        <TiresView vehicleId={selectedVehicle.id} embedded />
+        <React.Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
+          <TiresView vehicleId={selectedVehicle.id} embedded />
+        </React.Suspense>
       ) : activeSubTab === 'issues' ? (
-        <IssuesView
-          embedded
-          initialVehicleId={selectedVehicle.id}
-          onLogRepairForIssue={onLogRepairForIssue}
-          onViewExpense={onEditExpense}
-        />
+        <React.Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
+          <IssuesView
+            embedded
+            initialVehicleId={selectedVehicle.id}
+            onLogRepairForIssue={onLogRepairForIssue}
+            onViewExpense={onEditExpense}
+          />
+        </React.Suspense>
       ) : activeSubTab === 'specs' ? (
-        <VehicleSpecsPanel vehicle={selectedVehicle} variant="embedded" />
+        <React.Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
+          <VehicleSpecsPanel vehicle={selectedVehicle} variant="embedded" />
+        </React.Suspense>
       ) : activeSubTab === 'checklists' ? (
-        <ChecklistsView
-          embedded
-          initialVehicleId={selectedVehicle.id}
-          onOpenIssues={() => setActiveSubTab('issues')}
-        />
+        <React.Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
+          <ChecklistsView
+            embedded
+            initialVehicleId={selectedVehicle.id}
+            onOpenIssues={() => setActiveSubTab('issues')}
+          />
+        </React.Suspense>
       ) : (
         <>
           {/* Vehicle Health Report Header & Focal Next-Service KPIs */}

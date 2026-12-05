@@ -1,7 +1,11 @@
-import React, { useEffect } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { X } from 'lucide-react';
-import { ExpenseForm } from './ExpenseForm';
+import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
 import type { Expense, ExpenseType } from '../types';
+
+const ExpenseForm = lazy(() =>
+  import('./ExpenseForm').then((m) => ({ default: m.ExpenseForm }))
+);
 
 export interface QuickAddDefaults {
   vehicleId?: string;
@@ -89,18 +93,20 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 pb-safe">
-          <ExpenseForm
-            key={formKey}
-            initialExpense={editingExpense}
-            defaultVehicleId={defaults?.vehicleId}
-            defaultType={defaults?.type}
-            defaultSubCategory={defaults?.subCategory}
-            defaultNotes={defaults?.defaultNotes}
-            preselectedIssueIds={defaults?.preselectedIssueIds}
-            compact
-            onSuccess={onClose}
-            onCancel={onClose}
-          />
+          <Suspense fallback={<ViewLoadingSkeleton variant="drawer" />}>
+            <ExpenseForm
+              key={formKey}
+              initialExpense={editingExpense}
+              defaultVehicleId={defaults?.vehicleId}
+              defaultType={defaults?.type}
+              defaultSubCategory={defaults?.subCategory}
+              defaultNotes={defaults?.defaultNotes}
+              preselectedIssueIds={defaults?.preselectedIssueIds}
+              compact
+              onSuccess={onClose}
+              onCancel={onClose}
+            />
+          </Suspense>
         </div>
       </div>
     </div>
