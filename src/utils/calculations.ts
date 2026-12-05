@@ -8,6 +8,7 @@ import {
   type CurrencyCode,
   type DashboardFilters,
   type Expense,
+  type ExpenseBatchRowPatch,
   type ExpenseBulkEditPatch,
   type ExpenseReviewFlag,
   type ExpenseType,
@@ -2993,4 +2994,155 @@ export function applyExpenseBulkEditPatch(
 
   return next;
 }
+
+/**
+ * Applies a row-level spreadsheet edit patch to an existing Expense record,
+ * preserving untouched metadata (receipts, maintenance plans, currency FX, etc.)
+ * while keeping category-specific fields clean and consistent.
+ */
+export function applyExpenseRowPatch(
+  expense: Expense,
+  patch: ExpenseBatchRowPatch,
+  nowIso: string,
+  syncStatus: SyncStatus
+): Expense {
+  const next: Expense = {
+    ...expense,
+    syncStatus,
+    updatedAt: nowIso,
+  };
+
+  if (patch.date !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(patch.date)) {
+    next.date = patch.date;
+  }
+
+  if ('time' in patch) {
+    if (patch.time && /^[0-2][0-9]:[0-5][0-9]$/.test(patch.time)) {
+      next.time = patch.time;
+    } else {
+      delete next.time;
+    }
+  }
+
+  if (patch.type !== undefined) {
+    next.type = patch.type;
+  }
+
+  if (patch.odometer !== undefined && Number.isFinite(patch.odometer) && patch.odometer >= 0) {
+    next.odometer = Math.round(patch.odometer);
+  }
+
+  if (patch.totalCost !== undefined && Number.isFinite(patch.totalCost) && patch.totalCost >= 0) {
+    next.totalCost = Number(patch.totalCost.toFixed(2));
+  }
+
+  if (patch.vendor !== undefined) {
+    next.vendor = patch.vendor.trim();
+  }
+
+  if ('brand' in patch) {
+    const cleaned = typeof patch.brand === 'string' ? patch.brand.trim() : '';
+    if (cleaned) next.brand = cleaned;
+    else delete next.brand;
+  }
+
+  if ('location' in patch) {
+    if (patch.location === null) {
+      delete next.latitude;
+      delete next.longitude;
+    } else if (
+      patch.location &&
+      Number.isFinite(patch.location.latitude) &&
+      Number.isFinite(patch.location.longitude)
+    ) {
+      next.latitude = Number(patch.location.latitude.toFixed(6));
+      next.longitude = Number(patch.location.longitude.toFixed(6));
+    }
+  }
+
+  if ('tripId' in patch) {
+    if (patch.tripId && patch.tripId.trim()) next.tripId = patch.tripId.trim();
+    else delete next.tripId;
+  }
+
+  if (patch.submittedBy !== undefined && patch.submittedBy.trim()) {
+    next.submittedBy = patch.submittedBy.trim();
+  }
+
+  if (patch.notes !== undefined) {
+    next.notes = patch.notes.trim();
+  }
+
+  if (next.type === 'fuel') {
+    delete next.subCategory;
+    delete next.nextDueOdometer;
+    delete next.nextDueDate;
+    delete next.warrantyExpires;
+    delete next.maintenancePlanIds;
+
+    if ('litres' in patch) {
+      if (typeof patch.litres === 'number' && Number.isFinite(patch.litres) && patch.litres > 0) {
+        next.litres = Number(patch.litres.toFixed(3));
+      } else {
+        delete next.litres;
+      }
+    }
+
+    if ('pricePerLitre' in patch) {
+      if (
+        typeof patch.pricePerLitre === 'number' &&
+        Number.isFinite(patch.pricePerLitre) &&
+        patch.pricePerLitre > 0
+      ) {
+        next.pricePerLitre = Number(patch.pricePerLitre.toFixed(3));
+      } else {
+        delete next.pricePerLitre;
+      }
+    }
+
+    if (patch.fuelGrade !== undefined) next.fuelGrade = patch.fuelGrade;
+    if (patch.isFullTank !== undefined) next.isFullTank = patch.isFullTank;
+    if (patch.towing !== undefined) {
+      next.towing = patch.towing;
+      if (!patch.towing) delete next.trailerId;
+    }
+    if (patch.isOffRoad !== undefined) next.isOffRoad = patch.isOffRoad;
+    if ('trailerId' in patch) {
+      if (patch.trailerId && patch.trailerId.trim()) {
+        next.trailerId = patch.trailerId.trim();
+        next.towing = true;
+      } else {
+        delete next.trailerId;
+      }
+    }
+  } else {
+    delete next.litres;
+    delete next.pricePerLitre;
+    delete next.pumpDiscountPerLitre;
+    delete next.originalVolume;
+    delete next.originalVolumeUnit;
+    delete next.fuelGrade;
+    delete next.isFullTank;
+    delete next.missedFillUp;
+    delete next.towing;
+    delete next.isOffRoad;
+    delete next.trailerId;
+
+    if ('subCategory' in patch) {
+      const cleaned = typeof patch.subCategory === 'string' ? patch.subCategory.trim() : '';
+      if (cleaned) next.subCategory = cleaned;
+      else delete next.subCategory;
+    }
+
+    if (next.type !== 'maintenance') {
+      delete next.nextDueOdometer;
+      delete next.nextDueDate;
+      delete next.warrantyExpires;
+      delete next.maintenancePlanIds;
+    }
+  }
+
+  return next;
+}
+
 

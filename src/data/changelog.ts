@@ -15,6 +15,31 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '2.5.0',
+    date: '2026-12-05',
+    title: 'Historical Fuel Prices, Ledger Batch Edit Grid & Tire Rotation Sync',
+    summary:
+      'Added a Historical Fuel Prices Dashboard chart with period filters, a spreadsheet-style Batch Edit Grid and multi-row Bulk Edit in the Expense Ledger, automatic tire rotation tracking from service visits, and full Cloudflare Pages API hardening.',
+    changes: [
+      {
+        category: 'Added',
+        text: 'Dashboard Historical Fuel Prices chart with time period options (30D, 90D, 6M, 12M, YTD, All), optional fuel grade and fleet-wide toggles, 5-fill rolling average trendline, and latest/average/range/delta metrics.',
+      },
+      {
+        category: 'Added',
+        text: 'Expense Ledger Batch Edit Grid (modeled after Entry & Batch Logging) for row-by-row inline editing of Location/GPS (with city autocomplete and offline/online coordinate lookup), Vendor, Brand, Date/Time, Category/Grade, Odometer, Fuel Volume & Price/L, Total, Trip, Driver, Flags, Trailer, and Notes—plus multi-row checkbox Bulk Edit for shared updates.',
+      },
+      {
+        category: 'Improved',
+        text: 'Unified Tire Rotation Tracking & Service Sync: maintenance expenses matching tire rotation plans or keywords now automatically reset the mounted tire set rotation interval, sync linked rotation events without duplicates, and show the last rotation milestone beneath the progress bar.',
+      },
+      {
+        category: 'Fixed',
+        text: 'Eliminated Cloudflare Pages Error 1101 crashes across all /api/* routes (including /api/checklists) and local Express server parity by sanitizing SQLite/D1 bindings, validating payloads, and returning structured 503 schema-drift guidance that halts sync safely until migrations are applied.',
+      },
+    ],
+  },
+  {
     version: '2.4.1',
     date: '2026-12-04',
     title: 'D1 Schema Hardening & Pre-Multi-User Readiness',

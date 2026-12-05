@@ -10,6 +10,7 @@ import {
 } from '../types';
 import {
   applyExpenseBulkEditPatch,
+  applyExpenseRowPatch,
   calculateFuelEconomySeries,
   calculateFuelPriceHistory,
   calculateFuelTriFields,
@@ -899,6 +900,89 @@ describe('Expense ledger bulk edit patching', () => {
     expect(patchedMaint.isOffRoad).toBeUndefined();
     expect(patchedMaint.subCategory).toBe('Oil Change');
   });
+
+  it('applies row-by-row spreadsheet patches with distinct locations, fuel numbers, and category transitions', () => {
+    const exp = makeExpense({
+      id: 'exp-row-1',
+      date: '2026-06-10',
+      time: '09:15',
+      type: 'fuel',
+      vendor: 'Shell',
+      brand: 'Shell',
+      odometer: 14_200,
+      litres: 60,
+      pricePerLitre: 1.75,
+      totalCost: 105,
+      fuelGrade: 'Regular',
+      receiptKey: 'r2-receipt-1',
+      notes: 'Initial note',
+    });
+
+    const edited = applyExpenseRowPatch(
+      exp,
+      {
+        date: '2026-06-11',
+        time: '14:30',
+        location: { latitude: 50.1163214, longitude: -122.9574123 },
+        vendor: 'Chevron Whistler',
+        brand: 'Chevron',
+        odometer: 14_350,
+        litres: 62.5,
+        pricePerLitre: 1.829,
+        totalCost: 114.31,
+        fuelGrade: 'Premium',
+        towing: true,
+        trailerId: 'trl-camper',
+        tripId: 'trip-sea-to-sky',
+        submittedBy: 'Alex',
+        notes: 'Updated in batch grid',
+      },
+      '2026-06-12T08:00:00.000Z',
+      'pending'
+    );
+
+    expect(edited.date).toBe('2026-06-11');
+    expect(edited.time).toBe('14:30');
+    expect(edited.latitude).toBe(50.116321);
+    expect(edited.longitude).toBe(-122.957412);
+    expect(edited.vendor).toBe('Chevron Whistler');
+    expect(edited.brand).toBe('Chevron');
+    expect(edited.odometer).toBe(14_350);
+    expect(edited.litres).toBe(62.5);
+    expect(edited.pricePerLitre).toBe(1.829);
+    expect(edited.totalCost).toBe(114.31);
+    expect(edited.fuelGrade).toBe('Premium');
+    expect(edited.towing).toBe(true);
+    expect(edited.trailerId).toBe('trl-camper');
+    expect(edited.tripId).toBe('trip-sea-to-sky');
+    expect(edited.submittedBy).toBe('Alex');
+    expect(edited.notes).toBe('Updated in batch grid');
+    // Preserves untouched receipt metadata
+    expect(edited.receiptKey).toBe('r2-receipt-1');
+
+    // Converting fuel -> maintenance clears fuel-only fields and clears location when null
+    const converted = applyExpenseRowPatch(
+      edited,
+      {
+        type: 'maintenance',
+        subCategory: 'Oil Change',
+        location: null,
+        time: null,
+      },
+      '2026-06-13T08:00:00.000Z',
+      'pending'
+    );
+    expect(converted.type).toBe('maintenance');
+    expect(converted.subCategory).toBe('Oil Change');
+    expect(converted.latitude).toBeUndefined();
+    expect(converted.longitude).toBeUndefined();
+    expect(converted.time).toBeUndefined();
+    expect(converted.litres).toBeUndefined();
+    expect(converted.pricePerLitre).toBeUndefined();
+    expect(converted.fuelGrade).toBeUndefined();
+    expect(converted.trailerId).toBeUndefined();
+  });
 });
+
 
 

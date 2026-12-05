@@ -27,7 +27,9 @@ import {
 } from 'lucide-react';
 import { useFleet } from '../context/FleetContext';
 import { useRecords } from '../context/RecordsContext';
+import { useUiPreferences } from '../context/SyncContext';
 import { BulkEditExpensesModal } from './BulkEditExpensesModal';
+import { LedgerSpreadsheetEditor } from './LedgerSpreadsheetEditor';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import {
   exportExpensesToCsv,
@@ -673,17 +675,20 @@ LedgerCard.displayName = 'LedgerCard';
 const EMPTY_FLAGS: ExpenseReviewFlag[] = [];
 
 export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
-  const { vehicles, trailers, activeVehicleId, activeVehicle } = useFleet();
+  const { vehicles, trailers, activeVehicleId, activeVehicle, setHasUnsavedFormChanges } =
+    useFleet();
   const {
     expenses,
     trips,
     maintenancePlans,
     attachments,
     bulkEditExpenses,
+    batchUpdateExpenses,
     removeExpense,
     deleteAttachment,
     exportHouseholdBackupJson,
   } = useRecords();
+  const { pushToast } = useUiPreferences();
 
   const viewportMode = useViewportMode();
   const listContainerRef = useRef<HTMLDivElement>(null);
@@ -704,6 +709,31 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [selectionMode, setSelectionMode] = useState(false);
   const [showBulkEditModal, setShowBulkEditModal] = useState(false);
+  const [viewMode, setViewMode] = useState<'ledger' | 'batchEdit'>('ledger');
+  const [batchHasDirtyRows, setBatchHasDirtyRows] = useState(false);
+  const [confirmExitBatchEdit, setConfirmExitBatchEdit] = useState(false);
+
+  const handleBatchDirtyChange = useCallback(
+    (dirty: boolean) => {
+      setBatchHasDirtyRows(dirty);
+      setHasUnsavedFormChanges(dirty);
+      if (!dirty) setConfirmExitBatchEdit(false);
+    },
+    [setHasUnsavedFormChanges]
+  );
+
+  const handleSwitchViewMode = useCallback(
+    (nextMode: 'ledger' | 'batchEdit') => {
+      if (nextMode === viewMode) return;
+      if (nextMode === 'ledger' && batchHasDirtyRows) {
+        setConfirmExitBatchEdit(true);
+        return;
+      }
+      setConfirmExitBatchEdit(false);
+      setViewMode(nextMode);
+    },
+    [viewMode, batchHasDirtyRows]
+  );
 
   const trailerMap = useMemo(() => new Map(trailers.map((t) => [t.id, t])), [trailers]);
   const planMap = useMemo(
@@ -1054,7 +1084,33 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {filtered.length > 0 && (
+          {/* Mode Switcher (mirrors Entry & Batch Logging) */}
+          <div className="inline-flex items-center p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSwitchViewMode('ledger')}
+              className={`min-h-[38px] lg:min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                viewMode === 'ledger'
+                  ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs'
+                  : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+              }`}
+            >
+              Ledger View
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchViewMode('batchEdit')}
+              className={`min-h-[38px] lg:min-h-[34px] px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                viewMode === 'batchEdit'
+                  ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs'
+                  : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+              }`}
+            >
+              Batch Edit Grid
+            </button>
+          </div>
+
+          {viewMode === 'ledger' && filtered.length > 0 && (
             <button
               type="button"
               onClick={() => {
@@ -1110,6 +1166,39 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           </button>
         </div>
       </div>
+
+      {/* Inline Unsaved Batch Changes Prompt */}
+      {confirmExitBatchEdit && viewMode === 'batchEdit' && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#C96F43]/50 bg-[#C96F43]/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+        >
+          <span className="text-[#1A1D1A] dark:text-[#F2EFE9] font-medium">
+            You have unsaved edits in the Batch Edit Grid. Discard them and return to Ledger View?
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmExitBatchEdit(false)}
+              className="min-h-[34px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]"
+            >
+              Keep Editing
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmExitBatchEdit(false);
+                setBatchHasDirtyRows(false);
+                setHasUnsavedFormChanges(false);
+                setViewMode('ledger');
+              }}
+              className="min-h-[34px] px-3 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold"
+            >
+              Discard &amp; Exit
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Search & Filter Toolbar */}
       <div className="space-y-2.5">
@@ -1238,8 +1327,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         </div>
       </div>
 
-      {/* Contextual Bulk Edit Action Bar */}
-      {(selectedIds.size > 0 || (selectionMode && viewportMode !== 'desktop')) && (
+      {/* Contextual Bulk Edit Action Bar (Ledger View only) */}
+      {viewMode === 'ledger' &&
+        (selectedIds.size > 0 || (selectionMode && viewportMode !== 'desktop')) && (
         <div
           role="region"
           aria-label="Bulk selection actions"
@@ -1288,7 +1378,19 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         </div>
       )}
 
-      {/* Virtualized Ledger Viewport */}
+      {/* Batch Edit Grid OR Virtualized Ledger Viewport */}
+      {viewMode === 'batchEdit' ? (
+        <LedgerSpreadsheetEditor
+          expenses={filtered}
+          allExpenses={expenses}
+          trips={vehicleTrips}
+          trailers={trailers}
+          activeVehicleName={activeVehicle?.name}
+          onSaveBatch={batchUpdateExpenses}
+          onDirtyChange={handleBatchDirtyChange}
+          onNotify={pushToast}
+        />
+      ) : (
       <div ref={listContainerRef}>
         {filtered.length === 0 ? (
           <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-10 text-center text-sm text-[#555B55] dark:text-[#9FA6A0]">
@@ -1516,6 +1618,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           </div>
         )}
       </div>
+      )}
 
       {/* Bulk Edit Selected Expenses Modal */}
       {showBulkEditModal && selectedExpenses.length > 0 && (

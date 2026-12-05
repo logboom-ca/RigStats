@@ -1226,3 +1226,27 @@ export interface ExpenseBulkEditPatch {
   notesMode?: ExpenseBulkEditNotesMode;
   notesText?: string;
 }
+
+/** Row-level patch produced by the Expense Ledger spreadsheet editor */
+export interface ExpenseBatchRowPatch {
+  date?: string;
+  time?: string | null;
+  type?: ExpenseType;
+  subCategory?: string | null;
+  odometer?: number;
+  totalCost?: number;
+  litres?: number | null;
+  pricePerLitre?: number | null;
+  fuelGrade?: FuelGrade;
+  isFullTank?: boolean;
+  towing?: boolean;
+  isOffRoad?: boolean;
+  trailerId?: string | null;
+  tripId?: string | null;
+  vendor?: string;
+  brand?: string | null;
+  location?: { latitude: number; longitude: number } | null;
+  submittedBy?: string;
+  notes?: string;
+}
+

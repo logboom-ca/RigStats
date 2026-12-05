@@ -76,6 +76,7 @@ import {
 } from '../data/checklists';
 import {
   applyExpenseBulkEditPatch,
+  applyExpenseRowPatch,
   getServiceRotationEventId,
   isTireRotationExpense,
 } from '../utils/calculations';
@@ -89,6 +90,7 @@ import {
   type ChecklistTemplate,
   type ChecklistTemplateDraft,
   type Expense,
+  type ExpenseBatchRowPatch,
   type ExpenseBulkEditPatch,
   type ExpenseDraft,
   type MaintenancePlanItem,
@@ -152,6 +154,9 @@ export interface RecordsContextValue {
     resolvedIssueIds?: string[]
   ) => Promise<void>;
   bulkEditExpenses: (expenseIds: string[], patch: ExpenseBulkEditPatch) => Promise<number>;
+  batchUpdateExpenses: (
+    updates: Array<{ id: string; patch: ExpenseBatchRowPatch }>
+  ) => Promise<number>;
   removeExpense: (expenseId: string) => Promise<void>;
   addTrip: (draft: TripDraft) => Promise<string>;
   editTrip: (tripId: string, draft: Partial<TripDraft>) => Promise<void>;
@@ -1297,6 +1302,81 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         pushToast(
           `Updated ${updatedList.length} ${
             updatedList.length === 1 ? 'entry' : 'entries'
+          } offline — queued for sync.`,
+          'info'
+        );
+      }
+
+      return updatedList.length;
+    },
+    [bridge, pushToast, syncTireRotationForExpense]
+  );
+
+  const batchUpdateExpenses = useCallback(
+    async (updates: Array<{ id: string; patch: ExpenseBatchRowPatch }>): Promise<number> => {
+      if (updates.length === 0) return 0;
+      const { mode, isOnline, isConnected } = bridge.getSession();
+      const now = new Date().toISOString();
+      const patchById = new Map(updates.map((u) => [u.id, u.patch]));
+
+      const originalTargets = expensesRef.current.filter((e) => patchById.has(e.id));
+      if (originalTargets.length === 0) return 0;
+
+      const updatedById = new Map<string, Expense>();
+      for (const exp of originalTargets) {
+        const patch = patchById.get(exp.id)!;
+        updatedById.set(
+          exp.id,
+          applyExpenseRowPatch(exp, patch, now, mode === 'demo' ? 'synced' : 'pending')
+        );
+      }
+
+      if (mode === 'demo') {
+        let nextTireEvents = tireEventsRef.current;
+        for (const orig of originalTargets) {
+          const updated = updatedById.get(orig.id)!;
+          if (orig.type === 'maintenance' || updated.type === 'maintenance') {
+            nextTireEvents = await syncTireRotationForExpense(updated);
+          }
+        }
+        const nextExpenses = sortExpensesDesc(
+          expensesRef.current.map((e) => updatedById.get(e.id) || e)
+        );
+        expensesRef.current = nextExpenses;
+        setExpenses(nextExpenses);
+        bridge.persistDemoSnapshot({
+          expenses: nextExpenses,
+          tireEvents: nextTireEvents,
+        });
+        pushToast(
+          `Saved ${originalTargets.length} edited ${
+            originalTargets.length === 1 ? 'row' : 'rows'
+          }.`
+        );
+        return originalTargets.length;
+      }
+
+      const updatedList = Array.from(updatedById.values());
+      await putExpensesBulkLocal(updatedList);
+      for (const orig of originalTargets) {
+        const updated = updatedById.get(orig.id)!;
+        if (orig.type === 'maintenance' || updated.type === 'maintenance') {
+          await syncTireRotationForExpense(updated);
+        }
+      }
+      await bridge.refreshFromIndexedDb();
+
+      if (isOnline && isConnected) {
+        pushToast(
+          `Saved ${updatedList.length} edited ${
+            updatedList.length === 1 ? 'row' : 'rows'
+          } — syncing…`
+        );
+        void bridge.triggerBackgroundSync({ silent: true });
+      } else {
+        pushToast(
+          `Saved ${updatedList.length} edited ${
+            updatedList.length === 1 ? 'row' : 'rows'
           } offline — queued for sync.`,
           'info'
         );
@@ -2969,6 +3049,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addExpensesBatch,
       editExpense,
       bulkEditExpenses,
+      batchUpdateExpenses,
       removeExpense,
       addTrip,
       editTrip,
@@ -3021,6 +3102,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addExpensesBatch,
       editExpense,
       bulkEditExpenses,
+      batchUpdateExpenses,
       removeExpense,
       addTrip,
       editTrip,
