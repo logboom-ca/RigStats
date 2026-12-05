@@ -11,7 +11,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
@@ -46,8 +46,6 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          skipWaiting: true,
-          clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
@@ -130,6 +128,11 @@ export default defineConfig(() => {
                 name: 'vendor-motion',
                 test: /node_modules[\\/](motion|framer-motion)[\\/]/,
                 priority: 20,
+              },
+              {
+                name: 'vendor-papaparse',
+                test: /node_modules[\\/]papaparse[\\/]/,
+                priority: 18,
               },
               {
                 name: 'vendor-icons',

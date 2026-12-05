@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 import { registerSW } from 'virtual:pwa-register';
 
 const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Check every 5 minutes while active
 const RELOAD_GUARD_KEY = 'rigstats_sw_last_reload_ts';
 
 export const PWAUpdateBanner: React.FC = () => {
-  const [updating, setUpdating] = useState(false);
+  const [needRefresh, setNeedRefresh] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const updateSWRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
   const reloadingRef = useRef(false);
 
   useEffect(() => {
@@ -14,9 +16,6 @@ export const PWAUpdateBanner: React.FC = () => {
       return;
     }
 
-    // Track whether a controller was already active on initial page load.
-    // This ensures first-time SW installation does not trigger an unnecessary reload,
-    // while every subsequent version upgrade reloads cleanly and automatically.
     const hadInitialController = Boolean(navigator.serviceWorker.controller);
 
     const triggerSafeReload = () => {
@@ -31,10 +30,8 @@ export const PWAUpdateBanner: React.FC = () => {
         // ignore sessionStorage restrictions
       }
       reloadingRef.current = true;
-      setUpdating(true);
-      window.setTimeout(() => {
-        window.location.reload();
-      }, 650);
+      setApplying(true);
+      window.location.reload();
     };
 
     const handleControllerChange = () => {
@@ -67,18 +64,20 @@ export const PWAUpdateBanner: React.FC = () => {
     const updateSW = registerSW({
       immediate: true,
       onNeedRefresh() {
-        setUpdating(true);
-        void updateSW(true);
+        setNeedRefresh(true);
       },
       onRegisteredSW(_swUrl, registration) {
         registrationRef = registration;
         if (registration) {
-          // Run an immediate check shortly after mount, then periodically
+          if (registration.waiting) {
+            setNeedRefresh(true);
+          }
           window.setTimeout(checkForUpdate, 4000);
           intervalId = window.setInterval(checkForUpdate, UPDATE_CHECK_INTERVAL_MS);
         }
       },
     });
+    updateSWRef.current = updateSW;
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
@@ -93,16 +92,50 @@ export const PWAUpdateBanner: React.FC = () => {
     };
   }, []);
 
-  if (!updating) return null;
+  const handleApplyUpdate = () => {
+    setApplying(true);
+    if (updateSWRef.current) {
+      void updateSWRef.current(true).catch(() => {
+        window.location.reload();
+      });
+    } else {
+      window.location.reload();
+    }
+  };
+
+  if (!needRefresh && !applying) return null;
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className="print:hidden fixed top-4 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-lg bg-[#181A18] dark:bg-[#F7F5F0] text-[#F2EFE9] dark:text-[#1A1D1A] border border-[#343A35] dark:border-[#D4CEC2] shadow-lg px-4 py-2.5 text-xs font-semibold whitespace-nowrap"
+      className="print:hidden fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-lg bg-[#181A18] dark:bg-[#F7F5F0] text-[#F2EFE9] dark:text-[#1A1D1A] border border-[#343A35] dark:border-[#D4CEC2] shadow-lg px-4 py-2.5 text-xs font-medium max-w-[calc(100vw-2rem)]"
     >
-      <RefreshCw className="w-3.5 h-3.5 text-[#C96F43] animate-spin shrink-0" />
-      <span>New RigStats update ready — reloading…</span>
+      <RefreshCw
+        className={`w-3.5 h-3.5 text-[#C96F43] shrink-0 ${applying ? 'animate-spin' : ''}`}
+      />
+      <span className="font-semibold whitespace-nowrap">
+        {applying ? 'Updating RigStats…' : 'New RigStats update available'}
+      </span>
+      {!applying && (
+        <div className="flex items-center gap-1.5 ml-1">
+          <button
+            type="button"
+            onClick={handleApplyUpdate}
+            className="h-7 px-2.5 rounded-md bg-[#C96F43] hover:bg-[#B05B32] text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+          >
+            Update now
+          </button>
+          <button
+            type="button"
+            onClick={() => setNeedRefresh(false)}
+            aria-label="Dismiss update notification"
+            className="h-7 w-7 flex items-center justify-center rounded-md opacity-70 hover:opacity-100 transition-opacity"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 };
