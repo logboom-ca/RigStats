@@ -1,3 +1,4 @@
+-- RigStats v2 base schema (immutable baseline; all subsequent changes belong in 0002+ migrations)
 PRAGMA foreign_keys = ON;
 
 -- 1. Households
@@ -30,8 +31,6 @@ CREATE TABLE vehicles (
   purchaseDealer TEXT,
   vin TEXT,
   licensePlate TEXT,
-  specsJson TEXT,
-  notes TEXT NOT NULL DEFAULT '',
   isActive INTEGER NOT NULL DEFAULT 1 CHECK (isActive IN (0, 1)),
   version INTEGER NOT NULL DEFAULT 1,
   deletedAt TEXT,
@@ -130,7 +129,7 @@ CREATE INDEX idx_fuel_details_trailer ON fuel_details(trailerId);
 CREATE TABLE attachments (
   id TEXT PRIMARY KEY NOT NULL,
   householdId TEXT NOT NULL,
-  entityType TEXT NOT NULL CHECK (entityType IN ('expense', 'vehicle', 'trip', 'tire_set', 'issue')),
+  entityType TEXT NOT NULL CHECK (entityType IN ('expense', 'vehicle', 'trip', 'tire_set')),
   entityId TEXT NOT NULL,
   r2Key TEXT NOT NULL,
   fileName TEXT NOT NULL,
@@ -209,7 +208,6 @@ CREATE TABLE maintenance_plans (
   subCategory TEXT NOT NULL DEFAULT 'Scheduled Service',
   intervalKm INTEGER,
   intervalMonths INTEGER,
-  triggerMode TEXT NOT NULL DEFAULT 'whichever_first' CHECK (triggerMode IN ('distance_only', 'time_only', 'whichever_first')),
   lastDoneOdometer INTEGER,
   lastDoneDate TEXT,
   overrideNextDueOdometer INTEGER,
@@ -226,79 +224,3 @@ CREATE TABLE maintenance_plans (
   FOREIGN KEY (vehicleId) REFERENCES vehicles(id) ON DELETE CASCADE
 );
 CREATE INDEX idx_maintenance_plans_household ON maintenance_plans(householdId, deletedAt, vehicleId, sortOrder ASC);
-
--- 10. Vehicle & Trailer Issues / Snags
-CREATE TABLE vehicle_issues (
-  id TEXT PRIMARY KEY NOT NULL,
-  householdId TEXT NOT NULL,
-  vehicleId TEXT NOT NULL,
-  tripId TEXT,
-  title TEXT NOT NULL,
-  category TEXT NOT NULL DEFAULT 'mechanical',
-  severity TEXT NOT NULL DEFAULT 'medium' CHECK (severity IN ('low', 'medium', 'high', 'critical')),
-  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'monitoring', 'parts_ordered', 'resolved')),
-  reportedDate TEXT NOT NULL,
-  reportedOdometer INTEGER,
-  symptoms TEXT NOT NULL DEFAULT '',
-  troubleshootingNotes TEXT NOT NULL DEFAULT '',
-  resolvedDate TEXT,
-  resolvedOdometer INTEGER,
-  resolvedExpenseId TEXT,
-  reportedBy TEXT NOT NULL DEFAULT 'Driver',
-  version INTEGER NOT NULL DEFAULT 1,
-  deletedAt TEXT,
-  createdAt TEXT NOT NULL,
-  updatedAt TEXT NOT NULL,
-  FOREIGN KEY (householdId) REFERENCES households(id) ON DELETE CASCADE,
-  FOREIGN KEY (vehicleId) REFERENCES vehicles(id) ON DELETE CASCADE,
-  FOREIGN KEY (tripId) REFERENCES trips(id) ON DELETE SET NULL,
-  FOREIGN KEY (resolvedExpenseId) REFERENCES expenses(id) ON DELETE SET NULL
-);
-CREATE INDEX idx_vehicle_issues_household ON vehicle_issues(householdId, deletedAt, vehicleId, status, reportedDate DESC);
-
--- 11. Inspection Checklist Templates
-CREATE TABLE checklist_templates (
-  id TEXT PRIMARY KEY NOT NULL,
-  householdId TEXT NOT NULL,
-  vehicleId TEXT,
-  title TEXT NOT NULL,
-  category TEXT NOT NULL DEFAULT 'seasonal',
-  assetScope TEXT NOT NULL DEFAULT 'all' CHECK (assetScope IN ('all', 'vehicle', 'trailer')),
-  intervalMonths INTEGER,
-  intervalKm INTEGER,
-  dueMonth INTEGER,
-  itemsJson TEXT NOT NULL DEFAULT '[]',
-  isPreset INTEGER NOT NULL DEFAULT 0,
-  version INTEGER NOT NULL DEFAULT 1,
-  deletedAt TEXT,
-  createdAt TEXT NOT NULL,
-  updatedAt TEXT NOT NULL,
-  FOREIGN KEY (householdId) REFERENCES households(id) ON DELETE CASCADE,
-  FOREIGN KEY (vehicleId) REFERENCES vehicles(id) ON DELETE SET NULL
-);
-CREATE INDEX idx_checklist_templates_household ON checklist_templates(householdId, deletedAt);
-
--- 12. Inspection Checklist Runs & Seasonal Reports
-CREATE TABLE checklist_runs (
-  id TEXT PRIMARY KEY NOT NULL,
-  householdId TEXT NOT NULL,
-  templateId TEXT NOT NULL,
-  vehicleId TEXT NOT NULL,
-  title TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress', 'completed')),
-  startedDate TEXT NOT NULL,
-  completedDate TEXT,
-  odometer INTEGER,
-  resultsJson TEXT NOT NULL DEFAULT '[]',
-  notes TEXT NOT NULL DEFAULT '',
-  completedBy TEXT NOT NULL DEFAULT 'Driver',
-  version INTEGER NOT NULL DEFAULT 1,
-  deletedAt TEXT,
-  createdAt TEXT NOT NULL,
-  updatedAt TEXT NOT NULL,
-  FOREIGN KEY (householdId) REFERENCES households(id) ON DELETE CASCADE,
-  FOREIGN KEY (templateId) REFERENCES checklist_templates(id) ON DELETE CASCADE,
-  FOREIGN KEY (vehicleId) REFERENCES vehicles(id) ON DELETE CASCADE
-);
-CREATE INDEX idx_checklist_runs_household ON checklist_runs(householdId, deletedAt, vehicleId, startedDate DESC);
-

@@ -22,7 +22,14 @@ interface AttachmentRow {
   createdAt: string;
 }
 
-const VALID_ENTITY_TYPES = new Set(['expense', 'vehicle', 'trip', 'tire_set', 'issue']);
+const VALID_ENTITY_TYPES = new Set([
+  'expense',
+  'vehicle',
+  'trip',
+  'tire_set',
+  'issue',
+  'checklist_run',
+]);
 
 const ENTITY_TABLE_MAP: Record<string, string> = {
   expense: 'expenses',
@@ -30,6 +37,7 @@ const ENTITY_TABLE_MAP: Record<string, string> = {
   trip: 'trips',
   tire_set: 'tire_sets',
   issue: 'vehicle_issues',
+  checklist_run: 'checklist_runs',
 };
 
 function mapAttachmentRow(row: AttachmentRow) {
@@ -71,7 +79,10 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   }
   if (!VALID_ENTITY_TYPES.has(rawEntityType)) {
     return jsonResponse(
-      { error: 'entityType must be one of expense, vehicle, trip, tire_set, or issue.' },
+      {
+        error:
+          'entityType must be one of expense, vehicle, trip, tire_set, issue, or checklist_run.',
+      },
       400
     );
   }
@@ -139,14 +150,15 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   await context.env.DB.prepare(
     `INSERT INTO attachments (
-      id, householdId, entityType, entityId, r2Key, fileName, mimeType, byteSize, deletedAt, createdAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+      id, householdId, entityType, entityId, r2Key, fileName, mimeType, byteSize, deletedAt, r2PurgedAt, createdAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
     ON CONFLICT(id) DO UPDATE SET
       r2Key = excluded.r2Key,
       fileName = excluded.fileName,
       mimeType = excluded.mimeType,
       byteSize = excluded.byteSize,
-      deletedAt = NULL
+      deletedAt = NULL,
+      r2PurgedAt = NULL
     WHERE attachments.householdId = excluded.householdId`
   )
     .bind(
@@ -286,11 +298,28 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
   const householdId = auth.household.householdId;
   const now = new Date().toISOString();
 
-  await context.env.DB.prepare(
-    'UPDATE attachments SET deletedAt = ? WHERE id = ? AND householdId = ?'
+  const existing = await context.env.DB.prepare(
+    'SELECT r2Key FROM attachments WHERE id = ? AND householdId = ?'
   )
-    .bind(now, id, householdId)
+    .bind(id, householdId)
+    .first<{ r2Key: string | null }>();
+
+  let purgedAt: string | null = null;
+  const expectedPrefix = `receipts/${householdId}/`;
+  if (existing?.r2Key && existing.r2Key.startsWith(expectedPrefix)) {
+    try {
+      await context.env.RECEIPTS_BUCKET.delete(existing.r2Key);
+      purgedAt = now;
+    } catch {
+      // Best-effort R2 purge; r2PurgedAt stays NULL so a future sweep can retry
+    }
+  }
+
+  await context.env.DB.prepare(
+    'UPDATE attachments SET deletedAt = ?, r2PurgedAt = COALESCE(?, r2PurgedAt) WHERE id = ? AND householdId = ?'
+  )
+    .bind(now, purgedAt, id, householdId)
     .run();
 
-  return jsonResponse({ deletedId: id });
+  return jsonResponse({ deletedId: id, r2Purged: Boolean(purgedAt) });
 }

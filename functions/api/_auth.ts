@@ -3,6 +3,9 @@ import type { Env } from './_types';
 export interface AuthenticatedHousehold {
   householdId: string;
   householdName: string;
+  defaultCurrency: 'CAD' | 'USD';
+  distanceUnit: 'km' | 'mi';
+  volumeUnit: 'L' | 'gal';
 }
 
 export const MAX_RECEIPT_BYTES = 15 * 1024 * 1024; // 15 MB for photos & PDFs
@@ -62,9 +65,15 @@ export async function requireHouseholdAuth(
   }
 
   const pinHash = await sha256Hex(rawPin);
-  const row = await env.DB.prepare('SELECT id, name FROM households WHERE pinHash = ?')
+  const row = await env.DB.prepare('SELECT * FROM households WHERE pinHash = ?')
     .bind(pinHash)
-    .first<{ id: string; name: string }>();
+    .first<{
+      id: string;
+      name: string;
+      defaultCurrency?: string;
+      distanceUnit?: string;
+      volumeUnit?: string;
+    }>();
 
   if (!row || !row.id) {
     return {
@@ -76,6 +85,9 @@ export async function requireHouseholdAuth(
     household: {
       householdId: String(row.id),
       householdName: String(row.name || 'Household'),
+      defaultCurrency: row.defaultCurrency === 'USD' ? 'USD' : 'CAD',
+      distanceUnit: row.distanceUnit === 'mi' ? 'mi' : 'km',
+      volumeUnit: row.volumeUnit === 'gal' ? 'gal' : 'L',
     },
   };
 }

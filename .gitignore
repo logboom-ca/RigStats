@@ -9,3 +9,5 @@ coverage/
 .rigstats-dev-data/
 .wrangler/
 
+# Prevent AI Studio debug uploads from leaking into public web root
+public/assets/aistudio/

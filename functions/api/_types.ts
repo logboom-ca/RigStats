@@ -53,6 +53,7 @@ export type SyncEntityKind =
   | 'trip'
   | 'expense'
   | 'tireSet'
+  | 'tireEvent'
   | 'maintenancePlan'
   | 'vehicleIssue'
   | 'checklistTemplate'

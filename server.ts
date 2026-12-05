@@ -41,7 +41,14 @@ const VALID_TRIP_STATUSES = new Set(['planned', 'active', 'completed']);
 const VALID_TIRE_SEASONS = new Set(['all_season', 'winter', 'all_terrain', 'summer']);
 const VALID_TIRE_STATUSES = new Set(['mounted', 'stored', 'retired']);
 const VALID_TIRE_EVENT_TYPES = new Set(['mount', 'remove', 'rotate', 'inspect']);
-const VALID_ATTACHMENT_ENTITIES = new Set(['expense', 'vehicle', 'trip', 'tire_set', 'issue']);
+const VALID_ATTACHMENT_ENTITIES = new Set([
+  'expense',
+  'vehicle',
+  'trip',
+  'tire_set',
+  'issue',
+  'checklist_run',
+]);
 const VALID_ISSUE_SEVERITIES = new Set(['low', 'medium', 'high', 'critical']);
 const VALID_ISSUE_STATUSES = new Set(['open', 'monitoring', 'parts_ordered', 'resolved']);
 const VALID_ISSUE_CATEGORIES = new Set([
@@ -72,7 +79,11 @@ interface HouseholdRow {
   id: string;
   name: string;
   pinHash: string;
+  defaultCurrency?: 'CAD' | 'USD';
+  distanceUnit?: 'km' | 'mi';
+  volumeUnit?: 'L' | 'gal';
   createdAt: string;
+  updatedAt?: string;
 }
 
 interface StoreData {
@@ -96,6 +107,7 @@ interface SyncConflict {
     | 'trip'
     | 'expense'
     | 'tireSet'
+    | 'tireEvent'
     | 'maintenancePlan'
     | 'vehicleIssue'
     | 'checklistTemplate'
@@ -107,7 +119,13 @@ interface SyncConflict {
 }
 
 interface AuthedRequest extends Request {
-  household?: { householdId: string; householdName: string };
+  household?: {
+    householdId: string;
+    householdName: string;
+    defaultCurrency: 'CAD' | 'USD';
+    distanceUnit: 'km' | 'mi';
+    volumeUnit: 'L' | 'gal';
+  };
 }
 
 function sha256Hex(input: string): string {
@@ -529,6 +547,9 @@ async function requireHouseholdAuth(
   req.household = {
     householdId: matched.id,
     householdName: matched.name,
+    defaultCurrency: matched.defaultCurrency === 'USD' ? 'USD' : 'CAD',
+    distanceUnit: matched.distanceUnit === 'mi' ? 'mi' : 'km',
+    volumeUnit: matched.volumeUnit === 'gal' ? 'gal' : 'L',
   };
   next();
 }
@@ -618,6 +639,50 @@ async function startServer() {
     res.json({
       householdId: req.household!.householdId,
       householdName: req.household!.householdName,
+      defaultCurrency: req.household!.defaultCurrency,
+      distanceUnit: req.household!.distanceUnit,
+      volumeUnit: req.household!.volumeUnit,
+    });
+  });
+
+  app.patch('/api/auth/verify', requireHouseholdAuth, async (req: AuthedRequest, res) => {
+    const defaultCurrency =
+      req.body?.defaultCurrency === 'USD'
+        ? 'USD'
+        : req.body?.defaultCurrency === 'CAD'
+        ? 'CAD'
+        : req.household!.defaultCurrency;
+    const distanceUnit =
+      req.body?.distanceUnit === 'mi'
+        ? 'mi'
+        : req.body?.distanceUnit === 'km'
+        ? 'km'
+        : req.household!.distanceUnit;
+    const volumeUnit =
+      req.body?.volumeUnit === 'gal'
+        ? 'gal'
+        : req.body?.volumeUnit === 'L'
+        ? 'L'
+        : req.household!.volumeUnit;
+    const now = new Date().toISOString();
+
+    await withStoreLock(async () => {
+      const store = await readStore();
+      store.households = store.households.map((h) =>
+        h.id === req.household!.householdId
+          ? { ...h, defaultCurrency, distanceUnit, volumeUnit, updatedAt: now }
+          : h
+      );
+      await writeStore(store);
+    });
+
+    res.json({
+      householdId: req.household!.householdId,
+      householdName: req.household!.householdName,
+      defaultCurrency,
+      distanceUnit,
+      volumeUnit,
+      updatedAt: now,
     });
   });
 
@@ -1388,6 +1453,7 @@ async function startServer() {
     const syncedSetIds: string[] = [];
     const syncedEventIds: string[] = [];
     const updatedSetVersions: Record<string, number> = {};
+    const updatedEventVersions: Record<string, number> = {};
     const conflicts: SyncConflict[] = [];
 
     try {
@@ -1514,6 +1580,27 @@ async function startServer() {
             continue;
           }
 
+          const existing = existingIdx >= 0 ? store.tireEvents[existingIdx] : null;
+          const clientVersion = Math.max(1, Math.round(Number(ev.version) || 1));
+          if (existing && !existing.deletedAt && !forceOverwrite.has(ev.id)) {
+            const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+            if (clientVersion < serverVersion) {
+              conflicts.push({
+                id: ev.id,
+                entityType: 'tireEvent',
+                localVersion: clientVersion,
+                serverVersion,
+                localRecord: ev,
+                serverRecord: stripDeletedFlag(existing),
+              });
+              continue;
+            }
+          }
+
+          const nextVersion = existing
+            ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+            : 1;
+
           const fl = parseOptionalTread(ev.treadDepthFL);
           const fr = parseOptionalTread(ev.treadDepthFR);
           const rl = parseOptionalTread(ev.treadDepthRL);
@@ -1541,6 +1628,7 @@ async function startServer() {
               : {}),
             notes: String(ev.notes || '').trim().slice(0, 500),
             submittedBy: String(ev.submittedBy || 'Driver').trim().slice(0, 80) || 'Driver',
+            version: nextVersion,
             deletedAt: null,
             createdAt: typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : now,
             updatedAt: typeof ev.updatedAt === 'string' && ev.updatedAt ? ev.updatedAt : now,
@@ -1552,13 +1640,14 @@ async function startServer() {
             store.tireEvents.push(record);
           }
           syncedEventIds.push(ev.id);
+          updatedEventVersions[ev.id] = nextVersion;
         }
 
         await writeStore(store);
       });
       res
         .status(conflicts.length > 0 ? 409 : 200)
-        .json({ syncedSetIds, syncedEventIds, updatedSetVersions, conflicts });
+        .json({ syncedSetIds, syncedEventIds, updatedSetVersions, updatedEventVersions, conflicts });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Tire upsert failed.' });
     }
@@ -1584,7 +1673,7 @@ async function startServer() {
         );
         store.tireEvents = store.tireEvents.map((ev) =>
           ev.tireSetId === id && ev.householdId === householdId
-            ? { ...ev, deletedAt: now, updatedAt: now }
+            ? { ...ev, deletedAt: now, updatedAt: now, version: Number(ev.version || 1) + 1 }
             : ev
         );
         store.attachments = store.attachments.map((a) =>
@@ -1595,7 +1684,7 @@ async function startServer() {
       } else {
         store.tireEvents = store.tireEvents.map((ev) =>
           ev.id === id && ev.householdId === householdId
-            ? { ...ev, deletedAt: now, updatedAt: now }
+            ? { ...ev, deletedAt: now, updatedAt: now, version: Number(ev.version || 1) + 1 }
             : ev
         );
       }
@@ -2278,6 +2367,11 @@ async function startServer() {
     await withStoreLock(async () => {
       const store = await readStore();
       if (kind === 'template') {
+        const affectedRunIds = new Set(
+          store.checklistRuns
+            .filter((r) => r.templateId === id && r.householdId === householdId && !r.deletedAt)
+            .map((r) => String(r.id))
+        );
         store.checklistTemplates = store.checklistTemplates.map((t) =>
           t.id === id && t.householdId === householdId
             ? { ...t, deletedAt: now, updatedAt: now, version: Number(t.version || 1) + 1 }
@@ -2288,11 +2382,25 @@ async function startServer() {
             ? { ...r, deletedAt: now, updatedAt: now, version: Number(r.version || 1) + 1 }
             : r
         );
+        if (affectedRunIds.size > 0) {
+          store.attachments = store.attachments.map((a) =>
+            a.householdId === householdId &&
+            a.entityType === 'checklist_run' &&
+            affectedRunIds.has(String(a.entityId))
+              ? { ...a, deletedAt: now }
+              : a
+          );
+        }
       } else {
         store.checklistRuns = store.checklistRuns.map((r) =>
           r.id === id && r.householdId === householdId
             ? { ...r, deletedAt: now, updatedAt: now, version: Number(r.version || 1) + 1 }
             : r
+        );
+        store.attachments = store.attachments.map((a) =>
+          a.householdId === householdId && a.entityType === 'checklist_run' && a.entityId === id
+            ? { ...a, deletedAt: now }
+            : a
         );
       }
       await writeStore(store);
@@ -2319,7 +2427,8 @@ async function startServer() {
       }
       if (!VALID_ATTACHMENT_ENTITIES.has(entityType)) {
         res.status(400).json({
-          error: 'entityType must be one of expense, vehicle, trip, tire_set, or issue.',
+          error:
+            'entityType must be one of expense, vehicle, trip, tire_set, issue, or checklist_run.',
         });
         return;
       }
@@ -2364,6 +2473,8 @@ async function startServer() {
           ? storeCheck.trips
           : entityType === 'issue'
           ? storeCheck.vehicleIssues
+          : entityType === 'checklist_run'
+          ? storeCheck.checklistRuns
           : storeCheck.tireSets;
       const parentExists = parentCollection.some(
         (row) => row.id === entityId && row.householdId === householdId && !row.deletedAt
@@ -2404,6 +2515,7 @@ async function startServer() {
         mimeType: normalizedMime,
         byteSize: file.size,
         deletedAt: null,
+        r2PurgedAt: null,
         createdAt: now,
       };
 
@@ -2517,14 +2629,29 @@ async function startServer() {
     }
     const householdId = req.household!.householdId;
     const now = new Date().toISOString();
+    let purgedAt: string | null = null;
     await withStoreLock(async () => {
       const store = await readStore();
+      const target = store.attachments.find((a) => a.id === id && a.householdId === householdId);
+      if (target && typeof target.r2Key === 'string') {
+        const filePath = resolveReceiptFilePath(target.r2Key, householdId);
+        if (filePath) {
+          try {
+            await fs.unlink(filePath);
+            purgedAt = now;
+          } catch {
+            // File already removed or missing
+          }
+        }
+      }
       store.attachments = store.attachments.map((a) =>
-        a.id === id && a.householdId === householdId ? { ...a, deletedAt: now } : a
+        a.id === id && a.householdId === householdId
+          ? { ...a, deletedAt: now, r2PurgedAt: purgedAt || a.r2PurgedAt || null }
+          : a
       );
       await writeStore(store);
     });
-    res.json({ deletedId: id });
+    res.json({ deletedId: id, r2Purged: Boolean(purgedAt) });
   });
 
   // --- /api/scan-receipt ---

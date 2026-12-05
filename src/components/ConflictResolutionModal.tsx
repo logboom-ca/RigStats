@@ -8,6 +8,7 @@ const ENTITY_LABELS: Record<SyncConflict['entityType'], string> = {
   trip: 'Trip',
   expense: 'Expense Entry',
   tireSet: 'Tire Set',
+  tireEvent: 'Tire Event',
   maintenancePlan: 'Maintenance Plan Item',
   vehicleIssue: 'Vehicle / Trailer Issue',
   checklistTemplate: 'Checklist Template',
@@ -32,6 +33,11 @@ function summarizeRecordTitle(rec: Record<string, unknown>, entityType: SyncConf
     const date = typeof rec.date === 'string' ? rec.date : '';
     const vendor = typeof rec.vendor === 'string' && rec.vendor ? rec.vendor : String(rec.type || 'Expense');
     return `${date} · ${vendor}`;
+  }
+  if (entityType === 'tireEvent') {
+    const date = typeof rec.date === 'string' ? rec.date : '';
+    const evType = typeof rec.eventType === 'string' ? rec.eventType : 'tire event';
+    return `${date} · ${evType}`;
   }
   return String(rec.id || '').slice(0, 8);
 }

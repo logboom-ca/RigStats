@@ -43,6 +43,7 @@ interface TireEventRow {
   rotationPattern: string | null;
   notes: string;
   submittedBy: string;
+  version?: number;
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -128,6 +129,7 @@ function mapTireEventRow(row: TireEventRow) {
     ...(row.rotationPattern ? { rotationPattern: row.rotationPattern } : {}),
     notes: row.notes || '',
     submittedBy: row.submittedBy || 'Driver',
+    version: Math.max(1, Math.round(Number(row.version) || 1)),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     syncStatus: 'synced' as const,
@@ -191,6 +193,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       syncedSetIds: [],
       syncedEventIds: [],
       updatedSetVersions: {},
+      updatedEventVersions: {},
       conflicts: [],
     });
   }
@@ -207,20 +210,28 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const householdId = auth.household.householdId;
   const now = new Date().toISOString();
 
-  const existingSetsRes = await context.env.DB.prepare(
-    'SELECT * FROM tire_sets WHERE householdId = ?'
-  )
-    .bind(householdId)
-    .all<TireSetRow>();
+  const [existingSetsRes, existingEventsRes] = await Promise.all([
+    context.env.DB.prepare('SELECT * FROM tire_sets WHERE householdId = ?')
+      .bind(householdId)
+      .all<TireSetRow>(),
+    context.env.DB.prepare('SELECT * FROM tire_events WHERE householdId = ?')
+      .bind(householdId)
+      .all<TireEventRow>(),
+  ]);
   const existingSetById = new Map<string, TireSetRow>();
   for (const r of existingSetsRes.results || []) {
     existingSetById.set(r.id, r);
+  }
+  const existingEventById = new Map<string, TireEventRow>();
+  for (const r of existingEventsRes.results || []) {
+    existingEventById.set(r.id, r);
   }
 
   const statements = [];
   const syncedSetIds: string[] = [];
   const syncedEventIds: string[] = [];
   const updatedSetVersions: Record<string, number> = {};
+  const updatedEventVersions: Record<string, number> = {};
   const conflicts: SyncConflictRecord[] = [];
 
   for (const item of rawSets) {
@@ -382,6 +393,27 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     if (!ISO_DATE_RE.test(date)) {
       return jsonResponse({ error: `Invalid YYYY-MM-DD date on tire event ${ev.id}.` }, 400);
     }
+    const existing = existingEventById.get(ev.id);
+    const clientVersion = Math.max(1, Math.round(Number(ev.version) || 1));
+    if (existing && !existing.deletedAt && !forceOverwrite.has(ev.id)) {
+      const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+      if (clientVersion < serverVersion) {
+        conflicts.push({
+          id: ev.id,
+          entityType: 'tireEvent',
+          localVersion: clientVersion,
+          serverVersion,
+          localRecord: ev,
+          serverRecord: mapTireEventRow(existing),
+        });
+        continue;
+      }
+    }
+
+    const nextVersion = existing
+      ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
+      : 1;
+
     const eventType = VALID_EVENT_TYPES.has(String(ev.eventType))
       ? String(ev.eventType)
       : 'inspect';
@@ -406,8 +438,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         `INSERT INTO tire_events (
           id, householdId, vehicleId, tireSetId, eventType, date, time, odometer,
           treadDepthFL, treadDepthFR, treadDepthRL, treadDepthRR, rotationPattern,
-          notes, submittedBy, deletedAt, createdAt, updatedAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+          notes, submittedBy, version, deletedAt, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           vehicleId = excluded.vehicleId,
           tireSetId = excluded.tireSetId,
@@ -422,6 +454,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           rotationPattern = excluded.rotationPattern,
           notes = excluded.notes,
           submittedBy = excluded.submittedBy,
+          version = excluded.version,
           deletedAt = NULL,
           updatedAt = excluded.updatedAt
         WHERE tire_events.householdId = excluded.householdId`
@@ -441,11 +474,13 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         rotationPattern ?? null,
         notes,
         submittedBy,
+        nextVersion,
         createdAt,
         updatedAt
       )
     );
     syncedEventIds.push(ev.id);
+    updatedEventVersions[ev.id] = nextVersion;
   }
 
   if (statements.length > 0) {
@@ -453,7 +488,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   }
 
   return jsonResponse(
-    { syncedSetIds, syncedEventIds, updatedSetVersions, conflicts },
+    { syncedSetIds, syncedEventIds, updatedSetVersions, updatedEventVersions, conflicts },
     conflicts.length > 0 ? 409 : 200
   );
 }
@@ -486,7 +521,7 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
   if (kind === 'set') {
     await context.env.DB.batch([
       context.env.DB.prepare(
-        'UPDATE tire_events SET deletedAt = ?, updatedAt = ? WHERE tireSetId = ? AND householdId = ?'
+        'UPDATE tire_events SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE tireSetId = ? AND householdId = ?'
       ).bind(now, now, id, householdId),
       context.env.DB.prepare(
         'UPDATE tire_sets SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
@@ -497,7 +532,7 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
     ]);
   } else {
     await context.env.DB.prepare(
-      'UPDATE tire_events SET deletedAt = ?, updatedAt = ? WHERE id = ? AND householdId = ?'
+      'UPDATE tire_events SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
     )
       .bind(now, now, id, householdId)
       .run();

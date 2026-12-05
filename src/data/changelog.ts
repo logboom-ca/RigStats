@@ -15,6 +15,27 @@ export interface ChangelogRelease {
 
 export const CHANGELOG_RELEASES: ChangelogRelease[] = [
   {
+    version: '2.4.1',
+    date: '2026-12-04',
+    title: 'D1 Schema Hardening & Pre-Multi-User Readiness',
+    summary:
+      'Resolved the duplicate 0002 migration prefix and added Tier 1 Cloudflare D1 hardening: tire event optimistic concurrency, household preferences, delta-sync indexes, checklist run attachments, and R2 object purge tracking.',
+    changes: [
+      {
+        category: 'Fixed',
+        text: 'Removed the duplicate 0002_trailer_types.sql prefix and cleaned backported columns/tables from 0001_init.sql so fresh D1 databases apply 0001 through 0006 cleanly without affecting live production history.',
+      },
+      {
+        category: 'Added',
+        text: 'Additive Cloudflare D1 migration (0006_pre_multiuser_hardening.sql) adding version conflict detection to tire_events, household-level currency/unit preferences on households, and composite (householdId, updatedAt) delta-sync indexes across all synced tables.',
+      },
+      {
+        category: 'Improved',
+        text: 'Expanded polymorphic attachments to support checklist_run records, added an indexed attachment listing query, and wired automatic R2 object purging with r2PurgedAt tracking on attachment delete.',
+      },
+    ],
+  },
+  {
     version: '2.4.0',
     date: '2026-12-04',
     title: 'Inspection Checklists & Recurring Seasonal Reports',

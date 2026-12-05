@@ -535,15 +535,21 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
         'UPDATE checklist_templates SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
       ).bind(now, now, id, householdId),
       context.env.DB.prepare(
+        "UPDATE attachments SET deletedAt = ? WHERE entityType = 'checklist_run' AND householdId = ? AND entityId IN (SELECT id FROM checklist_runs WHERE templateId = ? AND householdId = ?)"
+      ).bind(now, householdId, id, householdId),
+      context.env.DB.prepare(
         'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE templateId = ? AND householdId = ? AND deletedAt IS NULL'
       ).bind(now, now, id, householdId),
     ]);
   } else {
-    await context.env.DB.prepare(
-      'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
-    )
-      .bind(now, now, id, householdId)
-      .run();
+    await context.env.DB.batch([
+      context.env.DB.prepare(
+        'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+      ).bind(now, now, id, householdId),
+      context.env.DB.prepare(
+        "UPDATE attachments SET deletedAt = ? WHERE entityType = 'checklist_run' AND entityId = ? AND householdId = ?"
+      ).bind(now, id, householdId),
+    ]);
   }
 
   return jsonResponse({ deletedKind: kind, deletedId: id });

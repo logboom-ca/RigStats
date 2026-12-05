@@ -1025,9 +1025,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             .map((ev) => ({
               ...ev,
               householdId: verified.householdId,
+              version: res.updatedEventVersions[ev.id] ?? ev.version ?? 1,
               syncStatus: 'synced' as const,
             }));
           if (syncedChunk.length > 0) await putTireEventsBulkLocal(syncedChunk);
+          for (const c of res.conflicts) {
+            const localRec = chunk.find((ev) => ev.id === c.id);
+            detectedConflicts.push({
+              ...c,
+              localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+            });
+          }
         }
 
         // 6. Push pending manufacturer maintenance plans (50/batch)
@@ -1541,6 +1549,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await putExpenseLocal({ ...(serverRec as unknown as Expense), syncStatus: 'synced' });
         } else if (conflict.entityType === 'tireSet') {
           await putTireSetLocal({ ...(serverRec as unknown as TireSet), syncStatus: 'synced' });
+        } else if (conflict.entityType === 'tireEvent') {
+          await putTireEventLocal({
+            ...(serverRec as unknown as TireEvent),
+            syncStatus: 'synced',
+          });
         } else if (conflict.entityType === 'maintenancePlan') {
           await putMaintenancePlanLocal({
             ...(serverRec as unknown as MaintenancePlanItem),
@@ -1614,6 +1627,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await putTireSetLocal({
             ...local,
             version: res.updatedSetVersions[local.id] ?? conflict.serverVersion + 1,
+            syncStatus: 'synced',
+          });
+        }
+      } else if (conflict.entityType === 'tireEvent') {
+        const local = tireEventsRef.current.find((ev) => ev.id === conflict.id);
+        if (local) {
+          const res = await upsertTiresRemote(pin, {
+            tireEvents: [local],
+            forceOverwriteIds: [conflict.id],
+          });
+          await putTireEventLocal({
+            ...local,
+            version: res.updatedEventVersions[local.id] ?? conflict.serverVersion + 1,
             syncStatus: 'synced',
           });
         }
@@ -3343,6 +3369,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id,
           householdId: DEMO_HOUSEHOLD_ID,
           submittedBy: draft.submittedBy || driverDisplayName,
+          version: 1,
           syncStatus: 'synced',
           createdAt: now,
           updatedAt: now,
@@ -3366,6 +3393,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id,
         householdId: profileRef.current.householdId || 'pending-household',
         submittedBy: draft.submittedBy || driverDisplayName,
+        version: 1,
         syncStatus: 'pending',
         createdAt: now,
         updatedAt: now,
@@ -4694,7 +4722,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             a.entityType === 'vehicle' ||
             a.entityType === 'trip' ||
             a.entityType === 'tire_set' ||
-            a.entityType === 'issue'
+            a.entityType === 'issue' ||
+            a.entityType === 'checklist_run'
               ? a.entityType
               : 'expense',
           entityId: a.entityId!,

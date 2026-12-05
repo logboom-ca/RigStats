@@ -32,7 +32,13 @@ export function getTrailerTypeLabel(trailerType?: TrailerType): string {
   return TRAILER_TYPE_LABELS[trailerType || 'travel'] || 'Travel Trailer';
 }
 
-export type AttachmentEntityType = 'expense' | 'vehicle' | 'trip' | 'tire_set' | 'issue';
+export type AttachmentEntityType =
+  | 'expense'
+  | 'vehicle'
+  | 'trip'
+  | 'tire_set'
+  | 'issue'
+  | 'checklist_run';
 
 export type SyncStatus = 'pending' | 'synced';
 
@@ -324,6 +330,7 @@ export type SyncEntityKind =
   | 'trip'
   | 'expense'
   | 'tireSet'
+  | 'tireEvent'
   | 'maintenancePlan'
   | 'vehicleIssue'
   | 'checklistTemplate'
@@ -653,6 +660,7 @@ export interface TireEvent {
   rotationPattern?: string;
   notes: string;
   submittedBy: string;
+  version?: number;
   deletedAt?: string | null;
   syncStatus: SyncStatus;
   createdAt: string;
@@ -661,7 +669,7 @@ export interface TireEvent {
 
 export type TireEventDraft = Omit<
   TireEvent,
-  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'deletedAt'
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
 >;
 
 export interface TireSetComputedStats {

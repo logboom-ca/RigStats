@@ -79,14 +79,36 @@ function pinHeaders(pin: string, extra?: Record<string, string>): HeadersInit {
   };
 }
 
-export async function verifyHouseholdPin(
-  pin: string
-): Promise<{ householdId: string; householdName: string }> {
+export interface VerifiedHouseholdInfo {
+  householdId: string;
+  householdName: string;
+  defaultCurrency?: 'CAD' | 'USD';
+  distanceUnit?: 'km' | 'mi';
+  volumeUnit?: 'L' | 'gal';
+}
+
+export async function verifyHouseholdPin(pin: string): Promise<VerifiedHouseholdInfo> {
   const res = await fetch('/api/auth/verify', {
     method: 'GET',
     headers: pinHeaders(pin),
   });
-  return parseJsonOrThrow<{ householdId: string; householdName: string }>(res);
+  return parseJsonOrThrow<VerifiedHouseholdInfo>(res);
+}
+
+export async function updateHouseholdPreferencesRemote(
+  pin: string,
+  prefs: {
+    defaultCurrency?: 'CAD' | 'USD';
+    distanceUnit?: 'km' | 'mi';
+    volumeUnit?: 'L' | 'gal';
+  }
+): Promise<VerifiedHouseholdInfo> {
+  const res = await fetch('/api/auth/verify', {
+    method: 'PATCH',
+    headers: pinHeaders(pin, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(prefs),
+  });
+  return parseJsonOrThrow<VerifiedHouseholdInfo>(res);
 }
 
 export async function checkLocalBootstrapStatus(): Promise<{
@@ -255,12 +277,19 @@ export async function upsertTiresRemote(
   syncedSetIds: string[];
   syncedEventIds: string[];
   updatedSetVersions: Record<string, number>;
+  updatedEventVersions: Record<string, number>;
   conflicts: SyncConflict[];
 }> {
   const sets = payload.tireSets || [];
   const events = payload.tireEvents || [];
   if (sets.length === 0 && events.length === 0) {
-    return { syncedSetIds: [], syncedEventIds: [], updatedSetVersions: {}, conflicts: [] };
+    return {
+      syncedSetIds: [],
+      syncedEventIds: [],
+      updatedSetVersions: {},
+      updatedEventVersions: {},
+      conflicts: [],
+    };
   }
   const res = await fetch('/api/tires', {
     method: 'POST',
@@ -289,6 +318,10 @@ export async function upsertTiresRemote(
     updatedSetVersions:
       body?.updatedSetVersions && typeof body.updatedSetVersions === 'object'
         ? (body.updatedSetVersions as Record<string, number>)
+        : {},
+    updatedEventVersions:
+      body?.updatedEventVersions && typeof body.updatedEventVersions === 'object'
+        ? (body.updatedEventVersions as Record<string, number>)
         : {},
     conflicts: Array.isArray(body?.conflicts) ? (body!.conflicts as SyncConflict[]) : [],
   };

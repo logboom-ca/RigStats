@@ -483,7 +483,7 @@ export async function onRequestDelete(context: PagesContext): Promise<Response> 
         'UPDATE tire_sets SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
       ).bind(now, now, id, householdId),
       context.env.DB.prepare(
-        'UPDATE tire_events SET deletedAt = ?, updatedAt = ? WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+        'UPDATE tire_events SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
       ).bind(now, now, id, householdId),
       context.env.DB.prepare(
         'UPDATE maintenance_plans SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
