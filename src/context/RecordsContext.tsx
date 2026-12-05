@@ -158,6 +158,7 @@ export interface RecordsContextValue {
     updates: Array<{ id: string; patch: ExpenseBatchRowPatch }>
   ) => Promise<number>;
   removeExpense: (expenseId: string) => Promise<void>;
+  removeExpensesBatch: (expenseIds: string[]) => Promise<number>;
   addTrip: (draft: TripDraft) => Promise<string>;
   editTrip: (tripId: string, draft: Partial<TripDraft>) => Promise<void>;
   removeTrip: (tripId: string) => Promise<void>;
@@ -1451,6 +1452,107 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       } else {
         pushToast('Deleted locally — will sync removal when online.', 'info');
       }
+    },
+    [bridge, pushToast]
+  );
+
+  const removeExpensesBatch = useCallback(
+    async (expenseIds: string[]): Promise<number> => {
+      const uniqueIds = Array.from(new Set(expenseIds)).filter(Boolean);
+      if (uniqueIds.length === 0) return 0;
+
+      const existingIds = new Set(expensesRef.current.map((e) => e.id));
+      const targetIds = uniqueIds.filter((id) => existingIds.has(id));
+      if (targetIds.length === 0) return 0;
+
+      const targetIdSet = new Set(targetIds);
+      const { mode, isOnline, isConnected } = bridge.getSession();
+
+      const linkedAtts = attachmentsRef.current.filter(
+        (a) => a.entityType === 'expense' && targetIdSet.has(a.entityId)
+      );
+      const linkedRotationEventIds = new Set(
+        targetIds.map((id) => getServiceRotationEventId(id))
+      );
+      const matchingRotationIds = tireEventsRef.current
+        .filter((ev) => linkedRotationEventIds.has(ev.id))
+        .map((ev) => ev.id);
+
+      if (mode === 'demo') {
+        for (const expenseId of targetIds) {
+          await deleteReceiptBlobLocal(expenseId).catch(() => undefined);
+        }
+        for (const a of linkedAtts) {
+          await deletePendingAttachmentBlobLocal(a.id).catch(() => undefined);
+        }
+
+        const nextExpenses = expensesRef.current.filter((e) => !targetIdSet.has(e.id));
+        const nextIssues = vehicleIssuesRef.current.map((issue) =>
+          issue.resolvedExpenseId && targetIdSet.has(issue.resolvedExpenseId)
+            ? { ...issue, resolvedExpenseId: undefined }
+            : issue
+        );
+        const nextAttachments = attachmentsRef.current.filter(
+          (a) => !(a.entityType === 'expense' && targetIdSet.has(a.entityId))
+        );
+        const nextTireEvents =
+          matchingRotationIds.length > 0
+            ? tireEventsRef.current.filter((ev) => !linkedRotationEventIds.has(ev.id))
+            : tireEventsRef.current;
+
+        expensesRef.current = nextExpenses;
+        vehicleIssuesRef.current = nextIssues;
+        attachmentsRef.current = nextAttachments;
+        tireEventsRef.current = nextTireEvents;
+
+        setExpenses(nextExpenses);
+        setVehicleIssues(nextIssues);
+        setAttachments(nextAttachments);
+        if (matchingRotationIds.length > 0) setTireEvents(nextTireEvents);
+
+        bridge.persistDemoSnapshot({
+          expenses: nextExpenses,
+          vehicleIssues: nextIssues,
+          tireEvents: nextTireEvents,
+          attachments: nextAttachments,
+        });
+        pushToast(
+          `Deleted ${targetIds.length} expense ${targetIds.length === 1 ? 'entry' : 'entries'}.`,
+          'info'
+        );
+        return targetIds.length;
+      }
+
+      for (const a of linkedAtts) {
+        await deleteAttachmentLocal(a.id);
+      }
+      for (const evId of matchingRotationIds) {
+        await deleteTireEventLocal(evId);
+        await putPendingDeleteLocal('tireEvent', evId);
+      }
+      for (const expenseId of targetIds) {
+        await clearExpenseReferencesLocal(expenseId);
+        await deleteExpenseLocal(expenseId);
+        await putPendingDeleteLocal('expense', expenseId);
+      }
+      await bridge.refreshFromIndexedDb();
+
+      if (isOnline && isConnected) {
+        pushToast(
+          `Deleted ${targetIds.length} expense ${targetIds.length === 1 ? 'entry' : 'entries'}.`,
+          'info'
+        );
+        void bridge.triggerBackgroundSync({ silent: true });
+      } else {
+        pushToast(
+          `Deleted ${targetIds.length} ${
+            targetIds.length === 1 ? 'entry' : 'entries'
+          } locally — will sync removal when online.`,
+          'info'
+        );
+      }
+
+      return targetIds.length;
     },
     [bridge, pushToast]
   );
@@ -3051,6 +3153,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       bulkEditExpenses,
       batchUpdateExpenses,
       removeExpense,
+      removeExpensesBatch,
       addTrip,
       editTrip,
       removeTrip,
@@ -3104,6 +3207,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       bulkEditExpenses,
       batchUpdateExpenses,
       removeExpense,
+      removeExpensesBatch,
       addTrip,
       editTrip,
       removeTrip,

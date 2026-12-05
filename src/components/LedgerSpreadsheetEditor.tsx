@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, MapPin, RotateCcw, Search, X } from 'lucide-react';
+import { Loader2, MapPin, RotateCcw, Search, Trash2, X } from 'lucide-react';
 import { IsoDateInput } from './IsoDateInput';
 import {
   KNOWN_LOCATIONS,
@@ -28,6 +28,7 @@ export interface LedgerSpreadsheetEditorProps {
   trailers: Vehicle[];
   activeVehicleName?: string;
   onSaveBatch: (updates: Array<{ id: string; patch: ExpenseBatchRowPatch }>) => Promise<number>;
+  onDeleteBatch?: (expenseIds: string[]) => Promise<number>;
   onDirtyChange?: (hasDirty: boolean) => void;
   onNotify?: (message: string, variant?: 'success' | 'info' | 'error') => void;
 }
@@ -280,15 +281,21 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
   trailers,
   activeVehicleName,
   onSaveBatch,
+  onDeleteBatch,
   onDirtyChange,
   onNotify,
 }) => {
   const tableRef = useRef<HTMLTableElement>(null);
+  const selectAllCheckboxRef = useRef<HTMLInputElement>(null);
+  const lastToggledIdRef = useRef<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, SheetRowDraft>>({});
   const [resolvingIds, setResolvingIds] = useState<Set<string>>(() => new Set());
   const [showModifiedOnly, setShowModifiedOnly] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_STEP);
   const [saving, setSaving] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const expenseMap = useMemo(() => new Map(expenses.map((e) => [e.id, e])), [expenses]);
 
@@ -370,6 +377,129 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
     () => displayExpenses.slice(0, visibleLimit),
     [displayExpenses, visibleLimit]
   );
+
+  // Prune selected IDs and stale drafts if expenses are removed externally or filtered out
+  useEffect(() => {
+    const validIds = new Set(expenses.map((e) => e.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setConfirmDeleteIds((prev) => {
+      if (!prev) return prev;
+      const filtered = prev.filter((id) => validIds.has(id));
+      return filtered.length > 0 ? (filtered.length === prev.length ? prev : filtered) : null;
+    });
+  }, [expenses]);
+
+  const selectedInDisplayCount = useMemo(() => {
+    if (selectedIds.size === 0) return 0;
+    let count = 0;
+    for (const e of displayExpenses) {
+      if (selectedIds.has(e.id)) count += 1;
+    }
+    return count;
+  }, [displayExpenses, selectedIds]);
+
+  const allDisplaySelected =
+    displayExpenses.length > 0 && selectedInDisplayCount === displayExpenses.length;
+  const someDisplaySelected =
+    selectedInDisplayCount > 0 && selectedInDisplayCount < displayExpenses.length;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someDisplaySelected;
+    }
+  }, [someDisplaySelected]);
+
+  const handleToggleSelectRow = useCallback(
+    (id: string, shiftKey: boolean) => {
+      setConfirmDeleteIds(null);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastToggledIdRef.current) {
+          const startIdx = displayExpenses.findIndex((e) => e.id === lastToggledIdRef.current);
+          const endIdx = displayExpenses.findIndex((e) => e.id === id);
+          if (startIdx !== -1 && endIdx !== -1) {
+            const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+            const shouldSelect = !prev.has(id);
+            for (let i = lo; i <= hi; i += 1) {
+              if (shouldSelect) next.add(displayExpenses[i].id);
+              else next.delete(displayExpenses[i].id);
+            }
+            return next;
+          }
+        }
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      lastToggledIdRef.current = id;
+    },
+    [displayExpenses]
+  );
+
+  const handleToggleSelectAllDisplay = useCallback(() => {
+    setConfirmDeleteIds(null);
+    if (allDisplaySelected) {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const e of displayExpenses) next.delete(e.id);
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const e of displayExpenses) next.add(e.id);
+        return next;
+      });
+    }
+  }, [allDisplaySelected, displayExpenses]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setConfirmDeleteIds(null);
+    lastToggledIdRef.current = null;
+  }, []);
+
+  const handleConfirmDeleteBatch = useCallback(async () => {
+    if (!onDeleteBatch || !confirmDeleteIds || confirmDeleteIds.length === 0 || deleting) return;
+    const idsToDelete = [...confirmDeleteIds];
+    setDeleting(true);
+    try {
+      await onDeleteBatch(idsToDelete);
+      const deletedSet = new Set(idsToDelete);
+      setDrafts((prev) => {
+        let changed = false;
+        const next: Record<string, SheetRowDraft> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (deletedSet.has(k)) {
+            changed = true;
+          } else {
+            next[k] = v;
+          }
+        }
+        return changed ? next : prev;
+      });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of idsToDelete) next.delete(id);
+        return next;
+      });
+      setConfirmDeleteIds(null);
+      if (lastToggledIdRef.current && deletedSet.has(lastToggledIdRef.current)) {
+        lastToggledIdRef.current = null;
+      }
+    } finally {
+      setDeleting(false);
+    }
+  }, [onDeleteBatch, confirmDeleteIds, deleting]);
 
   const getRowDraft = useCallback(
     (exp: Expense): SheetRowDraft => drafts[exp.id] || createDraftFromExpense(exp),
@@ -724,18 +854,118 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
               </button>
             </>
           )}
+          {onDeleteBatch && selectedIds.size > 0 && (
+            <>
+              <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                · {selectedIds.size} selected
+              </span>
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                className="text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:underline whitespace-nowrap"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                disabled={saving || deleting}
+                onClick={() => setConfirmDeleteIds(Array.from(selectedIds))}
+                className="px-2 py-0.5 rounded border border-[#B8432E]/45 dark:border-[#F07E68]/45 bg-[#B8432E]/10 dark:bg-[#F07E68]/15 hover:bg-[#B8432E]/18 dark:hover:bg-[#F07E68]/25 disabled:opacity-50 text-[#B8432E] dark:text-[#F07E68] text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3 h-3" />
+                Delete Selected ({selectedIds.size})
+              </button>
+            </>
+          )}
         </div>
         <span className="text-[11px]">
           Scroll horizontally for Vendor, Trip, Flags &amp; Notes · Press Enter for next row.
         </span>
       </div>
 
+      {/* Inline Bulk Delete Confirmation Banner */}
+      {onDeleteBatch && confirmDeleteIds && confirmDeleteIds.length > 0 && (
+        <div
+          role="alert"
+          className="px-4 py-2.5 border-b border-[#B8432E]/40 dark:border-[#F07E68]/40 bg-[#B8432E]/10 dark:bg-[#F07E68]/12 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+        >
+          <span className="text-[#1A1D1A] dark:text-[#F2EFE9] font-medium">
+            {confirmDeleteIds.length === 1 ? (
+              <>
+                Permanently delete{' '}
+                <strong className="font-mono tabular-nums">
+                  {expenseMap.get(confirmDeleteIds[0])?.date || 'selected'}
+                </strong>
+                {expenseMap.get(confirmDeleteIds[0])?.vendor
+                  ? ` (${expenseMap.get(confirmDeleteIds[0])?.vendor})`
+                  : ''}{' '}
+                entry?
+              </>
+            ) : (
+              <>
+                Permanently delete{' '}
+                <strong className="font-mono tabular-nums">{confirmDeleteIds.length}</strong>{' '}
+                selected entries? Unsaved edits on other rows will be kept.
+              </>
+            )}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmDeleteIds(null)}
+              className="min-h-[34px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => void handleConfirmDeleteBatch()}
+              className="min-h-[34px] px-3.5 rounded-lg bg-[#B8432E] hover:bg-[#993523] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {deleting ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Deleting…
+                </>
+              ) : (
+                <>
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Confirm Delete ({confirmDeleteIds.length})
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Horizontally Scrollable Batch Edit Grid */}
       <div className="overflow-x-auto">
-        <table ref={tableRef} className="w-full min-w-[1620px] text-left border-collapse">
+        <table ref={tableRef} className="w-full min-w-[1680px] text-left border-collapse">
           <thead>
             <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50">
-              <th className="py-3 px-3 lg:sticky lg:left-0 lg:z-10 bg-[#F0ECE4] dark:bg-[#1D201E] lg:border-r lg:border-[#D4CEC2]/70 lg:dark:border-[#343A35]/70">
+              {onDeleteBatch && (
+                <th className="py-3 px-2 w-[40px] min-w-[40px] text-center lg:sticky lg:left-0 lg:z-10 bg-[#F0ECE4] dark:bg-[#1D201E]">
+                  <input
+                    ref={selectAllCheckboxRef}
+                    type="checkbox"
+                    checked={allDisplaySelected}
+                    onChange={handleToggleSelectAllDisplay}
+                    aria-label={
+                      allDisplaySelected
+                        ? 'Deselect all rows in grid'
+                        : 'Select all rows in grid'
+                    }
+                    className="w-4 h-4 rounded accent-[#C96F43] cursor-pointer align-middle"
+                  />
+                </th>
+              )}
+              <th
+                className={`py-3 px-3 lg:sticky ${
+                  onDeleteBatch ? 'lg:left-[40px]' : 'lg:left-0'
+                } lg:z-10 bg-[#F0ECE4] dark:bg-[#1D201E] lg:border-r lg:border-[#D4CEC2]/70 lg:dark:border-[#343A35]/70`}
+              >
                 Date &amp; Time
               </th>
               <th className="py-3 px-2.5">Type &amp; Grade / Sub-Cat</th>
@@ -747,35 +977,66 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
               <th className="py-3 px-2.5">Trip &amp; Driver</th>
               <th className="py-3 px-2.5">Fuel Flags / Trailer</th>
               <th className="py-3 px-2.5">Notes</th>
-              <th className="py-3 px-2 w-11 text-center" aria-label="Revert row"></th>
+              <th className="py-3 px-2 w-[68px] text-center" aria-label="Row actions"></th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
             {visibleExpenses.map((exp, rowIdx) => {
               const row = getRowDraft(exp);
               const isDirty = dirtyIds.has(exp.id);
+              const isSelected = selectedIds.has(exp.id);
+              const isPendingDelete = confirmDeleteIds?.includes(exp.id) ?? false;
               const isResolving = resolvingIds.has(exp.id);
               const needsLookup =
                 row.locationTouched &&
                 row.locationText.trim() !== '' &&
                 !row.resolvedCoords;
 
+              const stickyCellBg = isPendingDelete
+                ? 'bg-[#F5E4E0] dark:bg-[#32211F]'
+                : isSelected
+                ? 'bg-[#F5EBE3] dark:bg-[#2E2722]'
+                : isDirty
+                ? 'bg-[#F5EBE3] dark:bg-[#2E2722]'
+                : 'bg-[#F7F5F0] dark:bg-[#242825]';
+
               return (
                 <tr
                   key={exp.id}
                   className={`align-top transition-colors ${
-                    isDirty
+                    isPendingDelete
+                      ? 'bg-[#B8432E]/[0.09] dark:bg-[#F07E68]/[0.14]'
+                      : isSelected
+                      ? 'bg-[#C96F43]/[0.09] dark:bg-[#C96F43]/[0.14]'
+                      : isDirty
                       ? 'bg-[#C96F43]/[0.06] dark:bg-[#C96F43]/[0.11]'
                       : 'hover:bg-[#EBE7DF]/35 dark:hover:bg-[#1E211F]/40'
                   }`}
                 >
+                  {/* 0. Selection Checkbox (Sticky left on lg+) */}
+                  {onDeleteBatch && (
+                    <td
+                      className={`p-2 pt-3.5 w-[40px] min-w-[40px] text-center lg:sticky lg:left-0 lg:z-[5] ${stickyCellBg}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => undefined}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleSelectRow(exp.id, e.shiftKey);
+                        }}
+                        aria-label={`Select ${exp.date} entry (${exp.vendor || exp.type})`}
+                        className="w-4 h-4 rounded accent-[#C96F43] cursor-pointer"
+                      />
+                    </td>
+                  )}
+
                   {/* 1. Date & Time (Sticky left on lg+) */}
                   <td
-                    className={`p-2 w-[166px] min-w-[166px] space-y-1 lg:sticky lg:left-0 lg:z-[5] lg:border-r lg:border-[#D4CEC2]/70 lg:dark:border-[#343A35]/70 ${
-                      isDirty
-                        ? 'bg-[#F5EBE3] dark:bg-[#2E2722]'
-                        : 'bg-[#F7F5F0] dark:bg-[#242825]'
-                    }`}
+                    className={`p-2 w-[166px] min-w-[166px] space-y-1 lg:sticky ${
+                      onDeleteBatch ? 'lg:left-[40px]' : 'lg:left-0'
+                    } lg:z-[5] lg:border-r lg:border-[#D4CEC2]/70 lg:dark:border-[#343A35]/70 ${stickyCellBg}`}
                   >
                     <IsoDateInput
                       compact
@@ -1152,21 +1413,33 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
                     />
                   </td>
 
-                  {/* 11. Revert Row */}
+                  {/* 11. Row Actions (Revert & Delete) */}
                   <td className="p-2 text-center">
-                    {isDirty ? (
-                      <button
-                        type="button"
-                        onClick={() => revertRow(exp.id)}
-                        aria-label={`Revert changes to ${exp.date} entry`}
-                        title="Revert this row"
-                        className="p-1.5 rounded-md text-[#C96F43] hover:bg-[#C96F43]/12 transition-colors"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                      </button>
-                    ) : (
-                      <span className="inline-block w-4 h-4" aria-hidden="true" />
-                    )}
+                    <div className="inline-flex items-center justify-center gap-0.5">
+                      {isDirty && (
+                        <button
+                          type="button"
+                          onClick={() => revertRow(exp.id)}
+                          aria-label={`Revert changes to ${exp.date} entry`}
+                          title="Revert this row"
+                          className="p-1.5 rounded-md text-[#C96F43] hover:bg-[#C96F43]/12 transition-colors"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                      )}
+                      {onDeleteBatch && (
+                        <button
+                          type="button"
+                          disabled={saving || deleting}
+                          onClick={() => setConfirmDeleteIds([exp.id])}
+                          aria-label={`Delete ${exp.date} entry`}
+                          title="Delete this row"
+                          className="p-1.5 rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#B8432E] dark:hover:text-[#F07E68] hover:bg-[#B8432E]/10 dark:hover:bg-[#F07E68]/12 transition-colors disabled:opacity-50"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
@@ -1199,7 +1472,7 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
           {dirtyCount > 0 && (
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || deleting}
               onClick={discardAll}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:border-[#87968D] transition-colors whitespace-nowrap"
             >
@@ -1207,11 +1480,22 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
               Discard ({dirtyCount})
             </button>
           )}
+          {onDeleteBatch && selectedIds.size > 0 && (
+            <button
+              type="button"
+              disabled={saving || deleting}
+              onClick={() => setConfirmDeleteIds(Array.from(selectedIds))}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#B8432E]/45 dark:border-[#F07E68]/45 bg-[#B8432E]/8 dark:bg-[#F07E68]/10 hover:bg-[#B8432E]/15 dark:hover:bg-[#F07E68]/20 disabled:opacity-50 text-[#B8432E] dark:text-[#F07E68] text-xs font-semibold transition-colors whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Selected ({selectedIds.size})
+            </button>
+          )}
         </div>
 
         <button
           type="button"
-          disabled={saving || dirtyCount === 0}
+          disabled={saving || deleting || dirtyCount === 0}
           onClick={() => void handleSaveAll()}
           className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
         >

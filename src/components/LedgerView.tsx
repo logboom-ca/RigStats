@@ -710,6 +710,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     bulkEditExpenses,
     batchUpdateExpenses,
     removeExpense,
+    removeExpensesBatch,
     deleteAttachment,
     exportHouseholdBackupJson,
   } = useRecords();
@@ -734,6 +735,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [selectionMode, setSelectionMode] = useState(false);
   const [showBulkEditModal, setShowBulkEditModal] = useState(false);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [deletingBulk, setDeletingBulk] = useState(false);
   const [viewMode, setViewMode] = useState<'ledger' | 'batchEdit'>('ledger');
   const [batchHasDirtyRows, setBatchHasDirtyRows] = useState(false);
   const [confirmExitBatchEdit, setConfirmExitBatchEdit] = useState(false);
@@ -982,8 +985,15 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const handleClearSelection = useCallback(() => {
     setSelectedIds(new Set());
     setSelectionMode(false);
+    setConfirmBulkDelete(false);
     lastToggledIdRef.current = null;
   }, []);
+
+  useEffect(() => {
+    if (selectedIds.size === 0 && confirmBulkDelete) {
+      setConfirmBulkDelete(false);
+    }
+  }, [selectedIds.size, confirmBulkDelete]);
 
   const handleApplyBulkEdit = useCallback(
     async (patch: ExpenseBulkEditPatch) => {
@@ -992,10 +1002,27 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
       await bulkEditExpenses(ids, patch);
       setSelectedIds(new Set());
       setSelectionMode(false);
+      setConfirmBulkDelete(false);
       lastToggledIdRef.current = null;
     },
     [bulkEditExpenses, selectedIds]
   );
+
+  const handleBulkDeleteSelected = useCallback(async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0 || deletingBulk) return;
+    setDeletingBulk(true);
+    try {
+      await removeExpensesBatch(ids);
+      setSelectedIds(new Set());
+      setSelectionMode(false);
+      setConfirmBulkDelete(false);
+      setShowBulkEditModal(false);
+      lastToggledIdRef.current = null;
+    } finally {
+      setDeletingBulk(false);
+    }
+  }, [selectedIds, deletingBulk, removeExpensesBatch]);
 
   const showMobileCheckboxes = selectionMode || selectedIds.size > 0;
 
@@ -1382,23 +1409,59 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleClearSelection}
-              className="min-h-[34px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] transition-colors whitespace-nowrap"
-            >
-              Clear
-            </button>
-            <button
-              type="button"
-              disabled={selectedIds.size === 0}
-              onClick={() => setShowBulkEditModal(true)}
-              className="min-h-[34px] px-3.5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              Bulk Edit Fields
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {confirmBulkDelete ? (
+              <>
+                <span className="text-xs font-semibold text-[#B8432E] dark:text-[#F07E68] mr-1">
+                  Delete {selectedIds.size} {selectedIds.size === 1 ? 'entry' : 'entries'}?
+                </span>
+                <button
+                  type="button"
+                  disabled={deletingBulk}
+                  onClick={() => setConfirmBulkDelete(false)}
+                  className="min-h-[34px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] transition-colors whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingBulk || selectedIds.size === 0}
+                  onClick={() => void handleBulkDeleteSelected()}
+                  className="min-h-[34px] px-3.5 rounded-lg bg-[#B8432E] hover:bg-[#993523] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {deletingBulk ? 'Deleting…' : `Confirm Delete (${selectedIds.size})`}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleClearSelection}
+                  className="min-h-[34px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] transition-colors whitespace-nowrap"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedIds.size === 0}
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="min-h-[34px] px-3 rounded-lg border border-[#B8432E]/45 dark:border-[#F07E68]/45 bg-[#B8432E]/8 dark:bg-[#F07E68]/10 hover:bg-[#B8432E]/15 dark:hover:bg-[#F07E68]/20 disabled:opacity-50 text-[#B8432E] dark:text-[#F07E68] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Selected
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedIds.size === 0}
+                  onClick={() => setShowBulkEditModal(true)}
+                  className="min-h-[34px] px-3.5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Bulk Edit Fields
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -1412,6 +1475,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           trailers={trailers}
           activeVehicleName={activeVehicle?.name}
           onSaveBatch={batchUpdateExpenses}
+          onDeleteBatch={removeExpensesBatch}
           onDirtyChange={handleBatchDirtyChange}
           onNotify={pushToast}
         />
@@ -1654,6 +1718,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           trailers={trailers}
           trips={vehicleTrips}
           onApply={handleApplyBulkEdit}
+          onDeleteSelected={handleBulkDeleteSelected}
           onClose={() => setShowBulkEditModal(false)}
         />
       )}

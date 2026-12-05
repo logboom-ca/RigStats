@@ -5,6 +5,7 @@ import {
   Crosshair,
   Loader2,
   MapPin,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -40,6 +41,7 @@ interface BulkEditExpensesModalProps {
   trailers: Vehicle[];
   trips: Trip[];
   onApply: (patch: ExpenseBulkEditPatch) => Promise<void>;
+  onDeleteSelected?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -50,6 +52,7 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
   trailers,
   trips,
   onApply,
+  onDeleteSelected,
   onClose,
 }) => {
   const inputClass =
@@ -115,6 +118,7 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
   const [notesText, setNotesText] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -435,6 +439,20 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to apply bulk edit.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (!onDeleteSelected || submitting) return;
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      await onDeleteSelected();
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete selected entries.');
     } finally {
       setSubmitting(false);
     }
@@ -1244,36 +1262,83 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
 
           {/* Sticky Footer */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 sm:px-5 py-3.5 border-t border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#181A18]/55 shrink-0">
-            <span className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-              {enabledFieldCount === 0
-                ? 'Select one or more fields above'
-                : `${enabledFieldCount} ${
-                    enabledFieldCount === 1 ? 'field' : 'fields'
-                  } → ${selectedExpenses.length} ${
-                    selectedExpenses.length === 1 ? 'entry' : 'entries'
-                  }`}
-            </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {onDeleteSelected && !confirmDelete && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setConfirmDelete(true)}
+                  className="min-h-[36px] px-3 rounded-lg border border-[#B8432E]/45 dark:border-[#F07E68]/45 bg-[#B8432E]/8 dark:bg-[#F07E68]/10 hover:bg-[#B8432E]/15 dark:hover:bg-[#F07E68]/20 disabled:opacity-50 text-[#B8432E] dark:text-[#F07E68] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Selected ({selectedExpenses.length})
+                </button>
+              )}
+              {!confirmDelete && (
+                <span className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                  {enabledFieldCount === 0
+                    ? 'Select one or more fields above'
+                    : `${enabledFieldCount} ${
+                        enabledFieldCount === 1 ? 'field' : 'fields'
+                      } → ${selectedExpenses.length} ${
+                        selectedExpenses.length === 1 ? 'entry' : 'entries'
+                      }`}
+                </span>
+              )}
+              {confirmDelete && (
+                <span className="text-xs font-semibold text-[#B8432E] dark:text-[#F07E68]">
+                  Permanently delete {selectedExpenses.length}{' '}
+                  {selectedExpenses.length === 1 ? 'entry' : 'entries'}?
+                </span>
+              )}
+            </div>
 
             <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={submitting}
-                className="min-h-[42px] px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F] transition-colors whitespace-nowrap"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submitting || enabledFieldCount === 0}
-                className="flex-1 sm:flex-initial min-h-[42px] px-5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-              >
-                {submitting
-                  ? 'Applying…'
-                  : `Apply to ${selectedExpenses.length} ${
-                      selectedExpenses.length === 1 ? 'Entry' : 'Entries'
-                    }`}
-              </button>
+              {confirmDelete ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    disabled={submitting}
+                    className="min-h-[42px] px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F] transition-colors whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleConfirmBulkDelete()}
+                    className="flex-1 sm:flex-initial min-h-[42px] px-5 rounded-lg bg-[#B8432E] hover:bg-[#993523] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {submitting
+                      ? 'Deleting…'
+                      : `Confirm Delete (${selectedExpenses.length})`}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    disabled={submitting}
+                    className="min-h-[42px] px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F] transition-colors whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting || enabledFieldCount === 0}
+                    className="flex-1 sm:flex-initial min-h-[42px] px-5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    {submitting
+                      ? 'Applying…'
+                      : `Apply to ${selectedExpenses.length} ${
+                          selectedExpenses.length === 1 ? 'Entry' : 'Entries'
+                        }`}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </form>
