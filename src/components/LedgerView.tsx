@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertTriangle,
   ArrowDown,
@@ -34,7 +35,15 @@ import {
 } from '../utils/calculations';
 import { formatCoordinates } from '../utils/telemetry';
 import { resolveCoordinatesOffline } from '../data/locationCatalog';
-import { CATEGORY_META, type Expense, type ExpenseType } from '../types';
+import {
+  CATEGORY_META,
+  type Expense,
+  type ExpenseReviewFlag,
+  type ExpenseType,
+  type MaintenancePlanItem,
+  type Trip,
+  type Vehicle,
+} from '../types';
 
 interface LedgerViewProps {
   onEditExpense: (expense: Expense) => void;
@@ -42,6 +51,574 @@ interface LedgerViewProps {
 
 type SortKey = 'date' | 'odometer' | 'totalCost' | 'type';
 type QuickFlagFilter = 'towing' | 'offRoad' | 'missed' | 'review' | 'usd';
+type ViewportMode = 'mobile' | 'tablet' | 'desktop';
+
+function getViewportMode(): ViewportMode {
+  if (typeof window === 'undefined') return 'desktop';
+  if (window.innerWidth >= 1024) return 'desktop';
+  if (window.innerWidth >= 768) return 'tablet';
+  return 'mobile';
+}
+
+function useViewportMode(): ViewportMode {
+  const [mode, setMode] = useState<ViewportMode>(getViewportMode);
+
+  useEffect(() => {
+    const update = () => setMode(getViewportMode());
+    const mqDesktop = window.matchMedia('(min-width: 1024px)');
+    const mqTablet = window.matchMedia('(min-width: 768px)');
+    mqDesktop.addEventListener('change', update);
+    mqTablet.addEventListener('change', update);
+    return () => {
+      mqDesktop.removeEventListener('change', update);
+      mqTablet.removeEventListener('change', update);
+    };
+  }, []);
+
+  return mode;
+}
+
+interface LedgerRowItemProps {
+  exp: Expense;
+  flags: ExpenseReviewFlag[];
+  attachmentCount: number;
+  linkedTrip?: Trip;
+  linkedTrailer?: Vehicle;
+  planMap: Map<string, MaintenancePlanItem>;
+  isConfirmingDelete: boolean;
+  onEdit: (exp: Expense) => void;
+  onViewReceipt: (exp: Expense) => void;
+  onRequestDelete: (id: string) => void;
+  onConfirmDelete: (id: string) => void;
+  onCancelDelete: () => void;
+}
+
+const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
+  ({
+    exp,
+    flags,
+    attachmentCount,
+    linkedTrip,
+    linkedTrailer,
+    planMap,
+    isConfirmingDelete,
+    onEdit,
+    onViewReceipt,
+    onRequestDelete,
+    onConfirmDelete,
+    onCancelDelete,
+  }) => {
+    const hasAttachment =
+      attachmentCount > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
+    const effectivePpl =
+      exp.type === 'fuel' && exp.pricePerLitre
+        ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
+        : undefined;
+
+    return (
+      <div
+        role="row"
+        className={`grid grid-cols-[118px_168px_minmax(220px,1fr)_110px_118px_124px] xl:grid-cols-[118px_168px_minmax(240px,1fr)_110px_118px_100px_124px] items-start border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors text-sm ${
+          flags.length > 0 ? 'bg-[#C96F43]/5' : ''
+        }`}
+      >
+        {/* Date */}
+        <div
+          role="cell"
+          className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap text-[#1A1D1A] dark:text-[#F2EFE9]"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <span>{exp.date}</span>
+            {exp.syncStatus === 'pending' && (
+              <span
+                title="Pending sync to household database"
+                className="inline-flex items-center text-[#C96F43]"
+              >
+                <Clock className="w-3 h-3" />
+              </span>
+            )}
+          </span>
+          {exp.time && (
+            <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+              {exp.time}
+            </span>
+          )}
+        </div>
+
+        {/* Category */}
+        <div role="cell" className="py-3 px-4 min-w-0">
+          <div className="text-xs truncate">
+            <span className="font-semibold" style={{ color: CATEGORY_META[exp.type].color }}>
+              {CATEGORY_META[exp.type].label}
+            </span>
+            {exp.subCategory && (
+              <span className="text-[#555B55] dark:text-[#9FA6A0]"> · {exp.subCategory}</span>
+            )}
+            {exp.type === 'fuel' && (
+              <span className="text-[#555B55] dark:text-[#9FA6A0]">
+                {' '}
+                · {exp.fuelGrade || 'Regular'}
+                {exp.isFullTank === false ? ' · Partial' : ''}
+                {exp.missedFillUp ? ' · Missed' : ''}
+              </span>
+            )}
+          </div>
+          {flags.length > 0 && (
+            <span
+              title={flags.map((f) => f.detail).join(' | ')}
+              className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#C96F43]"
+            >
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+              Review ({flags.length})
+            </span>
+          )}
+        </div>
+
+        {/* Details & Vendor */}
+        <div role="cell" className="py-3 px-4 min-w-0">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] min-w-0">
+            {exp.towing && (
+              <Truck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" aria-label="Towing" />
+            )}
+            {exp.isOffRoad && (
+              <Mountain className="w-3.5 h-3.5 text-[#87968D] shrink-0" aria-label="Off-Road" />
+            )}
+            <span className="truncate">
+              {exp.brand &&
+              exp.vendor &&
+              exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
+                ? `${exp.brand} — ${exp.vendor}`
+                : exp.vendor || exp.brand || (exp.type === 'fuel' ? 'Fuel Station' : '—')}
+            </span>
+            {exp.type === 'fuel' && exp.litres && (
+              <span className="font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                · {exp.litres.toFixed(1)}L
+                {exp.originalVolumeUnit === 'gal' && exp.originalVolume
+                  ? ` (${exp.originalVolume.toFixed(2)} gal)`
+                  : ''}{' '}
+                @ {effectivePpl !== undefined ? formatPricePerLitre(effectivePpl) : '—'}
+              </span>
+            )}
+            {exp.coverageMonths && exp.coverageMonths > 1 && (
+              <span className="font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                · {exp.coverageMonths} mo
+              </span>
+            )}
+          </div>
+          {exp.type === 'fuel' && exp.pumpDiscountPerLitre && exp.pumpDiscountPerLitre > 0 && (
+            <div className="text-[10px] font-mono text-[#87968D] mt-0.5">
+              Pump discount −${exp.pumpDiscountPerLitre.toFixed(3)}/L applied
+            </div>
+          )}
+          {(exp.notes ||
+            linkedTrip ||
+            linkedTrailer ||
+            (exp.latitude !== undefined && exp.longitude !== undefined)) && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+              {linkedTrip && (
+                <span className="inline-flex items-center gap-1 font-medium text-[#C96F43] shrink-0">
+                  <Route className="w-3 h-3" />
+                  {linkedTrip.name}
+                </span>
+              )}
+              {linkedTrailer && (
+                <span className="inline-flex items-center gap-1 font-medium text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                  <Caravan className="w-3 h-3 text-[#87968D]" />
+                  {linkedTrailer.name}
+                </span>
+              )}
+              {exp.latitude !== undefined && exp.longitude !== undefined && (
+                <span
+                  className="inline-flex items-center gap-0.5 tabular-nums shrink-0"
+                  title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
+                >
+                  <MapPin className="w-3 h-3 text-[#87968D]" />
+                  {resolveCoordinatesOffline(exp.latitude, exp.longitude)?.label || (
+                    <span className="font-mono">
+                      {exp.latitude.toFixed(3)}, {exp.longitude.toFixed(3)}
+                    </span>
+                  )}
+                </span>
+              )}
+              {exp.notes && <span className="truncate max-w-[220px]">{exp.notes}</span>}
+            </div>
+          )}
+          {flags.length > 0 && (
+            <p className="text-[10px] text-[#C96F43] mt-0.5">
+              {flags.map((f) => f.detail).join(' · ')}
+            </p>
+          )}
+          {exp.type === 'maintenance' &&
+            (exp.nextDueOdometer ||
+              exp.nextDueDate ||
+              exp.warrantyExpires ||
+              (exp.maintenancePlanIds && exp.maintenancePlanIds.length > 0)) && (
+              <div className="flex flex-wrap items-center gap-1.5 mt-1 font-mono tabular-nums text-[10px]">
+                {(exp.maintenancePlanIds || []).map((pid) => {
+                  const plan = planMap.get(pid);
+                  if (!plan) return null;
+                  return (
+                    <span
+                      key={pid}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30 font-sans"
+                    >
+                      <Tag className="w-2.5 h-2.5 shrink-0" />
+                      {plan.title}
+                    </span>
+                  );
+                })}
+                {exp.nextDueOdometer && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                    <Gauge className="w-2.5 h-2.5 shrink-0" />
+                    Due at {formatNumber(exp.nextDueOdometer)} km
+                  </span>
+                )}
+                {exp.nextDueDate && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                    <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                    Due {exp.nextDueDate}
+                  </span>
+                )}
+                {exp.warrantyExpires && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30">
+                    <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                    Warranty until {exp.warrantyExpires}
+                  </span>
+                )}
+              </div>
+            )}
+        </div>
+
+        {/* Odometer */}
+        <div
+          role="cell"
+          className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap text-[#555B55] dark:text-[#9FA6A0]"
+        >
+          {exp.odometer > 0 ? `${formatNumber(exp.odometer)} km` : '—'}
+        </div>
+
+        {/* Total */}
+        <div
+          role="cell"
+          className="py-3 px-4 text-right font-mono font-semibold text-sm tabular-nums whitespace-nowrap text-[#1A1D1A] dark:text-[#F2EFE9]"
+        >
+          <div>{formatCurrency(exp.totalCost, 'CAD')}</div>
+          {exp.currency === 'USD' && typeof exp.originalTotalCost === 'number' && (
+            <div className="text-[10px] font-normal text-[#555B55] dark:text-[#9FA6A0]">
+              US${exp.originalTotalCost.toFixed(2)}
+            </div>
+          )}
+        </div>
+
+        {/* Driver (xl+) */}
+        <div
+          role="cell"
+          className="py-3 px-4 text-xs text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap hidden xl:block truncate"
+        >
+          {exp.submittedBy}
+        </div>
+
+        {/* Actions */}
+        <div role="cell" className="py-2.5 px-3 text-right whitespace-nowrap">
+          {isConfirmingDelete ? (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onConfirmDelete(exp.id)}
+                className="min-h-[32px] px-2.5 py-1 rounded bg-[#C96F43] text-white text-xs font-medium"
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={onCancelDelete}
+                className="min-h-[32px] px-2.5 py-1 rounded border border-[#D4CEC2] dark:border-[#343A35] text-xs"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1">
+              {hasAttachment && (
+                <button
+                  type="button"
+                  onClick={() => onViewReceipt(exp)}
+                  aria-label="View attached receipt"
+                  title={`View ${Math.max(1, attachmentCount)} attachment${
+                    attachmentCount > 1 ? 's' : ''
+                  }`}
+                  className="inline-flex items-center gap-0.5 p-1.5 rounded-md text-[#C96F43] hover:bg-[#C96F43]/10 font-mono text-[11px]"
+                >
+                  {exp.receiptMimeType?.includes('pdf') ? (
+                    <FileText className="w-4 h-4" />
+                  ) : (
+                    <Paperclip className="w-4 h-4" />
+                  )}
+                  {attachmentCount > 1 && <span>{attachmentCount}</span>}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onEdit(exp)}
+                aria-label="Edit entry"
+                className="p-1.5 rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F]"
+              >
+                <Edit3 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onRequestDelete(exp.id)}
+                aria-label="Delete entry"
+                className="p-1.5 rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F]"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+);
+LedgerDesktopRow.displayName = 'LedgerDesktopRow';
+
+const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
+  ({
+    exp,
+    flags,
+    attachmentCount,
+    linkedTrip,
+    linkedTrailer,
+    planMap,
+    isConfirmingDelete,
+    onEdit,
+    onViewReceipt,
+    onRequestDelete,
+    onConfirmDelete,
+    onCancelDelete,
+  }) => {
+    const hasAttachment =
+      attachmentCount > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
+    const effectivePpl =
+      exp.type === 'fuel' && exp.pricePerLitre
+        ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
+        : undefined;
+
+    return (
+      <div
+        className={`rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border p-4 space-y-2 h-full flex flex-col justify-between ${
+          flags.length > 0
+            ? 'border-[#C96F43]/60'
+            : 'border-[#D4CEC2] dark:border-[#343A35]'
+        }`}
+      >
+        <div className="space-y-2">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                {exp.brand && exp.vendor && exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
+                  ? `${exp.brand} — ${exp.vendor}`
+                  : exp.vendor || exp.brand || exp.subCategory || CATEGORY_META[exp.type].label}
+              </p>
+              <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                <span style={{ color: CATEGORY_META[exp.type].color }} className="font-medium">
+                  {CATEGORY_META[exp.type].label}
+                </span>
+                {exp.towing ? ' · Towing' : ''}
+                {exp.isOffRoad ? ' · Off-Road' : ''}
+                {exp.missedFillUp ? ' · Missed' : ''}
+              </p>
+            </div>
+            <div className="text-right shrink-0">
+              <p className="text-base font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {formatCurrency(exp.totalCost, 'CAD')}
+              </p>
+              {exp.currency === 'USD' && typeof exp.originalTotalCost === 'number' && (
+                <p className="text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0]">
+                  US${exp.originalTotalCost.toFixed(2)}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {flags.length > 0 && (
+            <div className="flex items-start gap-1.5 rounded-lg bg-[#C96F43]/10 border border-[#C96F43]/30 px-2.5 py-1.5 text-[11px] text-[#C96F43]">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{flags.map((f) => f.detail).join(' · ')}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+            <span>
+              {exp.date}
+              {exp.time ? ` ${exp.time}` : ''}
+            </span>
+            {exp.odometer > 0 && (
+              <>
+                <span>·</span>
+                <span>{formatNumber(exp.odometer)} km</span>
+              </>
+            )}
+            {exp.type === 'fuel' && exp.litres && (
+              <>
+                <span>·</span>
+                <span>
+                  {exp.litres.toFixed(1)}L
+                  {exp.originalVolumeUnit === 'gal' && exp.originalVolume
+                    ? ` (${exp.originalVolume.toFixed(2)}g)`
+                    : ''}
+                  {effectivePpl !== undefined ? ` @ ${formatPricePerLitre(effectivePpl)}` : ''}
+                  {exp.isFullTank === false ? ' (Partial)' : ''}
+                </span>
+              </>
+            )}
+            {exp.latitude !== undefined && exp.longitude !== undefined && (
+              <>
+                <span>·</span>
+                <span
+                  className="inline-flex items-center gap-0.5"
+                  title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
+                >
+                  <MapPin className="w-3 h-3 text-[#87968D]" />
+                  {resolveCoordinatesOffline(exp.latitude, exp.longitude)?.label ||
+                    `${exp.latitude.toFixed(3)}, ${exp.longitude.toFixed(3)}`}
+                </span>
+              </>
+            )}
+            <span>·</span>
+            <span className="font-sans">{exp.submittedBy}</span>
+          </div>
+
+          {(linkedTrip || linkedTrailer) && (
+            <div className="flex flex-wrap items-center gap-3">
+              {linkedTrip && (
+                <p className="inline-flex items-center gap-1 text-xs font-medium text-[#C96F43]">
+                  <Route className="w-3.5 h-3.5 shrink-0" />
+                  <span>{linkedTrip.name}</span>
+                </p>
+              )}
+              {linkedTrailer && (
+                <p className="inline-flex items-center gap-1 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                  <Caravan className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                  <span>{linkedTrailer.name}</span>
+                </p>
+              )}
+            </div>
+          )}
+
+          {exp.notes && (
+            <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">{exp.notes}</p>
+          )}
+
+          {exp.type === 'maintenance' &&
+            (exp.nextDueOdometer ||
+              exp.nextDueDate ||
+              exp.warrantyExpires ||
+              (exp.maintenancePlanIds && exp.maintenancePlanIds.length > 0)) && (
+              <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px]">
+                {(exp.maintenancePlanIds || []).map((pid) => {
+                  const plan = planMap.get(pid);
+                  if (!plan) return null;
+                  return (
+                    <span
+                      key={pid}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30 font-sans"
+                    >
+                      <Tag className="w-3 h-3 shrink-0" />
+                      {plan.title}
+                    </span>
+                  );
+                })}
+                {exp.nextDueOdometer && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                    <Gauge className="w-3 h-3 shrink-0" />
+                    Due at {formatNumber(exp.nextDueOdometer)} km
+                  </span>
+                )}
+                {exp.nextDueDate && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
+                    <CalendarClock className="w-3 h-3 shrink-0" />
+                    Due {exp.nextDueDate}
+                  </span>
+                )}
+                {exp.warrantyExpires && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30">
+                    <ShieldCheck className="w-3 h-3 shrink-0" />
+                    Warranty until {exp.warrantyExpires}
+                  </span>
+                )}
+              </div>
+            )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+          <div className="flex items-center gap-2">
+            {hasAttachment && (
+              <button
+                type="button"
+                onClick={() => onViewReceipt(exp)}
+                className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#C96F43]/10 text-xs font-semibold text-[#C96F43] hover:bg-[#C96F43]/15"
+              >
+                {exp.receiptMimeType?.includes('pdf') ? (
+                  <FileText className="w-3.5 h-3.5" />
+                ) : (
+                  <Paperclip className="w-3.5 h-3.5" />
+                )}
+                {attachmentCount > 1 ? `Files (${attachmentCount})` : 'Receipt'}
+              </button>
+            )}
+            {exp.syncStatus === 'pending' && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#C96F43]">
+                <Clock className="w-3 h-3" />
+                Pending
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onEdit(exp)}
+              className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F]"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              Edit
+            </button>
+            {isConfirmingDelete ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onConfirmDelete(exp.id)}
+                  className="min-h-[44px] px-3 rounded-lg bg-[#C96F43] text-white text-xs font-medium"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={onCancelDelete}
+                  className="min-h-[44px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequestDelete(exp.id)}
+                className="min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-[#C96F43] hover:bg-[#C96F43]/10"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+);
+LedgerCard.displayName = 'LedgerCard';
+
+const EMPTY_FLAGS: ExpenseReviewFlag[] = [];
 
 export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const { vehicles, trailers, activeVehicleId, activeVehicle } = useFleet();
@@ -49,13 +626,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     expenses,
     trips,
     maintenancePlans,
+    attachments,
     removeExpense,
-    getEntityAttachments,
     deleteAttachment,
     exportHouseholdBackupJson,
   } = useRecords();
 
+  const viewportMode = useViewportMode();
+  const listContainerRef = useRef<HTMLDivElement>(null);
+
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [typeFilter, setTypeFilter] = useState<ExpenseType | 'all'>('all');
   const [tripFilter, setTripFilter] = useState<string>('all');
   const [trailerFilter, setTrailerFilter] = useState<string>('all');
@@ -77,6 +658,16 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   );
   const tripMap = useMemo(() => new Map(trips.map((t) => [t.id, t])), [trips]);
 
+  const attachmentCountByExpenseId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const att of attachments) {
+      if (att.entityType === 'expense') {
+        counts.set(att.entityId, (counts.get(att.entityId) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [attachments]);
+
   const vehicleExpenses = useMemo(
     () => (activeVehicleId ? expenses.filter((e) => e.vehicleId === activeVehicleId) : expenses),
     [expenses, activeVehicleId]
@@ -97,7 +688,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   }, [vehicleExpenses, planMap]);
 
   const reviewFlagsById = useMemo(() => {
-    const map = new Map<string, ReturnType<typeof getExpenseReviewFlags>>();
+    const map = new Map<string, ExpenseReviewFlag[]>();
     for (const exp of vehicleExpenses) {
       const flags = getExpenseReviewFlags(exp, vehicleExpenses, vehicles);
       if (flags.length > 0) map.set(exp.id, flags);
@@ -105,14 +696,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     return map;
   }, [vehicleExpenses, vehicles]);
 
-  const toggleQuickFlag = (flag: QuickFlagFilter) => {
-    setQuickFlags((prev) =>
-      prev.includes(flag) ? prev.filter((f) => f !== flag) : [...prev, flag]
-    );
-  };
-
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return vehicleExpenses
       .filter((e) => {
         if (typeFilter !== 'all' && e.type !== typeFilter) return false;
@@ -169,7 +754,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
       });
   }, [
     vehicleExpenses,
-    search,
+    deferredSearch,
     typeFilter,
     tripFilter,
     trailerFilter,
@@ -183,31 +768,88 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     planMap,
   ]);
 
-  const toggleSort = (key: SortKey) => {
-    if (sortKey === key) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortKey(key);
-      setSortDir('desc');
-    }
-  };
+  const filteredTotalCost = useMemo(
+    () => filtered.reduce((sum, e) => sum + e.totalCost, 0),
+    [filtered]
+  );
 
-  const handleExportCsv = () => {
+  // Pair cards 2-per-row on portrait tablet (768–1023px); 1-per-row on mobile & desktop
+  const virtualRowCount =
+    viewportMode === 'tablet' ? Math.ceil(filtered.length / 2) : filtered.length;
+
+  const [scrollMargin, setScrollMargin] = useState(0);
+  useEffect(() => {
+    const updateMargin = () => {
+      if (listContainerRef.current) {
+        setScrollMargin(listContainerRef.current.offsetTop);
+      }
+    };
+    updateMargin();
+    window.addEventListener('resize', updateMargin);
+    return () => window.removeEventListener('resize', updateMargin);
+  }, [quickFlags.length, trailerFilter, maintenanceTagFilter, viewportMode]);
+
+  const virtualizer = useWindowVirtualizer({
+    count: virtualRowCount,
+    estimateSize: () => (viewportMode === 'desktop' ? 68 : 196),
+    overscan: 8,
+    scrollMargin,
+  });
+
+  const toggleQuickFlag = useCallback((flag: QuickFlagFilter) => {
+    setQuickFlags((prev) =>
+      prev.includes(flag) ? prev.filter((f) => f !== flag) : [...prev, flag]
+    );
+  }, []);
+
+  const toggleSort = useCallback(
+    (key: SortKey) => {
+      if (sortKey === key) {
+        setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      } else {
+        setSortKey(key);
+        setSortDir('desc');
+      }
+    },
+    [sortKey]
+  );
+
+  const handleExportCsv = useCallback(() => {
     const csv = exportExpensesToCsv(filtered, vehicles, trips);
     const stamp = new Date().toISOString().slice(0, 10);
     triggerFileDownload(csv, `rigstats-expenses-${stamp}.csv`, 'text/csv;charset=utf-8;');
-  };
+  }, [filtered, vehicles, trips]);
 
-  const handleExportJson = () => {
+  const handleExportJson = useCallback(() => {
     const payload = exportHouseholdBackupJson();
     const stamp = new Date().toISOString().slice(0, 10);
     triggerFileDownload(payload, `rigstats-backup-${stamp}.json`, 'application/json');
-  };
+  }, [exportHouseholdBackupJson]);
 
-  const handleDelete = async (id: string) => {
-    await removeExpense(id);
+  const handleConfirmDelete = useCallback(
+    (id: string) => {
+      void removeExpense(id).then(() => {
+        setConfirmDeleteId(null);
+      });
+    },
+    [removeExpense]
+  );
+
+  const handleRequestDelete = useCallback((id: string) => {
+    setConfirmDeleteId(id);
+  }, []);
+
+  const handleCancelDelete = useCallback(() => {
     setConfirmDeleteId(null);
-  };
+  }, []);
+
+  const handleViewReceipt = useCallback((exp: Expense) => {
+    setViewingReceiptExpense(exp);
+  }, []);
+
+  const handleCloseReceipt = useCallback(() => {
+    setViewingReceiptExpense(null);
+  }, []);
 
   const SortIndicator = ({ col }: { col: SortKey }) =>
     sortKey === col ? (
@@ -218,19 +860,24 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
       )
     ) : null;
 
+  const virtualItems = virtualizer.getVirtualItems();
+
   return (
     <div className="space-y-5">
       {/* Header & Exports */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D1A] dark:text-[#F2EFE9]">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
             Expense Ledger{activeVehicle ? ` · ${activeVehicle.name}` : ''}
           </h1>
           <p className="text-xs sm:text-sm text-[#555B55] dark:text-[#9FA6A0] mt-0.5 font-mono tabular-nums">
             {filtered.length} of {vehicleExpenses.length} entries · Total{' '}
-            {formatCurrency(filtered.reduce((sum, e) => sum + e.totalCost, 0))} CAD
+            {formatCurrency(filteredTotalCost)} CAD
             {reviewFlagsById.size > 0 && (
-              <span className="text-[#C96F43]"> · {reviewFlagsById.size} review warning{reviewFlagsById.size === 1 ? '' : 's'}</span>
+              <span className="text-[#C96F43]">
+                {' '}
+                · {reviewFlagsById.size} review warning{reviewFlagsById.size === 1 ? '' : 's'}
+              </span>
             )}
           </p>
         </div>
@@ -239,7 +886,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           <button
             type="button"
             onClick={handleExportCsv}
-            className="flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 min-h-[42px] sm:h-10 px-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] transition-colors whitespace-nowrap"
+            className="flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] transition-colors whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
@@ -247,7 +894,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           <button
             type="button"
             onClick={handleExportJson}
-            className="flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 min-h-[42px] sm:h-10 px-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] transition-colors whitespace-nowrap"
+            className="flex-1 sm:flex-initial justify-center inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[40px] px-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#87968D] transition-colors whitespace-nowrap"
           >
             <FileJson className="w-3.5 h-3.5" />
             Backup JSON
@@ -265,7 +912,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search vendor, brand, trip, trailer, notes, driver, or date…"
-              className="w-full h-11 pl-10 pr-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-base sm:text-sm text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43]"
+              aria-label="Search ledger entries"
+              className="w-full min-h-[44px] pl-10 pr-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-base sm:text-sm text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43]"
             />
           </div>
 
@@ -274,7 +922,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               aria-label="Filter by category"
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value as ExpenseType | 'all')}
-              className="w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+              className="w-full min-h-[44px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
             >
               <option value="all">All Categories</option>
               <option value="fuel">Fuel</option>
@@ -289,7 +937,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               aria-label="Filter by trip"
               value={tripFilter}
               onChange={(e) => setTripFilter(e.target.value)}
-              className="w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
+              className="w-full min-h-[44px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
             >
               <option value="all">All Trips</option>
               <option value="unassigned">Unassigned Only</option>
@@ -321,8 +969,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               <button
                 key={chip.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => toggleQuickFlag(chip.id)}
-                className={`min-h-[34px] px-2.5 rounded-md border text-xs font-medium transition-colors ${
+                className={`min-h-[38px] sm:min-h-[34px] px-2.5 rounded-md border text-xs font-medium transition-colors ${
                   active
                     ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
                     : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
@@ -337,7 +986,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               aria-label="Filter by trailer"
               value={trailerFilter}
               onChange={(e) => setTrailerFilter(e.target.value)}
-              className="min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+              className="min-h-[38px] sm:min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
             >
               <option value="all">All Trailers</option>
               {trailers.map((tr) => (
@@ -352,7 +1001,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               aria-label="Filter by maintenance tag"
               value={maintenanceTagFilter}
               onChange={(e) => setMaintenanceTagFilter(e.target.value)}
-              className="min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+              className="min-h-[38px] sm:min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
             >
               <option value="all">All Service Tags</option>
               {maintenanceTagOptions.map((tag) => (
@@ -362,7 +1011,9 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               ))}
             </select>
           )}
-          {(quickFlags.length > 0 || trailerFilter !== 'all' || maintenanceTagFilter !== 'all') && (
+          {(quickFlags.length > 0 ||
+            trailerFilter !== 'all' ||
+            maintenanceTagFilter !== 'all') && (
             <button
               type="button"
               onClick={() => {
@@ -370,7 +1021,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                 setTrailerFilter('all');
                 setMaintenanceTagFilter('all');
               }}
-              className="min-h-[34px] px-2 text-xs text-[#C96F43] hover:underline"
+              className="min-h-[38px] sm:min-h-[34px] px-2 text-xs text-[#C96F43] hover:underline"
             >
               Clear filters
             </button>
@@ -378,13 +1029,29 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
         </div>
       </div>
 
-      {/* Landscape Tablet & Desktop High-Density Table (>= 1024px) */}
-      <div className="hidden lg:block rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-                <th className="py-3 px-4">
+      {/* Virtualized Ledger Viewport */}
+      <div ref={listContainerRef}>
+        {filtered.length === 0 ? (
+          <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-10 text-center text-sm text-[#555B55] dark:text-[#9FA6A0]">
+            No matching expense records found.
+          </div>
+        ) : viewportMode === 'desktop' ? (
+          /* Desktop High-Density Virtualized Table (>= 1024px) */
+          <div
+            role="table"
+            aria-label="Expense ledger table"
+            className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] overflow-hidden"
+          >
+            {/* Column Headers */}
+            <div
+              role="rowgroup"
+              className="border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
+            >
+              <div
+                role="row"
+                className="grid grid-cols-[118px_168px_minmax(220px,1fr)_110px_118px_124px] xl:grid-cols-[118px_168px_minmax(240px,1fr)_110px_118px_100px_124px]"
+              >
+                <div role="columnheader" className="py-3 px-4">
                   <button
                     type="button"
                     onClick={() => toggleSort('date')}
@@ -393,8 +1060,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                     Date
                     <SortIndicator col="date" />
                   </button>
-                </th>
-                <th className="py-3 px-4">
+                </div>
+                <div role="columnheader" className="py-3 px-4">
                   <button
                     type="button"
                     onClick={() => toggleSort('type')}
@@ -403,9 +1070,11 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                     Category
                     <SortIndicator col="type" />
                   </button>
-                </th>
-                <th className="py-3 px-4">Details &amp; Vendor</th>
-                <th className="py-3 px-4 text-right">
+                </div>
+                <div role="columnheader" className="py-3 px-4">
+                  Details &amp; Vendor
+                </div>
+                <div role="columnheader" className="py-3 px-4 text-right">
                   <button
                     type="button"
                     onClick={() => toggleSort('odometer')}
@@ -414,8 +1083,8 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                     Odometer
                     <SortIndicator col="odometer" />
                   </button>
-                </th>
-                <th className="py-3 px-4 text-right">
+                </div>
+                <div role="columnheader" className="py-3 px-4 text-right">
                   <button
                     type="button"
                     onClick={() => toggleSort('totalCost')}
@@ -424,517 +1093,145 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                     Total
                     <SortIndicator col="totalCost" />
                   </button>
-                </th>
-                <th className="py-3 px-4 hidden xl:table-cell">Driver</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-sm text-[#555B55] dark:text-[#9FA6A0]">
-                    No matching expense records found.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((exp) => {
-                  const flags = reviewFlagsById.get(exp.id) || [];
-                  const expAttachments = getEntityAttachments('expense', exp.id);
-                  const hasAttachment =
-                    expAttachments.length > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
-                  const linkedTrailer = exp.trailerId ? trailerMap.get(exp.trailerId) : undefined;
-                  const effectivePpl =
-                    exp.type === 'fuel' && exp.pricePerLitre
-                      ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
-                      : undefined;
-
-                  return (
-                    <tr
-                      key={exp.id}
-                      className={`hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors ${
-                        flags.length > 0 ? 'bg-[#C96F43]/5' : ''
-                      }`}
-                    >
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums whitespace-nowrap text-[#1A1D1A] dark:text-[#F2EFE9]">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span>{exp.date}</span>
-                          {exp.syncStatus === 'pending' && (
-                            <span
-                              title="Pending sync to household database"
-                              className="inline-flex items-center text-[#C96F43]"
-                            >
-                              <Clock className="w-3 h-3" />
-                            </span>
-                          )}
-                        </span>
-                        {exp.time && (
-                          <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                            {exp.time}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="text-xs">
-                          <span
-                            className="font-semibold"
-                            style={{ color: CATEGORY_META[exp.type].color }}
-                          >
-                            {CATEGORY_META[exp.type].label}
-                          </span>
-                          {exp.subCategory && (
-                            <span className="text-[#555B55] dark:text-[#9FA6A0]">
-                              {' '}
-                              · {exp.subCategory}
-                            </span>
-                          )}
-                          {exp.type === 'fuel' && (
-                            <span className="text-[#555B55] dark:text-[#9FA6A0]">
-                              {' '}
-                              · {exp.fuelGrade || 'Regular'}
-                              {exp.isFullTank === false ? ' · Partial' : ''}
-                              {exp.missedFillUp ? ' · Missed' : ''}
-                            </span>
-                          )}
-                        </div>
-                        {flags.length > 0 && (
-                          <span
-                            title={flags.map((f) => f.detail).join(' | ')}
-                            className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#C96F43]"
-                          >
-                            <AlertTriangle className="w-3 h-3 shrink-0" />
-                            Review ({flags.length})
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 max-w-sm">
-                        <div className="flex items-center gap-1.5 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                          {exp.towing && (
-                            <Truck
-                              className="w-3.5 h-3.5 text-[#C96F43] shrink-0"
-                              aria-label="Towing"
-                            />
-                          )}
-                          {exp.isOffRoad && (
-                            <Mountain
-                              className="w-3.5 h-3.5 text-[#87968D] shrink-0"
-                              aria-label="Off-Road"
-                            />
-                          )}
-                          <span className="truncate">
-                            {exp.brand &&
-                            exp.vendor &&
-                            exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
-                              ? `${exp.brand} — ${exp.vendor}`
-                              : exp.vendor ||
-                                exp.brand ||
-                                (exp.type === 'fuel' ? 'Fuel Station' : '—')}
-                          </span>
-                          {exp.type === 'fuel' && exp.litres && (
-                            <span className="font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] shrink-0">
-                              · {exp.litres.toFixed(1)}L
-                              {exp.originalVolumeUnit === 'gal' && exp.originalVolume
-                                ? ` (${exp.originalVolume.toFixed(2)} gal)`
-                                : ''}{' '}
-                              @ {effectivePpl !== undefined ? formatPricePerLitre(effectivePpl) : '—'}
-                            </span>
-                          )}
-                          {exp.coverageMonths && exp.coverageMonths > 1 && (
-                            <span className="font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
-                              · {exp.coverageMonths} mo
-                            </span>
-                          )}
-                        </div>
-                        {exp.type === 'fuel' && exp.pumpDiscountPerLitre && exp.pumpDiscountPerLitre > 0 && (
-                          <div className="text-[10px] font-mono text-[#87968D] mt-0.5">
-                            Pump discount −${exp.pumpDiscountPerLitre.toFixed(3)}/L applied
-                          </div>
-                        )}
-                        {(exp.notes ||
-                          exp.tripId ||
-                          linkedTrailer ||
-                          (exp.latitude !== undefined && exp.longitude !== undefined)) && (
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                            {exp.tripId && tripMap.get(exp.tripId) && (
-                              <span className="inline-flex items-center gap-1 font-medium text-[#C96F43] shrink-0">
-                                <Route className="w-3 h-3" />
-                                {tripMap.get(exp.tripId)!.name}
-                              </span>
-                            )}
-                            {linkedTrailer && (
-                              <span className="inline-flex items-center gap-1 font-medium text-[#555B55] dark:text-[#9FA6A0] shrink-0">
-                                <Caravan className="w-3 h-3 text-[#87968D]" />
-                                {linkedTrailer.name}
-                              </span>
-                            )}
-                            {exp.latitude !== undefined && exp.longitude !== undefined && (
-                              <span
-                                className="inline-flex items-center gap-0.5 tabular-nums shrink-0"
-                                title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
-                              >
-                                <MapPin className="w-3 h-3 text-[#87968D]" />
-                                {resolveCoordinatesOffline(exp.latitude, exp.longitude)?.label || (
-                                  <span className="font-mono">
-                                    {exp.latitude.toFixed(3)}, {exp.longitude.toFixed(3)}
-                                  </span>
-                                )}
-                              </span>
-                            )}
-                            {exp.notes && <span className="truncate max-w-[220px]">{exp.notes}</span>}
-                          </div>
-                        )}
-                        {flags.length > 0 && (
-                          <p className="text-[10px] text-[#C96F43] mt-0.5">
-                            {flags.map((f) => f.detail).join(' · ')}
-                          </p>
-                        )}
-                        {exp.type === 'maintenance' &&
-                          (exp.nextDueOdometer ||
-                            exp.nextDueDate ||
-                            exp.warrantyExpires ||
-                            (exp.maintenancePlanIds && exp.maintenancePlanIds.length > 0)) && (
-                            <div className="flex flex-wrap items-center gap-1.5 mt-1 font-mono tabular-nums text-[10px]">
-                              {(exp.maintenancePlanIds || []).map((pid) => {
-                                const plan = planMap.get(pid);
-                                if (!plan) return null;
-                                return (
-                                  <span
-                                    key={pid}
-                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30 font-sans"
-                                  >
-                                    <Tag className="w-2.5 h-2.5 shrink-0" />
-                                    {plan.title}
-                                  </span>
-                                );
-                              })}
-                              {exp.nextDueOdometer && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
-                                  <Gauge className="w-2.5 h-2.5 shrink-0" />
-                                  Due at {formatNumber(exp.nextDueOdometer)} km
-                                </span>
-                              )}
-                              {exp.nextDueDate && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
-                                  <CalendarClock className="w-2.5 h-2.5 shrink-0" />
-                                  Due {exp.nextDueDate}
-                                </span>
-                              )}
-                              {exp.warrantyExpires && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30">
-                                  <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
-                                  Warranty until {exp.warrantyExpires}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap text-[#555B55] dark:text-[#9FA6A0]">
-                        {exp.odometer > 0 ? `${formatNumber(exp.odometer)} km` : '—'}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-semibold text-sm tabular-nums whitespace-nowrap text-[#1A1D1A] dark:text-[#F2EFE9]">
-                        <div>{formatCurrency(exp.totalCost, 'CAD')}</div>
-                        {exp.currency === 'USD' && typeof exp.originalTotalCost === 'number' && (
-                          <div className="text-[10px] font-normal text-[#555B55] dark:text-[#9FA6A0]">
-                            US${exp.originalTotalCost.toFixed(2)}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap hidden xl:table-cell">
-                        {exp.submittedBy}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {confirmDeleteId === exp.id ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleDelete(exp.id)}
-                              className="px-2 py-1 rounded bg-[#C96F43] text-white text-xs font-medium"
-                            >
-                              Delete
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="px-2 py-1 rounded border border-[#D4CEC2] dark:border-[#343A35] text-xs"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-1">
-                            {hasAttachment && (
-                              <button
-                                type="button"
-                                onClick={() => setViewingReceiptExpense(exp)}
-                                aria-label="View attached receipt"
-                                title={`View ${Math.max(1, expAttachments.length)} attachment${
-                                  expAttachments.length > 1 ? 's' : ''
-                                }`}
-                                className="inline-flex items-center gap-0.5 p-1.5 rounded-md text-[#C96F43] hover:bg-[#C96F43]/10 font-mono text-[11px]"
-                              >
-                                {exp.receiptMimeType?.includes('pdf') ? (
-                                  <FileText className="w-4 h-4" />
-                                ) : (
-                                  <Paperclip className="w-4 h-4" />
-                                )}
-                                {expAttachments.length > 1 && <span>{expAttachments.length}</span>}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onEditExpense(exp)}
-                              aria-label="Edit entry"
-                              className="p-1.5 rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F]"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(exp.id)}
-                              aria-label="Delete entry"
-                              className="p-1.5 rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F]"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Mobile (1-col) & Portrait Tablet (2-col) Card Grid (< 1024px) */}
-      <div className="lg:hidden grid grid-cols-1 md:grid-cols-2 gap-3">
-        {filtered.length === 0 ? (
-          <div className="md:col-span-2 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-8 text-center text-sm text-[#555B55] dark:text-[#9FA6A0]">
-            No matching expense records found.
-          </div>
-        ) : (
-          filtered.map((exp) => {
-            const flags = reviewFlagsById.get(exp.id) || [];
-            const expAttachments = getEntityAttachments('expense', exp.id);
-            const hasAttachment =
-              expAttachments.length > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
-            const linkedTrailer = exp.trailerId ? trailerMap.get(exp.trailerId) : undefined;
-            const effectivePpl =
-              exp.type === 'fuel' && exp.pricePerLitre
-                ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
-                : undefined;
-
-            return (
-              <div
-                key={exp.id}
-                className={`rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border p-4 space-y-2 ${
-                  flags.length > 0
-                    ? 'border-[#C96F43]/60'
-                    : 'border-[#D4CEC2] dark:border-[#343A35]'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                      {exp.brand && exp.vendor && exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
-                        ? `${exp.brand} — ${exp.vendor}`
-                        : exp.vendor || exp.brand || exp.subCategory || CATEGORY_META[exp.type].label}
-                    </p>
-                    <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                      <span style={{ color: CATEGORY_META[exp.type].color }} className="font-medium">
-                        {CATEGORY_META[exp.type].label}
-                      </span>
-                      {exp.towing ? ' · Towing' : ''}
-                      {exp.isOffRoad ? ' · Off-Road' : ''}
-                      {exp.missedFillUp ? ' · Missed' : ''}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <p className="text-base font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]">
-                      {formatCurrency(exp.totalCost, 'CAD')}
-                    </p>
-                    {exp.currency === 'USD' && typeof exp.originalTotalCost === 'number' && (
-                      <p className="text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0]">
-                        US${exp.originalTotalCost.toFixed(2)}
-                      </p>
-                    )}
-                  </div>
                 </div>
-
-                {flags.length > 0 && (
-                  <div className="flex items-start gap-1.5 rounded-lg bg-[#C96F43]/10 border border-[#C96F43]/30 px-2.5 py-1.5 text-[11px] text-[#C96F43]">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <span>{flags.map((f) => f.detail).join(' · ')}</span>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-                  <span>
-                    {exp.date}
-                    {exp.time ? ` ${exp.time}` : ''}
-                  </span>
-                  {exp.odometer > 0 && (
-                    <>
-                      <span>·</span>
-                      <span>{formatNumber(exp.odometer)} km</span>
-                    </>
-                  )}
-                  {exp.type === 'fuel' && exp.litres && (
-                    <>
-                      <span>·</span>
-                      <span>
-                        {exp.litres.toFixed(1)}L
-                        {exp.originalVolumeUnit === 'gal' && exp.originalVolume
-                          ? ` (${exp.originalVolume.toFixed(2)}g)`
-                          : ''}
-                        {effectivePpl !== undefined ? ` @ ${formatPricePerLitre(effectivePpl)}` : ''}
-                        {exp.isFullTank === false ? ' (Partial)' : ''}
-                      </span>
-                    </>
-                  )}
-                  {exp.latitude !== undefined && exp.longitude !== undefined && (
-                    <>
-                      <span>·</span>
-                      <span
-                        className="inline-flex items-center gap-0.5"
-                        title={`GPS: ${formatCoordinates(exp.latitude, exp.longitude)}`}
-                      >
-                        <MapPin className="w-3 h-3 text-[#87968D]" />
-                        {resolveCoordinatesOffline(exp.latitude, exp.longitude)?.label ||
-                          `${exp.latitude.toFixed(3)}, ${exp.longitude.toFixed(3)}`}
-                      </span>
-                    </>
-                  )}
-                  <span>·</span>
-                  <span className="font-sans">{exp.submittedBy}</span>
+                <div role="columnheader" className="py-3 px-4 hidden xl:block">
+                  Driver
                 </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  {exp.tripId && tripMap.get(exp.tripId) && (
-                    <p className="inline-flex items-center gap-1 text-xs font-medium text-[#C96F43]">
-                      <Route className="w-3.5 h-3.5 shrink-0" />
-                      <span>{tripMap.get(exp.tripId)!.name}</span>
-                    </p>
-                  )}
-                  {linkedTrailer && (
-                    <p className="inline-flex items-center gap-1 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-                      <Caravan className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
-                      <span>{linkedTrailer.name}</span>
-                    </p>
-                  )}
-                </div>
-
-                {exp.notes && (
-                  <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">{exp.notes}</p>
-                )}
-
-                {exp.type === 'maintenance' &&
-                  (exp.nextDueOdometer ||
-                    exp.nextDueDate ||
-                    exp.warrantyExpires ||
-                    (exp.maintenancePlanIds && exp.maintenancePlanIds.length > 0)) && (
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px]">
-                      {(exp.maintenancePlanIds || []).map((pid) => {
-                        const plan = planMap.get(pid);
-                        if (!plan) return null;
-                        return (
-                          <span
-                            key={pid}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30 font-sans"
-                          >
-                            <Tag className="w-3 h-3 shrink-0" />
-                            {plan.title}
-                          </span>
-                        );
-                      })}
-                      {exp.nextDueOdometer && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
-                          <Gauge className="w-3 h-3 shrink-0" />
-                          Due at {formatNumber(exp.nextDueOdometer)} km
-                        </span>
-                      )}
-                      {exp.nextDueDate && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/12 text-[#C96F43] border border-[#C96F43]/25">
-                          <CalendarClock className="w-3 h-3 shrink-0" />
-                          Due {exp.nextDueDate}
-                        </span>
-                      )}
-                      {exp.warrantyExpires && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#87968D]/15 text-[#4E5E55] dark:text-[#B5C4BB] border border-[#87968D]/30">
-                          <ShieldCheck className="w-3 h-3 shrink-0" />
-                          Warranty until {exp.warrantyExpires}
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
-                  <div className="flex items-center gap-2">
-                    {hasAttachment && (
-                      <button
-                        type="button"
-                        onClick={() => setViewingReceiptExpense(exp)}
-                        className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#C96F43]/10 text-xs font-semibold text-[#C96F43] hover:bg-[#C96F43]/15"
-                      >
-                        {exp.receiptMimeType?.includes('pdf') ? (
-                          <FileText className="w-3.5 h-3.5" />
-                        ) : (
-                          <Paperclip className="w-3.5 h-3.5" />
-                        )}
-                        {expAttachments.length > 1
-                          ? `Files (${expAttachments.length})`
-                          : 'Receipt'}
-                      </button>
-                    )}
-                    {exp.syncStatus === 'pending' && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#C96F43]">
-                        <Clock className="w-3 h-3" />
-                        Pending
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onEditExpense(exp)}
-                      className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#E3DED4] dark:hover:bg-[#1E211F]"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Edit
-                    </button>
-                    {confirmDeleteId === exp.id ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(exp.id)}
-                          className="min-h-[40px] px-3 rounded-lg bg-[#C96F43] text-white text-xs font-medium"
-                        >
-                          Confirm Delete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="min-h-[40px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs"
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(exp.id)}
-                        className="min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-[#C96F43] hover:bg-[#C96F43]/10"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Delete
-                      </button>
-                    )}
-                  </div>
+                <div role="columnheader" className="py-3 px-4 text-right">
+                  Actions
                 </div>
               </div>
-            );
-          })
+            </div>
+
+            {/* Virtualized Body */}
+            <div
+              role="rowgroup"
+              style={{
+                height: `${virtualizer.getTotalSize()}px`,
+                width: '100%',
+                position: 'relative',
+              }}
+            >
+              {virtualItems.map((virtualRow) => {
+                const exp = filtered[virtualRow.index];
+                if (!exp) return null;
+                return (
+                  <div
+                    key={exp.id}
+                    data-index={virtualRow.index}
+                    ref={virtualizer.measureElement}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)`,
+                    }}
+                  >
+                    <LedgerDesktopRow
+                      exp={exp}
+                      flags={reviewFlagsById.get(exp.id) || EMPTY_FLAGS}
+                      attachmentCount={attachmentCountByExpenseId.get(exp.id) || 0}
+                      linkedTrip={exp.tripId ? tripMap.get(exp.tripId) : undefined}
+                      linkedTrailer={exp.trailerId ? trailerMap.get(exp.trailerId) : undefined}
+                      planMap={planMap}
+                      isConfirmingDelete={confirmDeleteId === exp.id}
+                      onEdit={onEditExpense}
+                      onViewReceipt={handleViewReceipt}
+                      onRequestDelete={handleRequestDelete}
+                      onConfirmDelete={handleConfirmDelete}
+                      onCancelDelete={handleCancelDelete}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          /* Mobile (1-col) & Portrait Tablet (2-col) Virtualized Cards (< 1024px) */
+          <div
+            style={{
+              height: `${virtualizer.getTotalSize()}px`,
+              width: '100%',
+              position: 'relative',
+            }}
+          >
+            {virtualItems.map((virtualRow) => {
+              if (viewportMode === 'tablet') {
+                const firstIdx = virtualRow.index * 2;
+                const pair = [filtered[firstIdx], filtered[firstIdx + 1]].filter(
+                  Boolean
+                ) as Expense[];
+                if (pair.length === 0) return null;
+                return (
+                  <div
+                    key={pair[0].id}
+                    data-index={virtualRow.index}
+                    ref={virtualizer.measureElement}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)`,
+                    }}
+                    className="pb-3 grid grid-cols-2 gap-3"
+                  >
+                    {pair.map((exp) => (
+                      <LedgerCard
+                        key={exp.id}
+                        exp={exp}
+                        flags={reviewFlagsById.get(exp.id) || EMPTY_FLAGS}
+                        attachmentCount={attachmentCountByExpenseId.get(exp.id) || 0}
+                        linkedTrip={exp.tripId ? tripMap.get(exp.tripId) : undefined}
+                        linkedTrailer={exp.trailerId ? trailerMap.get(exp.trailerId) : undefined}
+                        planMap={planMap}
+                        isConfirmingDelete={confirmDeleteId === exp.id}
+                        onEdit={onEditExpense}
+                        onViewReceipt={handleViewReceipt}
+                        onRequestDelete={handleRequestDelete}
+                        onConfirmDelete={handleConfirmDelete}
+                        onCancelDelete={handleCancelDelete}
+                      />
+                    ))}
+                  </div>
+                );
+              }
+
+              const exp = filtered[virtualRow.index];
+              if (!exp) return null;
+              return (
+                <div
+                  key={exp.id}
+                  data-index={virtualRow.index}
+                  ref={virtualizer.measureElement}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)`,
+                  }}
+                  className="pb-3"
+                >
+                  <LedgerCard
+                    exp={exp}
+                    flags={reviewFlagsById.get(exp.id) || EMPTY_FLAGS}
+                    attachmentCount={attachmentCountByExpenseId.get(exp.id) || 0}
+                    linkedTrip={exp.tripId ? tripMap.get(exp.tripId) : undefined}
+                    linkedTrailer={exp.trailerId ? trailerMap.get(exp.trailerId) : undefined}
+                    planMap={planMap}
+                    isConfirmingDelete={confirmDeleteId === exp.id}
+                    onEdit={onEditExpense}
+                    onViewReceipt={handleViewReceipt}
+                    onRequestDelete={handleRequestDelete}
+                    onConfirmDelete={handleConfirmDelete}
+                    onCancelDelete={handleCancelDelete}
+                  />
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -944,7 +1241,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           entityType="expense"
           entityId={viewingReceiptExpense.id}
           expense={viewingReceiptExpense}
-          onClose={() => setViewingReceiptExpense(null)}
+          onClose={handleCloseReceipt}
           onDeleteAttachment={deleteAttachment}
         />
       )}

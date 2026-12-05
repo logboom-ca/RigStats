@@ -161,7 +161,12 @@ const OfflineBanner: React.FC = React.memo(() => {
   const { isOnline } = useSync();
   if (isOnline) return null;
   return (
-    <div className="print:hidden px-4 md:px-5 lg:px-8 py-2 bg-[#C96F43]/15 border-b border-[#C96F43]/30 flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+    <div
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      className="print:hidden px-4 md:px-5 lg:px-8 py-2 bg-[#C96F43]/15 border-b border-[#C96F43]/30 flex items-center gap-2 text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]"
+    >
       <WifiOff className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
       <span>Offline Mode — Entries save locally and sync automatically once back online.</span>
     </div>
@@ -174,26 +179,27 @@ const ToastStack: React.FC = React.memo(() => {
   if (toasts.length === 0) return null;
   return (
     <div
+      role="status"
       aria-live="polite"
       className="fixed bottom-20 md:bottom-6 inset-x-3.5 sm:inset-x-auto sm:right-6 z-50 flex flex-col gap-2 sm:max-w-sm"
     >
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className={`flex items-center justify-between gap-3 rounded-lg px-4 py-3 text-xs font-medium shadow-md border ${
+          className={`flex items-center justify-between gap-2 rounded-lg pl-4 pr-1.5 py-1.5 sm:py-2.5 text-xs font-medium shadow-md border ${
             toast.variant === 'error'
               ? 'bg-[#C96F43] text-white border-[#B05B32]'
               : 'bg-[#181A18] dark:bg-[#F7F5F0] text-[#F2EFE9] dark:text-[#1A1D1A] border-[#343A35] dark:border-[#D4CEC2]'
           }`}
         >
-          <span>{toast.text}</span>
+          <span className="py-1">{toast.text}</span>
           <button
             type="button"
             onClick={() => dismissToast(toast.id)}
             aria-label="Dismiss notification"
-            className="opacity-70 hover:opacity-100"
+            className="min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-md opacity-80 hover:opacity-100 shrink-0"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
         </div>
       ))}
@@ -413,6 +419,7 @@ export default function App() {
                 key={id}
                 type="button"
                 title={label}
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveView(id)}
                 className={`w-full min-h-[52px] lg:min-h-[42px] flex flex-col lg:flex-row items-center justify-center lg:justify-start gap-1 lg:gap-3 px-1.5 lg:px-3.5 py-2 lg:py-0 rounded-lg text-[11px] lg:text-sm font-medium transition-colors whitespace-nowrap ${
                   active
@@ -479,10 +486,10 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0 md:pl-20 lg:pl-64 print:pl-0">
         {/* Top Header Bar (Desktop, Tablet & Compact Mobile) */}
-        <header className="print:hidden sticky top-0 z-20 h-14 md:h-16 px-3.5 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-2.5">
+        <header className="print:hidden sticky top-0 z-20 min-h-[56px] md:h-16 px-2.5 sm:px-3.5 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-1.5 sm:gap-2.5">
           {/* Mobile Brand / Tablet & Desktop Page Title */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="md:hidden flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 lg:flex-initial">
+            <div className="md:hidden flex items-center shrink-0">
               <RigStatsMark />
             </div>
             <span className="hidden lg:inline font-display text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
@@ -491,16 +498,16 @@ export default function App() {
 
             {/* Global Active Vehicle Picker on Mobile & Tablet Header */}
             {motorizedVehicles.length > 0 && (
-              <div className="relative flex items-center lg:hidden min-w-0 max-w-[175px] sm:max-w-[230px]">
+              <div className="relative flex items-center lg:hidden min-w-0 flex-1 max-w-[140px] sm:max-w-[230px]">
                 <span
-                  className="w-2.5 h-2.5 rounded-full absolute left-2.5 pointer-events-none"
+                  className="w-2.5 h-2.5 rounded-full absolute left-2 pointer-events-none"
                   style={{ backgroundColor: activeVehicle?.color || '#87968D' }}
                 />
                 <select
                   aria-label="Active vehicle"
                   value={activeVehicleId}
                   onChange={(e) => requestVehicleSwitch(e.target.value)}
-                  className="w-full h-9 pl-7 pr-6 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/80 dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] appearance-none focus:outline-none focus:border-[#C96F43] truncate"
+                  className="w-full min-h-[44px] md:min-h-[38px] pl-6 pr-6 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/80 dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] appearance-none focus:outline-none focus:border-[#C96F43] truncate"
                 >
                   {motorizedVehicles.map((v) => (
                     <option key={v.id} value={v.id}>
@@ -508,13 +515,13 @@ export default function App() {
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute right-2 pointer-events-none" />
+                <ChevronDown className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute right-1.5 pointer-events-none" />
               </div>
             )}
           </div>
 
           {/* Right Utilities: Sync Status + Fleet (mobile) + Settings + Primary Quick Add */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <ConflictBadge />
 
             <SyncStatusBadge onClick={() => setActiveView('settings')} />
@@ -529,7 +536,7 @@ export default function App() {
               onClick={() => setActiveView('fleet')}
               aria-label="Fleet and Trailers"
               title="Fleet & Trailers"
-              className={`md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border transition-colors ${
+              className={`md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border transition-colors ${
                 activeView === 'fleet'
                   ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
                   : 'border-transparent text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
@@ -544,7 +551,7 @@ export default function App() {
               onClick={() => setActiveView('settings')}
               aria-label="Settings and Garage"
               title="Settings & Garage"
-              className={`min-h-[40px] min-w-[40px] md:min-h-[38px] md:min-w-[38px] lg:h-9 lg:w-9 flex items-center justify-center rounded-lg border transition-colors ${
+              className={`min-h-[44px] min-w-[44px] md:min-h-[38px] md:min-w-[38px] lg:h-9 lg:w-9 flex items-center justify-center rounded-lg border transition-colors ${
                 activeView === 'settings'
                   ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
                   : 'border-transparent md:border-[#D4CEC2] md:dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
@@ -634,8 +641,9 @@ export default function App() {
               <button
                 key={id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveView(id)}
-                className={`min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                className={`min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
                   active
                     ? 'text-[#C96F43] font-semibold'
                     : 'text-[#555B55] dark:text-[#9FA6A0]'

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -8,10 +8,13 @@ export interface BeforeInstallPromptEvent extends Event {
 const DISMISS_STORAGE_KEY = 'rigstats_pwa_install_dismissed_at_v1';
 const DISMISS_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-// Module-level singleton capture so `beforeinstallprompt` is never missed
-// even if the browser fires it before React mounts.
+// Module-level shared reactive store so PWAInstallButton and PWAInstallPrompt
+// always stay in sync and never miss `beforeinstallprompt`.
 let capturedDeferredPrompt: BeforeInstallPromptEvent | null = null;
 let capturedInstalled = false;
+let capturedDismissed = false;
+let capturedInstalling = false;
+let capturedIOSGuideOpen = false;
 let listenersInitialized = false;
 const subscribers = new Set<() => void>();
 
@@ -58,6 +61,7 @@ export function initPWAInstallListeners(): void {
   if (typeof window === 'undefined' || listenersInitialized) return;
   listenersInitialized = true;
   capturedInstalled = detectStandalone();
+  capturedDismissed = readDismissedState();
 
   window.addEventListener('beforeinstallprompt', (e: Event) => {
     e.preventDefault();
@@ -68,6 +72,8 @@ export function initPWAInstallListeners(): void {
   window.addEventListener('appinstalled', () => {
     capturedInstalled = true;
     capturedDeferredPrompt = null;
+    capturedInstalling = false;
+    capturedIOSGuideOpen = false;
     notifySubscribers();
   });
 
@@ -76,6 +82,8 @@ export function initPWAInstallListeners(): void {
     if (e.matches) {
       capturedInstalled = true;
       capturedDeferredPrompt = null;
+      capturedInstalling = false;
+      capturedIOSGuideOpen = false;
       notifySubscribers();
     }
   };
@@ -89,49 +97,74 @@ initPWAInstallListeners();
 
 export function usePWAInstall() {
   const [, forceUpdate] = useState(0);
-  const [isDismissed, setIsDismissed] = useState<boolean>(() => readDismissedState());
   const [isIOS] = useState<boolean>(() => detectIOS());
 
   useEffect(() => {
     initPWAInstallListeners();
     const sync = () => forceUpdate((n) => n + 1);
     subscribers.add(sync);
-    // Sync once on mount in case state changed before subscription
     sync();
     return () => {
       subscribers.delete(sync);
     };
   }, []);
 
-  const dismissPrompt = () => {
-    setIsDismissed(true);
+  const dismissPrompt = useCallback(() => {
+    capturedDismissed = true;
+    capturedIOSGuideOpen = false;
     try {
       window.localStorage.setItem(DISMISS_STORAGE_KEY, String(Date.now()));
     } catch {
       // ignore storage errors
     }
-  };
-
-  const install = async (): Promise<boolean> => {
-    if (!capturedDeferredPrompt) return false;
-    const promptEvent = capturedDeferredPrompt;
-    await promptEvent.prompt();
-    const { outcome } = await promptEvent.userChoice;
-    capturedDeferredPrompt = null;
-    if (outcome === 'accepted') {
-      capturedInstalled = true;
-      notifySubscribers();
-      return true;
-    }
     notifySubscribers();
-    return false;
-  };
+  }, []);
+
+  const openIOSGuide = useCallback(() => {
+    capturedIOSGuideOpen = true;
+    notifySubscribers();
+  }, []);
+
+  const closeIOSGuide = useCallback(() => {
+    capturedIOSGuideOpen = false;
+    notifySubscribers();
+  }, []);
+
+  const toggleIOSGuide = useCallback(() => {
+    capturedIOSGuideOpen = !capturedIOSGuideOpen;
+    notifySubscribers();
+  }, []);
+
+  const install = useCallback(async (): Promise<boolean> => {
+    if (!capturedDeferredPrompt || capturedInstalling) return false;
+    const promptEvent = capturedDeferredPrompt;
+    capturedInstalling = true;
+    notifySubscribers();
+    try {
+      await promptEvent.prompt();
+      const { outcome } = await promptEvent.userChoice;
+      capturedDeferredPrompt = null;
+      if (outcome === 'accepted') {
+        capturedInstalled = true;
+        return true;
+      }
+      return false;
+    } finally {
+      capturedInstalling = false;
+      notifySubscribers();
+    }
+  }, []);
 
   return {
     isInstallable: Boolean(capturedDeferredPrompt),
     isInstalled: capturedInstalled,
     isIOS,
-    isDismissed,
+    isDismissed: capturedDismissed,
+    isInstalling: capturedInstalling,
+    showIOSGuide: capturedIOSGuideOpen,
+    openIOSGuide,
+    closeIOSGuide,
+    toggleIOSGuide,
     dismissPrompt,
     install,
   };

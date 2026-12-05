@@ -122,7 +122,7 @@ export const PWAUpdateBanner: React.FC = React.memo(() => {
           <button
             type="button"
             onClick={handleApplyUpdate}
-            className="h-7 px-2.5 rounded-md bg-[#C96F43] hover:bg-[#B05B32] text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+            className="min-h-[44px] sm:min-h-[32px] px-3 sm:px-2.5 rounded-md bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs sm:text-[11px] font-semibold transition-colors whitespace-nowrap"
           >
             Update now
           </button>
@@ -130,9 +130,9 @@ export const PWAUpdateBanner: React.FC = React.memo(() => {
             type="button"
             onClick={() => setNeedRefresh(false)}
             aria-label="Dismiss update notification"
-            className="h-7 w-7 flex items-center justify-center rounded-md opacity-70 hover:opacity-100 transition-opacity"
+            className="min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-md opacity-70 hover:opacity-100 transition-opacity"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
         </div>
       )}

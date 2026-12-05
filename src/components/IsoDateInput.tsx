@@ -31,7 +31,7 @@ function isValidCalendarIsoDate(val: string): boolean {
 /**
  * Locale-independent YYYY-MM-DD date input with a native calendar picker button.
  * Guarantees `yyyy-mm-dd` display across all browsers/OS locales while preserving
- * one-tap native calendar selection on mobile and desktop.
+ * one-tap 44x44px native calendar selection on mobile and desktop.
  */
 export const IsoDateInput: React.FC<IsoDateInputProps> = ({
   value,
@@ -91,7 +91,7 @@ export const IsoDateInput: React.FC<IsoDateInputProps> = ({
   const isInvalid = hasValue && value.length === 10 && !isValidCalendarIsoDate(value);
 
   return (
-    <div className="relative flex items-center w-full">
+    <div className="relative flex items-center w-full min-w-0">
       <input
         id={id}
         type="text"
@@ -103,21 +103,26 @@ export const IsoDateInput: React.FC<IsoDateInputProps> = ({
         pattern="\d{4}-\d{2}-\d{2}"
         title="Enter date in yyyy-mm-dd format (e.g. 2026-11-26)"
         aria-label={ariaLabel}
+        aria-invalid={isInvalid || undefined}
         placeholder={placeholder}
         value={value}
         onChange={handleTextChange}
-        className={`${className} font-mono tabular-nums ${
-          compact ? 'pr-8' : 'pr-10'
+        className={`${className} min-h-[44px] sm:min-h-0 font-mono tabular-nums ${
+          compact ? 'pr-11 sm:pr-9' : 'pr-12 sm:pr-10'
         } ${isInvalid ? 'border-[#C96F43]! ring-1 ring-[#C96F43]/40' : ''}`}
       />
 
       <div
-        className={`absolute right-1 top-1/2 -translate-y-1/2 flex items-center justify-center rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#EBE7DF]/70 dark:hover:bg-[#343A35]/70 transition-colors ${
-          compact ? 'w-7 h-7' : 'w-8 h-8'
+        className={`absolute right-0 top-1/2 -translate-y-1/2 flex items-center justify-center rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#EBE7DF]/70 dark:hover:bg-[#343A35]/70 transition-colors min-w-[44px] min-h-[44px] ${
+          compact ? 'sm:min-w-[32px] sm:min-h-[32px] sm:right-1' : 'sm:min-w-[36px] sm:min-h-[36px] sm:right-1'
         }`}
         title="Pick date from calendar"
       >
-        <Calendar className={compact ? 'w-3.5 h-3.5 pointer-events-none' : 'w-4 h-4 pointer-events-none'} />
+        <Calendar
+          className={
+            compact ? 'w-4 h-4 sm:w-3.5 sm:h-3.5 pointer-events-none' : 'w-4 h-4 pointer-events-none'
+          }
+        />
         <input
           ref={pickerRef}
           type="date"
