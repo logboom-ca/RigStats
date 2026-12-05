@@ -24,7 +24,12 @@ import {
   type ParsedCsvResult,
   type ValidatedCsvRow,
 } from '../utils/csvImport';
-import { formatCurrency, triggerFileDownload } from '../utils/calculations';
+import {
+  detectFuelAnomalies,
+  formatCurrency,
+  triggerFileDownload,
+} from '../utils/calculations';
+import type { Expense, FuelAnomaly } from '../types';
 
 const FIELD_DEFINITIONS: { key: CsvMappableField; label: string; required?: boolean }[] = [
   { key: 'date', label: 'Date', required: true },
@@ -110,6 +115,8 @@ export const CsvImportWizard: React.FC = () => {
   const [vehicleValueMap, setVehicleValueMap] = useState<Record<string, string>>({});
   const [applyBaselineToVehicle, setApplyBaselineToVehicle] = useState<boolean>(true);
   const [validatedRows, setValidatedRows] = useState<ValidatedCsvRow[]>([]);
+  const [editingOdoRowIndex, setEditingOdoRowIndex] = useState<number | null>(null);
+  const [editingOdoValue, setEditingOdoValue] = useState<string>('');
 
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState({ completed: 0, total: 0 });
@@ -187,15 +194,92 @@ export const CsvImportWizard: React.FC = () => {
     );
   };
 
+  const handleSaveOverrideOdometer = (rowIndex: number) => {
+    const parsedOdo = Number(editingOdoValue.trim());
+    if (!Number.isFinite(parsedOdo) || parsedOdo < 0) return;
+    const rounded = Math.round(parsedOdo);
+    setValidatedRows((prev) =>
+      prev.map((r) => {
+        if (r.rowIndex !== rowIndex || !r.draft) return r;
+        const nextDraft = { ...r.draft, odometer: rounded };
+        delete nextDraft.odometerEstimated;
+        const nextMessages = r.messages.filter(
+          (m) =>
+            !m.startsWith('Estimated odometer') &&
+            !m.startsWith('Blank odometer')
+        );
+        const nextStatus: ValidatedCsvRow['status'] =
+          r.status === 'error'
+            ? 'error'
+            : nextMessages.length > 0
+            ? 'warning'
+            : 'valid';
+        return {
+          ...r,
+          draft: nextDraft,
+          messages: nextMessages,
+          status: nextStatus,
+        };
+      })
+    );
+    setEditingOdoRowIndex(null);
+    setEditingOdoValue('');
+  };
+
+  const anomaliesByRowIndex = useMemo(() => {
+    const byRow = new Map<number, FuelAnomaly[]>();
+    if (validatedRows.length === 0) return byRow;
+    const syntheticRows: Expense[] = [];
+    for (const row of validatedRows) {
+      if (!row.draft || !row.include) continue;
+      syntheticRows.push({
+        ...row.draft,
+        id: `csv-preview-${row.rowIndex}`,
+        createdAt: '',
+        updatedAt: '',
+        syncStatus: 'pending',
+      });
+    }
+    if (syntheticRows.length === 0) return byRow;
+    const allFlags = detectFuelAnomalies([...expenses, ...syntheticRows], vehicles);
+    for (const row of validatedRows) {
+      const flags = allFlags.get(`csv-preview-${row.rowIndex}`);
+      if (flags && flags.length > 0) {
+        byRow.set(row.rowIndex, flags);
+      }
+    }
+    return byRow;
+  }, [validatedRows, expenses, vehicles]);
+
   const stats = useMemo(() => {
     const valid = validatedRows.filter((r) => r.status === 'valid').length;
     const warning = validatedRows.filter((r) => r.status === 'warning').length;
     const error = validatedRows.filter((r) => r.status === 'error').length;
     const duplicates = validatedRows.filter((r) => Boolean(r.duplicateMatch)).length;
-    const skippedDuplicates = validatedRows.filter((r) => Boolean(r.duplicateMatch) && !r.include).length;
+    const skippedDuplicates = validatedRows.filter(
+      (r) => Boolean(r.duplicateMatch) && !r.include
+    ).length;
+    const estimatedOdometers = validatedRows.filter((r) =>
+      Boolean(r.draft?.odometerEstimated)
+    ).length;
+    let anomalyRows = 0;
+    for (const flags of anomaliesByRowIndex.values()) {
+      if (flags.some((f) => f.code !== 'odometer_estimated')) {
+        anomalyRows += 1;
+      }
+    }
     const selected = validatedRows.filter((r) => r.include && r.draft).length;
-    return { valid, warning, error, duplicates, skippedDuplicates, selected };
-  }, [validatedRows]);
+    return {
+      valid,
+      warning,
+      error,
+      duplicates,
+      skippedDuplicates,
+      estimatedOdometers,
+      anomalyRows,
+      selected,
+    };
+  }, [validatedRows, anomaliesByRowIndex]);
 
   const targetBaselineVehicleId = useMemo(() => {
     if (defaultVehicleId) return defaultVehicleId;
@@ -549,6 +633,22 @@ export const CsvImportWizard: React.FC = () => {
               <span className="text-[#87968D] font-semibold">{stats.valid} valid</span>
               <span>·</span>
               <span className="text-[#C96F43] font-semibold">{stats.warning} warnings</span>
+              {stats.estimatedOdometers > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="text-[#C96F43] font-semibold">
+                    {stats.estimatedOdometers} est. odo
+                  </span>
+                </>
+              )}
+              {stats.anomalyRows > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="text-[#B8432E] dark:text-[#F07E68] font-semibold">
+                    {stats.anomalyRows} fuel anomal{stats.anomalyRows === 1 ? 'y' : 'ies'}
+                  </span>
+                </>
+              )}
               {stats.duplicates > 0 && (
                 <>
                   <span>·</span>
@@ -577,8 +677,36 @@ export const CsvImportWizard: React.FC = () => {
             </div>
           )}
 
-          <div className="max-h-80 overflow-auto rounded-lg border border-[#D4CEC2] dark:border-[#343A35]">
-            <table className="w-full min-w-[740px] text-left border-collapse text-xs">
+          {(stats.estimatedOdometers > 0 || stats.anomalyRows > 0) && (
+            <div className="rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/8 px-3.5 py-2.5 text-xs text-[#1A1D1A] dark:text-[#F2EFE9] space-y-1">
+              {stats.estimatedOdometers > 0 && (
+                <p>
+                  <strong className="text-[#C96F43]">
+                    {stats.estimatedOdometers} fuel row
+                    {stats.estimatedOdometers === 1 ? '' : 's'} had blank odometer readings
+                  </strong>{' '}
+                  — estimated automatically from neighboring entries. Click any{' '}
+                  <span className="px-1 py-0.5 rounded bg-[#C96F43]/15 text-[#C96F43] font-semibold text-[10px]">
+                    Est. Odometer
+                  </span>{' '}
+                  value below to override before importing.
+                </p>
+              )}
+              {stats.anomalyRows > 0 && (
+                <p>
+                  <strong className="text-[#B8432E] dark:text-[#F07E68]">
+                    {stats.anomalyRows} suspicious fuel row
+                    {stats.anomalyRows === 1 ? '' : 's'} flagged
+                  </strong>{' '}
+                  against your combined household history (economy outliers, unit price outliers,
+                  tank capacity, or odometer drops). Review diagnostics before committing.
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="max-h-96 overflow-auto rounded-lg border border-[#D4CEC2] dark:border-[#343A35]">
+            <table className="w-full min-w-[780px] text-left border-collapse text-xs">
               <thead className="sticky top-0 bg-[#EBE7DF] dark:bg-[#181A18] border-b border-[#D4CEC2] dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0]">
                 <tr>
                   <th className="py-2 px-2.5 w-10">Inc</th>
@@ -593,91 +721,198 @@ export const CsvImportWizard: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
-                {validatedRows.slice(0, 150).map((row) => (
-                  <tr
-                    key={row.rowIndex}
-                    className={
-                      row.status === 'error'
-                        ? 'bg-red-500/8'
-                        : row.status === 'warning'
-                        ? 'bg-[#C96F43]/8'
-                        : ''
-                    }
-                  >
-                    <td className="py-2 px-2.5">
-                      <input
-                        type="checkbox"
-                        disabled={!row.draft}
-                        checked={row.include}
-                        onChange={() => toggleRowInclude(row.rowIndex)}
-                        className="w-4 h-4 accent-[#C96F43]"
-                      />
-                    </td>
-                    <td className="py-2 px-2.5 font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-                      #{row.rowIndex}
-                    </td>
-                    <td className="py-2 px-2.5 whitespace-nowrap">
-                      {row.status === 'valid' && (
-                        <span className="inline-flex items-center gap-1 text-[#87968D] font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          OK
-                        </span>
-                      )}
-                      {row.status === 'warning' && (
-                        <span className="inline-flex items-center gap-1 text-[#C96F43] font-medium">
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                          Warn
-                        </span>
-                      )}
-                      {row.status === 'error' && (
-                        <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-medium">
-                          <AlertCircle className="w-3.5 h-3.5" />
-                          Error
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5 font-mono tabular-nums whitespace-nowrap">
-                      {row.draft?.date || '—'}
-                      {row.draft?.time ? ` ${row.draft.time}` : ''}
-                    </td>
-                    <td className="py-2 px-2.5 whitespace-nowrap">
-                      {row.draft ? vehicleNameById.get(row.draft.vehicleId) || '—' : '—'}
-                    </td>
-                    <td className="py-2 px-2.5 capitalize whitespace-nowrap">
-                      {row.draft?.type || '—'}
-                      {row.draft?.type === 'fuel' && row.draft.isFullTank === false && (
-                        <span className="text-[#C96F43] normal-case"> · Partial</span>
-                      )}
-                      {row.draft?.towing && (
-                        <span className="text-[#C96F43] normal-case"> · Tow</span>
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                      {row.draft ? row.draft.odometer.toLocaleString() : '—'}
-                    </td>
-                    <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
-                      {row.draft
-                        ? formatCurrency(row.draft.totalCost, row.draft.currency || 'CAD')
-                        : '—'}
-                    </td>
-                    <td className="py-2 px-2.5 text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                      <div>{row.messages.length > 0 ? row.messages.join(' · ') : 'Ready'}</div>
-                      {row.duplicateMatch?.existingExpense && (
-                        <div className="mt-1 font-mono text-[10px] text-[#C96F43]">
-                          Existing: {row.duplicateMatch.existingExpense.date} ·{' '}
-                          {row.duplicateMatch.existingExpense.odometer.toLocaleString()} km ·{' '}
-                          {formatCurrency(
-                            row.duplicateMatch.existingExpense.totalCost,
-                            row.duplicateMatch.existingExpense.currency || 'CAD'
-                          )}
-                          {row.duplicateMatch.existingExpense.vendor
-                            ? ` · ${row.duplicateMatch.existingExpense.vendor}`
-                            : ''}
+                {validatedRows.slice(0, 150).map((row) => {
+                  const rowAnomalies = anomaliesByRowIndex.get(row.rowIndex) || [];
+                  const nonEstAnomalies = rowAnomalies.filter(
+                    (a) => a.code !== 'odometer_estimated'
+                  );
+                  const hasErrorAnomaly = nonEstAnomalies.some((a) => a.severity === 'error');
+                  const isEditingOdo = editingOdoRowIndex === row.rowIndex;
+
+                  return (
+                    <tr
+                      key={row.rowIndex}
+                      className={
+                        row.status === 'error' || hasErrorAnomaly
+                          ? 'bg-red-500/8'
+                          : row.status === 'warning' || nonEstAnomalies.length > 0
+                          ? 'bg-[#C96F43]/8'
+                          : ''
+                      }
+                    >
+                      <td className="py-2 px-2.5">
+                        <input
+                          type="checkbox"
+                          disabled={!row.draft}
+                          checked={row.include}
+                          onChange={() => toggleRowInclude(row.rowIndex)}
+                          className="w-4 h-4 accent-[#C96F43]"
+                        />
+                      </td>
+                      <td className="py-2 px-2.5 font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                        #{row.rowIndex}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-nowrap">
+                        {row.status === 'error' ? (
+                          <span className="inline-flex items-center gap-1 text-red-600 dark:text-red-400 font-medium">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            Error
+                          </span>
+                        ) : nonEstAnomalies.length > 0 ? (
+                          <span
+                            title={nonEstAnomalies.map((a) => a.reason).join('\n')}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                              hasErrorAnomaly
+                                ? 'border-[#B8432E]/45 bg-[#B8432E]/12 text-[#B8432E] dark:border-[#F07E68]/45 dark:bg-[#F07E68]/15 dark:text-[#F07E68]'
+                                : 'border-[#C96F43]/45 bg-[#C96F43]/12 text-[#C96F43]'
+                            }`}
+                          >
+                            <AlertTriangle className="w-3 h-3" />
+                            Review ({nonEstAnomalies.length})
+                          </span>
+                        ) : row.status === 'warning' ? (
+                          <span className="inline-flex items-center gap-1 text-[#C96F43] font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            Warn
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[#87968D] font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            OK
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 font-mono tabular-nums whitespace-nowrap">
+                        {row.draft?.date || '—'}
+                        {row.draft?.time ? ` ${row.draft.time}` : ''}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-nowrap">
+                        {row.draft ? vehicleNameById.get(row.draft.vehicleId) || '—' : '—'}
+                      </td>
+                      <td className="py-2 px-2.5 capitalize whitespace-nowrap">
+                        {row.draft?.type || '—'}
+                        {row.draft?.type === 'fuel' && row.draft.isFullTank === false && (
+                          <span className="text-[#C96F43] normal-case"> · Partial</span>
+                        )}
+                        {row.draft?.towing && (
+                          <span className="text-[#C96F43] normal-case"> · Tow</span>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        {!row.draft ? (
+                          '—'
+                        ) : isEditingOdo ? (
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              autoFocus
+                              value={editingOdoValue}
+                              onChange={(e) => setEditingOdoValue(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleSaveOverrideOdometer(row.rowIndex);
+                                } else if (e.key === 'Escape') {
+                                  setEditingOdoRowIndex(null);
+                                  setEditingOdoValue('');
+                                }
+                              }}
+                              aria-label={`Override odometer for row ${row.rowIndex}`}
+                              className="w-20 h-7 px-1.5 rounded border border-[#C96F43] bg-[#FFFFFF] dark:bg-[#1E211F] text-right text-xs font-mono text-[#1A1D1A] dark:text-[#F2EFE9]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveOverrideOdometer(row.rowIndex)}
+                              className="px-1.5 py-0.5 rounded bg-[#C96F43] text-white font-sans text-[10px] font-semibold"
+                            >
+                              Set
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingOdoRowIndex(null);
+                                setEditingOdoValue('');
+                              }}
+                              className="px-1 py-0.5 rounded border border-[#D4CEC2] dark:border-[#343A35] font-sans text-[10px]"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ) : row.draft.odometerEstimated ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingOdoRowIndex(row.rowIndex);
+                              setEditingOdoValue(
+                                row.draft && row.draft.odometer > 0
+                                  ? String(row.draft.odometer)
+                                  : ''
+                              );
+                            }}
+                            title="Estimated odometer — click to override with actual reading"
+                            className="inline-flex items-center justify-end gap-1 hover:underline"
+                          >
+                            <span className="text-[#C96F43]">
+                              {row.draft.odometer > 0
+                                ? `~${row.draft.odometer.toLocaleString()}`
+                                : 'Blank'}
+                            </span>
+                            <span className="px-1 py-0.5 rounded bg-[#C96F43]/15 border border-[#C96F43]/35 text-[#C96F43] font-sans text-[9px] font-semibold leading-none">
+                              Est. Odometer
+                            </span>
+                          </button>
+                        ) : (
+                          row.draft.odometer.toLocaleString()
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap">
+                        {row.draft
+                          ? formatCurrency(row.draft.totalCost, row.draft.currency || 'CAD')
+                          : '—'}
+                      </td>
+                      <td className="py-2 px-2.5 text-[11px] text-[#555B55] dark:text-[#9FA6A0] space-y-1">
+                        <div>
+                          {row.messages.length > 0
+                            ? row.messages.join(' · ')
+                            : nonEstAnomalies.length === 0
+                            ? 'Ready'
+                            : null}
                         </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                        {nonEstAnomalies.length > 0 && (
+                          <div className="space-y-0.5">
+                            {nonEstAnomalies.map((flag) => (
+                              <div
+                                key={`${flag.code}-${flag.reason}`}
+                                className={
+                                  flag.severity === 'error'
+                                    ? 'text-[#B8432E] dark:text-[#F07E68]'
+                                    : 'text-[#C96F43]'
+                                }
+                              >
+                                <span className="font-semibold">{flag.label}:</span> {flag.reason}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {row.duplicateMatch?.existingExpense && (
+                          <div className="mt-1 font-mono text-[10px] text-[#C96F43]">
+                            Existing: {row.duplicateMatch.existingExpense.date} ·{' '}
+                            {row.duplicateMatch.existingExpense.odometer.toLocaleString()} km ·{' '}
+                            {formatCurrency(
+                              row.duplicateMatch.existingExpense.totalCost,
+                              row.duplicateMatch.existingExpense.currency || 'CAD'
+                            )}
+                            {row.duplicateMatch.existingExpense.vendor
+                              ? ` · ${row.duplicateMatch.existingExpense.vendor}`
+                              : ''}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

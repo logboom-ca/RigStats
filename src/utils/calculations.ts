@@ -12,6 +12,7 @@ import {
   type ExpenseBulkEditPatch,
   type ExpenseReviewFlag,
   type ExpenseType,
+  type FuelAnomaly,
   type FuelEconomyPoint,
   type FuelGrade,
   type FuelPricePeriodSummary,
@@ -288,64 +289,459 @@ export function compareExpensesAsc(a: Expense, b: Expense): number {
   return a.odometer - b.odometer;
 }
 
+function computeMedian(values: number[]): number | null {
+  const clean = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (clean.length === 0) return null;
+  const mid = Math.floor(clean.length / 2);
+  return clean.length % 2 === 1 ? clean[mid] : (clean[mid - 1] + clean[mid]) / 2;
+}
+
 /**
- * Validates an expense against vehicle fuel tank capacity (+5% tolerance)
- * and chronological odometer ordering for Ledger "Review" flag badges.
+ * Estimates a missing odometer reading for an expense using surrounding real
+ * (`!odometerEstimated && odometer > 0`) readings for the same vehicle:
+ * - If both preceding and following real readings exist:
+ *   - With `targetLitres > 0`, estimates from fuel volume (proportionally splitting the span
+ *     by litres when the next entry is also fuel, or using `vehicleMedianLPer100Km || 15`),
+ *     clamped strictly between `prevOdometer + 1` and `nextOdometer - 1`.
+ *   - Otherwise falls back to date-based linear interpolation between neighbors.
+ * - If only a preceding real reading exists and `targetLitres > 0`, extrapolates forward
+ *   using `vehicleMedianLPer100Km || 15`.
+ */
+export function estimateMissingOdometer(
+  targetDate: string,
+  targetLitres: number | undefined | null,
+  vehicleExpenses: Expense[],
+  vehicleMedianLPer100Km?: number | null
+): number | null {
+  const realReadings = vehicleExpenses
+    .filter((e) => !e.deletedAt && !e.odometerEstimated && e.odometer > 0)
+    .sort(compareExpensesAsc);
+
+  if (realReadings.length === 0) return null;
+
+  let prev: Expense | null = null;
+  let next: Expense | null = null;
+  for (const entry of realReadings) {
+    if (entry.date <= targetDate) {
+      prev = entry;
+    } else {
+      next = entry;
+      break;
+    }
+  }
+
+  const consumption =
+    typeof vehicleMedianLPer100Km === 'number' &&
+    Number.isFinite(vehicleMedianLPer100Km) &&
+    vehicleMedianLPer100Km > 0
+      ? vehicleMedianLPer100Km
+      : 15;
+  const litres =
+    typeof targetLitres === 'number' && Number.isFinite(targetLitres) && targetLitres > 0
+      ? targetLitres
+      : 0;
+
+  if (prev && next && next.odometer > prev.odometer) {
+    const span = next.odometer - prev.odometer;
+    if (span <= 1) return prev.odometer;
+
+    let rawEstimate: number;
+    if (litres > 0) {
+      if (next.type === 'fuel' && typeof next.litres === 'number' && next.litres > 0) {
+        rawEstimate = prev.odometer + Math.round(span * (litres / (litres + next.litres)));
+      } else {
+        rawEstimate = prev.odometer + Math.round((litres / consumption) * 100);
+      }
+    } else {
+      const prevMs = parseUtcDateMs(prev.date);
+      const nextMs = parseUtcDateMs(next.date);
+      const targetMs = parseUtcDateMs(targetDate);
+      if (prevMs !== null && nextMs !== null && targetMs !== null && nextMs > prevMs) {
+        const ratio = Math.min(1, Math.max(0, (targetMs - prevMs) / (nextMs - prevMs)));
+        rawEstimate = prev.odometer + Math.round(span * ratio);
+      } else {
+        rawEstimate = Math.round((prev.odometer + next.odometer) / 2);
+      }
+    }
+
+    return Math.min(next.odometer - 1, Math.max(prev.odometer + 1, rawEstimate));
+  }
+
+  if (prev && litres > 0) {
+    return prev.odometer + Math.max(1, Math.round((litres / consumption) * 100));
+  }
+
+  if (!prev && next && litres > 0) {
+    const est = next.odometer - Math.max(1, Math.round((litres / consumption) * 100));
+    return est > 0 ? est : null;
+  }
+
+  return null;
+}
+
+/**
+ * Computes a vehicle's median L/100km across valid full-tank intervals
+ * (excluding estimated-odometer legs) for missing-odometer estimation.
+ */
+export function getVehicleMedianLPer100Km(
+  allExpenses: Expense[],
+  vehicles: Vehicle[],
+  vehicleId: string
+): number | null {
+  if (!vehicleId) return null;
+  const scoped = allExpenses.filter((e) => !e.deletedAt && e.vehicleId === vehicleId);
+  const points = calculateFuelEconomySeries(scoped, vehicles);
+  return computeMedian(points.map((p) => p.lPer100Km));
+}
+
+const HARD_MIN_PRICE_PER_LITRE = 0.4;
+const HARD_MAX_PRICE_PER_LITRE = 3.5;
+
+/**
+ * Dynamic runtime anomaly & suspicious transaction detector across a household's ledger:
+ * - Fuel Economy Outliers (`l100km_low` / `l100km_high`, separate towing vs. unladen medians when >= 5 towing fills)
+ * - Unit Price Outliers (`price_low` / `price_high`, ±30% vs. 10-nearest rolling median + hard $0.40–$3.50/L bounds)
+ * - Estimated Odometer (`odometer_estimated`)
+ * - Tank Capacity (`over_tank_capacity`), Zero Volume (`zero_volume`), and Odometer Regression (`odometer_regression`)
+ */
+export function detectFuelAnomalies(
+  expenses: Expense[],
+  vehicles: Vehicle[]
+): Map<string, FuelAnomaly[]> {
+  const anomalyMap = new Map<string, FuelAnomaly[]>();
+  const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
+
+  const pushAnomaly = (expenseId: string, anomaly: FuelAnomaly) => {
+    const list = anomalyMap.get(expenseId) || [];
+    list.push(anomaly);
+    anomalyMap.set(expenseId, list);
+  };
+
+  // Group non-deleted expenses by vehicle
+  const byVehicle = new Map<string, Expense[]>();
+  for (const exp of expenses) {
+    if (exp.deletedAt) continue;
+    const list = byVehicle.get(exp.vehicleId) || [];
+    list.push(exp);
+    byVehicle.set(exp.vehicleId, list);
+  }
+
+  for (const [vehicleId, vExpenses] of byVehicle.entries()) {
+    const vehicle = vehicleMap.get(vehicleId);
+
+    // 1. Estimated odometer, zero volume, and over-tank-capacity checks
+    for (const exp of vExpenses) {
+      if (exp.odometerEstimated === true) {
+        const reason = 'Odometer reading is estimated — verify or enter actual reading';
+        pushAnomaly(exp.id, {
+          code: 'odometer_estimated',
+          severity: 'warning',
+          label: 'Est. odometer',
+          reason,
+          detail: reason,
+        });
+      }
+
+      if (exp.type === 'fuel') {
+        if (!exp.litres || exp.litres <= 0) {
+          const reason = 'Fuel volume must be greater than 0 L to calculate fuel economy.';
+          pushAnomaly(exp.id, {
+            code: 'zero_volume',
+            severity: 'error',
+            label: 'Missing volume',
+            reason,
+            detail: reason,
+          });
+        } else if (
+          vehicle?.fuelTankCapacityLitres &&
+          vehicle.fuelTankCapacityLitres > 0 &&
+          exp.litres > vehicle.fuelTankCapacityLitres * 1.05
+        ) {
+          const reason = `${exp.litres.toFixed(1)} L exceeds ${vehicle.name} tank capacity (${vehicle.fuelTankCapacityLitres} L + 5% tolerance).`;
+          pushAnomaly(exp.id, {
+            code: 'over_tank_capacity',
+            severity: 'warning',
+            label: 'Over tank cap',
+            reason,
+            detail: reason,
+          });
+        }
+      }
+    }
+
+    // 2. Chronological odometer regression check (grouped by exact date+time slot)
+    const odoEntries = vExpenses
+      .filter((e) => e.odometer > 0)
+      .sort((a, b) => {
+        const dCmp = a.date.localeCompare(b.date);
+        if (dCmp !== 0) return dCmp;
+        return (a.time || '').localeCompare(b.time || '');
+      });
+
+    let maxEarlierOdo = 0;
+    let slotIdx = 0;
+    while (slotIdx < odoEntries.length) {
+      const slotDate = odoEntries[slotIdx].date;
+      const slotTime = odoEntries[slotIdx].time || '';
+      let slotEnd = slotIdx;
+      while (
+        slotEnd < odoEntries.length &&
+        odoEntries[slotEnd].date === slotDate &&
+        (odoEntries[slotEnd].time || '') === slotTime
+      ) {
+        slotEnd += 1;
+      }
+
+      let slotMax = maxEarlierOdo;
+      for (let k = slotIdx; k < slotEnd; k += 1) {
+        const exp = odoEntries[k];
+        if (maxEarlierOdo > exp.odometer) {
+          const reason = `Odometer ${formatNumber(exp.odometer)} km is lower than earlier logged ${formatNumber(maxEarlierOdo)} km.`;
+          pushAnomaly(exp.id, {
+            code: 'odometer_regression',
+            severity: 'warning',
+            label: 'Odometer drop',
+            reason,
+            detail: reason,
+          });
+        }
+        if (exp.odometer > slotMax) slotMax = exp.odometer;
+      }
+      maxEarlierOdo = slotMax;
+      slotIdx = slotEnd;
+    }
+
+    // 3. Unit Price Outlier check (`price_low` / `price_high`)
+    interface PricedFuelEntry {
+      exp: Expense;
+      netPpl: number;
+      dateMs: number;
+    }
+    const pricedEntries: PricedFuelEntry[] = vExpenses
+      .filter((e) => e.type === 'fuel')
+      .sort(compareExpensesAsc)
+      .map((exp) => {
+        const netPpl =
+          getEffectivePricePerLitre(exp) ??
+          (typeof exp.litres === 'number' && exp.litres > 0 && exp.totalCost > 0
+            ? exp.totalCost / exp.litres
+            : null);
+        return {
+          exp,
+          netPpl: netPpl !== null && Number.isFinite(netPpl) && netPpl > 0 ? netPpl : 0,
+          dateMs: parseUtcDateMs(exp.date) ?? 0,
+        };
+      })
+      .filter((item) => item.netPpl > 0);
+
+    for (let i = 0; i < pricedEntries.length; i += 1) {
+      const current = pricedEntries[i];
+      if (current.netPpl < HARD_MIN_PRICE_PER_LITRE) {
+        const reason = `$${current.netPpl.toFixed(3)}/L is below sanity bound ($${HARD_MIN_PRICE_PER_LITRE.toFixed(2)}/L) — check total cost, volume, or decimal typo`;
+        pushAnomaly(current.exp.id, {
+          code: 'price_low',
+          severity: 'error',
+          label: 'Low $/L',
+          reason,
+          detail: reason,
+        });
+        continue;
+      }
+      if (current.netPpl > HARD_MAX_PRICE_PER_LITRE) {
+        const reason = `$${current.netPpl.toFixed(3)}/L exceeds sanity bound ($${HARD_MAX_PRICE_PER_LITRE.toFixed(2)}/L) — check gal/L unit mismatch or decimal typo`;
+        pushAnomaly(current.exp.id, {
+          code: 'price_high',
+          severity: 'error',
+          label: 'High $/L',
+          reason,
+          detail: reason,
+        });
+        continue;
+      }
+
+      // Need at least 3 peer fuel entries to evaluate rolling median ±30%
+      if (pricedEntries.length < 4) continue;
+
+      const peers = pricedEntries
+        .map((candidate, idx) => ({
+          idx,
+          netPpl: candidate.netPpl,
+          timeDiff: Math.abs(candidate.dateMs - current.dateMs),
+          indexDiff: Math.abs(idx - i),
+        }))
+        .filter((p) => p.idx !== i)
+        .sort((a, b) => a.timeDiff - b.timeDiff || a.indexDiff - b.indexDiff)
+        .slice(0, 10);
+
+      const rollingMedian = computeMedian(peers.map((p) => p.netPpl));
+      if (!rollingMedian || rollingMedian <= 0) continue;
+
+      const baselineLabel = peers.length >= 10 ? 'rolling median' : 'lifetime median';
+      if (current.netPpl < rollingMedian * 0.7) {
+        const pct = Math.round((1 - current.netPpl / rollingMedian) * 100);
+        const reason = `$${current.netPpl.toFixed(3)}/L is ${pct}% below ${baselineLabel} ($${rollingMedian.toFixed(3)}/L) — check total cost, volume, or currency`;
+        pushAnomaly(current.exp.id, {
+          code: 'price_low',
+          severity: 'warning',
+          label: 'Low $/L',
+          reason,
+          detail: reason,
+        });
+      } else if (current.netPpl > rollingMedian * 1.3) {
+        const pct = Math.round((current.netPpl / rollingMedian - 1) * 100);
+        const reason = `$${current.netPpl.toFixed(3)}/L is ${pct}% above ${baselineLabel} ($${rollingMedian.toFixed(3)}/L) — check gal/L unit mismatch, currency, or typo`;
+        pushAnomaly(current.exp.id, {
+          code: 'price_high',
+          severity: 'warning',
+          label: 'High $/L',
+          reason,
+          detail: reason,
+        });
+      }
+    }
+
+    // 4. Fuel Economy Outlier check (`l100km_low` / `l100km_high`)
+    const fuelLogs = vExpenses
+      .filter((e) => e.type === 'fuel' && e.litres && e.litres > 0 && e.odometer > 0)
+      .sort((a, b) => {
+        if (a.odometer !== b.odometer) return a.odometer - b.odometer;
+        const dateCmp = a.date.localeCompare(b.date);
+        if (dateCmp !== 0) return dateCmp;
+        return (a.time || '').localeCompare(b.time || '');
+      });
+
+    const hasExplicitBaseline =
+      Boolean(vehicle?.initialOdometerDate) &&
+      typeof vehicle?.initialOdometer === 'number' &&
+      vehicle.initialOdometer >= 0 &&
+      fuelLogs.length > 0 &&
+      fuelLogs[0].date >= (vehicle?.initialOdometerDate || '') &&
+      fuelLogs[0].odometer > (vehicle?.initialOdometer ?? 0);
+
+    let lastFullOdometer: number | null = hasExplicitBaseline ? vehicle!.initialOdometer : null;
+    let lastFullEstimated = false;
+    let accumulatedLitres = 0;
+    let accumulatedTowing = false;
+
+    interface ValidInterval {
+      expenseId: string;
+      lPer100Km: number;
+      isTowing: boolean;
+    }
+    const validIntervals: ValidInterval[] = [];
+
+    for (const entry of fuelLogs) {
+      const isFull = entry.isFullTank !== false;
+      const litres = entry.litres || 0;
+
+      if (entry.missedFillUp) {
+        lastFullOdometer = isFull ? entry.odometer : null;
+        lastFullEstimated = isFull ? Boolean(entry.odometerEstimated) : false;
+        accumulatedLitres = 0;
+        accumulatedTowing = false;
+        continue;
+      }
+
+      if (lastFullOdometer === null) {
+        if (isFull) {
+          lastFullOdometer = entry.odometer;
+          lastFullEstimated = Boolean(entry.odometerEstimated);
+          accumulatedLitres = 0;
+          accumulatedTowing = false;
+        }
+        continue;
+      }
+
+      if (!isFull) {
+        accumulatedLitres += litres;
+        if (entry.towing) accumulatedTowing = true;
+        continue;
+      }
+
+      const distanceKm = entry.odometer - lastFullOdometer;
+      const totalLitres = accumulatedLitres + litres;
+      const isTowing = Boolean(entry.towing || accumulatedTowing);
+
+      if (!lastFullEstimated && !entry.odometerEstimated && distanceKm > 5 && totalLitres > 0) {
+        const lPer100Km = (totalLitres / distanceKm) * 100;
+        if (Number.isFinite(lPer100Km) && lPer100Km > 0) {
+          validIntervals.push({
+            expenseId: entry.id,
+            lPer100Km,
+            isTowing,
+          });
+        }
+      }
+
+      lastFullOdometer = entry.odometer;
+      lastFullEstimated = Boolean(entry.odometerEstimated);
+      accumulatedLitres = 0;
+      accumulatedTowing = false;
+    }
+
+    if (validIntervals.length >= 5) {
+      const overallMedian = computeMedian(validIntervals.map((iv) => iv.lPer100Km));
+      if (overallMedian && overallMedian > 0) {
+        const towingIntervals = validIntervals.filter((iv) => iv.isTowing);
+        const unladenIntervals = validIntervals.filter((iv) => !iv.isTowing);
+        const useSeparateTowing = towingIntervals.length >= 5;
+        const towingMedian = useSeparateTowing
+          ? computeMedian(towingIntervals.map((iv) => iv.lPer100Km)) || overallMedian
+          : overallMedian;
+        const unladenMedian =
+          useSeparateTowing && unladenIntervals.length >= 5
+            ? computeMedian(unladenIntervals.map((iv) => iv.lPer100Km)) || overallMedian
+            : overallMedian;
+
+        for (const iv of validIntervals) {
+          const baselineMedian = iv.isTowing ? towingMedian : unladenMedian;
+          const scopeLabel = useSeparateTowing
+            ? iv.isTowing
+              ? 'towing'
+              : 'unladen'
+            : 'lifetime';
+
+          if (iv.lPer100Km < baselineMedian * 0.65) {
+            const pct = Math.round((1 - iv.lPer100Km / baselineMedian) * 100);
+            const reason = `${iv.lPer100Km.toFixed(2)} L/100km is ${pct}% below ${scopeLabel} median (${baselineMedian.toFixed(2)}) — check for missed fill-up, partial tank, or gal/L unit mismatch`;
+            pushAnomaly(iv.expenseId, {
+              code: 'l100km_low',
+              severity: iv.lPer100Km < baselineMedian * 0.45 ? 'error' : 'warning',
+              label: 'Low L/100km',
+              reason,
+              detail: reason,
+            });
+          } else if (iv.lPer100Km > baselineMedian * 1.45) {
+            const pct = Math.round((iv.lPer100Km / baselineMedian - 1) * 100);
+            const reason = `${iv.lPer100Km.toFixed(2)} L/100km is ${pct}% above ${scopeLabel} median (${baselineMedian.toFixed(2)}) — check for missed fill-up, partial tank, or gal/L unit mismatch`;
+            pushAnomaly(iv.expenseId, {
+              code: 'l100km_high',
+              severity: iv.lPer100Km > baselineMedian * 2.0 ? 'error' : 'warning',
+              label: 'High L/100km',
+              reason,
+              detail: reason,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return anomalyMap;
+}
+
+/**
+ * Validates an expense against dynamic fuel anomaly rules, tank capacity (+5% tolerance),
+ * estimated odometer status, and chronological odometer ordering for Ledger "Review" badges.
  */
 export function getExpenseReviewFlags(
   exp: Expense,
   allExpenses: Expense[],
   vehicles: Vehicle[]
 ): ExpenseReviewFlag[] {
-  const flags: ExpenseReviewFlag[] = [];
-  const vehicle = vehicles.find((v) => v.id === exp.vehicleId);
-
-  if (exp.type === 'fuel') {
-    if (!exp.litres || exp.litres <= 0) {
-      flags.push({
-        code: 'zero_volume',
-        label: 'Missing volume',
-        detail: 'Fuel volume must be greater than 0 L to calculate fuel economy.',
-        severity: 'error',
-      });
-    } else if (
-      vehicle?.fuelTankCapacityLitres &&
-      vehicle.fuelTankCapacityLitres > 0 &&
-      exp.litres > vehicle.fuelTankCapacityLitres * 1.05
-    ) {
-      flags.push({
-        code: 'over_tank_capacity',
-        label: 'Over tank cap',
-        detail: `${exp.litres.toFixed(1)} L exceeds ${vehicle.name} tank capacity (${vehicle.fuelTankCapacityLitres} L + 5% tolerance).`,
-        severity: 'warning',
-      });
-    }
-  }
-
-  if (exp.odometer > 0) {
-    const earlierSameVehicle = allExpenses.filter(
-      (other) =>
-        other.id !== exp.id &&
-        other.vehicleId === exp.vehicleId &&
-        other.odometer > 0 &&
-        (other.date < exp.date ||
-          (other.date === exp.date && (other.time || '') < (exp.time || '')))
-    );
-    let maxEarlierOdo = 0;
-    for (const prev of earlierSameVehicle) {
-      if (prev.odometer > maxEarlierOdo) maxEarlierOdo = prev.odometer;
-    }
-    if (maxEarlierOdo > exp.odometer) {
-      flags.push({
-        code: 'odometer_regression',
-        label: 'Odometer drop',
-        detail: `Odometer ${formatNumber(exp.odometer)} km is lower than earlier logged ${formatNumber(maxEarlierOdo)} km.`,
-        severity: 'warning',
-      });
-    }
-  }
-
-  return flags;
+  const hasTarget = allExpenses.some((e) => e.id === exp.id);
+  const pool = hasTarget ? allExpenses : [...allExpenses, exp];
+  return detectFuelAnomalies(pool, vehicles).get(exp.id) || [];
 }
 
 /**
@@ -354,6 +750,7 @@ export function getExpenseReviewFlags(
  * - Rolls partial fill-ups (`isFullTank === false`) forward until the next full tank.
  * - Respects `missedFillUp === true`: skips computing a distorted economy point, discards
  *   unclosed prior partials, and resets the baseline anchor on this fill-up's odometer.
+ * - Excludes legs whose start or end odometer has `odometerEstimated === true`.
  * - Tracks Towing and Off-Road segments separately so paved unladen L/100km stays pure.
  */
 export function calculateFuelEconomySeries(
@@ -365,6 +762,7 @@ export function calculateFuelEconomySeries(
   const fuelByVehicle = new Map<string, Expense[]>();
 
   for (const exp of allExpenses) {
+    if (exp.deletedAt) continue;
     if (exp.type !== 'fuel' || !exp.litres || exp.litres <= 0 || exp.odometer <= 0) continue;
     const list = fuelByVehicle.get(exp.vehicleId) || [];
     list.push(exp);
@@ -393,6 +791,7 @@ export function calculateFuelEconomySeries(
     let lastFullOdometer: number | null = hasExplicitBaseline
       ? vehicle!.initialOdometer
       : null;
+    let lastFullEstimated = false;
     let accumulatedLitres = 0;
     let accumulatedPartials = false;
     let accumulatedTowing = false;
@@ -405,6 +804,7 @@ export function calculateFuelEconomySeries(
       // Missed previous fill-up: discard pending partials, skip interval, reset baseline anchor
       if (entry.missedFillUp) {
         lastFullOdometer = isFull ? entry.odometer : null;
+        lastFullEstimated = isFull ? Boolean(entry.odometerEstimated) : false;
         accumulatedLitres = 0;
         accumulatedPartials = false;
         accumulatedTowing = false;
@@ -415,6 +815,7 @@ export function calculateFuelEconomySeries(
       if (lastFullOdometer === null) {
         if (isFull) {
           lastFullOdometer = entry.odometer;
+          lastFullEstimated = Boolean(entry.odometerEstimated);
           accumulatedLitres = 0;
           accumulatedPartials = false;
           accumulatedTowing = false;
@@ -436,7 +837,8 @@ export function calculateFuelEconomySeries(
       const isTowing = Boolean(entry.towing || accumulatedTowing);
       const isOffRoad = Boolean(entry.isOffRoad || accumulatedOffRoad);
 
-      if (distanceKm > 5 && totalLitres > 0) {
+      // Exclude legs whose start or end odometer is estimated from per-tank L/100km
+      if (!lastFullEstimated && !entry.odometerEstimated && distanceKm > 5 && totalLitres > 0) {
         const lPer100Km = (totalLitres / distanceKm) * 100;
         if (lPer100Km >= 2 && lPer100Km <= 60) {
           const inDateBounds =
@@ -471,6 +873,7 @@ export function calculateFuelEconomySeries(
       }
 
       lastFullOdometer = entry.odometer;
+      lastFullEstimated = Boolean(entry.odometerEstimated);
       accumulatedLitres = 0;
       accumulatedPartials = false;
       accumulatedTowing = false;
@@ -502,9 +905,14 @@ function computeDistanceForVehicle(
   vehicle?: Vehicle,
   dateBounds?: { start: string | null; end: string | null }
 ): number {
-  const odoReadings = vehicleExpenses
-    .map((e) => e.odometer)
-    .filter((o) => typeof o === 'number' && o > 0);
+  const realOdoReadings = vehicleExpenses
+    .filter((e) => !e.deletedAt && !e.odometerEstimated && typeof e.odometer === 'number' && e.odometer > 0)
+    .map((e) => e.odometer);
+  const allOdoReadings = vehicleExpenses
+    .filter((e) => !e.deletedAt && typeof e.odometer === 'number' && e.odometer > 0)
+    .map((e) => e.odometer);
+
+  const odoReadings = realOdoReadings.length >= 2 ? realOdoReadings : allOdoReadings;
 
   if (
     vehicle &&
@@ -3192,6 +3600,14 @@ export function applyExpenseRowPatch(
 
   if (patch.odometer !== undefined && Number.isFinite(patch.odometer) && patch.odometer >= 0) {
     next.odometer = Math.round(patch.odometer);
+    if (patch.odometerEstimated === undefined) {
+      delete next.odometerEstimated;
+    }
+  }
+
+  if (patch.odometerEstimated !== undefined) {
+    if (patch.odometerEstimated) next.odometerEstimated = true;
+    else delete next.odometerEstimated;
   }
 
   if (patch.totalCost !== undefined && Number.isFinite(patch.totalCost) && patch.totalCost >= 0) {
@@ -3264,6 +3680,7 @@ export function applyExpenseRowPatch(
 
     if (patch.fuelGrade !== undefined) next.fuelGrade = patch.fuelGrade;
     if (patch.isFullTank !== undefined) next.isFullTank = patch.isFullTank;
+    if (patch.missedFillUp !== undefined) next.missedFillUp = patch.missedFillUp;
     if (patch.towing !== undefined) {
       next.towing = patch.towing;
       if (!patch.towing) delete next.trailerId;

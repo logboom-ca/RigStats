@@ -1473,6 +1473,9 @@ async function startServer() {
               : {}),
             type,
             odometer: Math.max(0, Math.round(Number(e.odometer) || 0)),
+            ...(e.odometerEstimated === true || e.odometerEstimated === 1
+              ? { odometerEstimated: true }
+              : {}),
             totalCost: Math.max(0, Number((Number(e.totalCost) || 0).toFixed(2))),
             currency: VALID_CURRENCIES.has(String(e.currency)) ? String(e.currency) : 'CAD',
             ...(Number.isFinite(origCostRaw) && origCostRaw >= 0

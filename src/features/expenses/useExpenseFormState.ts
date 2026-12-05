@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFleet } from '../../context/FleetContext';
 import { useRecords } from '../../context/RecordsContext';
 import { useSync, useUiPreferences } from '../../context/SyncContext';
-import { calculateFuelTriFields, getLatestOdometer } from '../../utils/calculations';
+import {
+  calculateFuelTriFields,
+  detectFuelAnomalies,
+  estimateMissingOdometer,
+  getLatestOdometer,
+  getVehicleMedianLPer100Km,
+} from '../../utils/calculations';
 import { prepareReceiptFile, type PreparedReceiptFile } from '../../utils/receiptMedia';
 import {
   findNearestLoggedStation,
@@ -29,6 +35,7 @@ import {
   type Expense,
   type ExpenseDraft,
   type ExpenseType,
+  type FuelAnomaly,
   type FuelGrade,
   type ScannedReceiptData,
   type VolumeUnit,
@@ -102,6 +109,10 @@ export function useExpenseFormState({
   const [odometer, setOdometer] = useState<string>(
     initialExpense ? String(initialExpense.odometer) : ''
   );
+  const [odometerEstimated, setOdometerEstimated] = useState<boolean>(
+    Boolean(initialExpense?.odometerEstimated)
+  );
+  const [odometerEstimateHint, setOdometerEstimateHint] = useState<string | null>(null);
   const [currency, setCurrency] = useState<CurrencyCode>(initialExpense?.currency || 'CAD');
   const [exchangeRateToCad, setExchangeRateToCad] = useState<string>(
     initialExpense?.exchangeRateToCad ? String(initialExpense.exchangeRateToCad) : '1.38'
@@ -699,6 +710,153 @@ export function useExpenseFormState({
     return getLatestOdometer(expenses, vehicleId, veh?.initialOdometer || 0, tireEvents);
   }, [expenses, vehicles, vehicleId, tireEvents]);
 
+  const handleOdometerChange = useCallback((value: string) => {
+    setOdometer(value);
+    setOdometerEstimated(false);
+    setOdometerEstimateHint(null);
+  }, []);
+
+  const handleEstimateOdometer = useCallback(() => {
+    if (!vehicleId) return;
+    const otherExpenses = expenses.filter(
+      (e) => e.vehicleId === vehicleId && !e.deletedAt && e.id !== initialExpense?.id
+    );
+    const parsedVol = parseFloat(litres);
+    const canonicalLitres =
+      Number.isFinite(parsedVol) && parsedVol > 0
+        ? volumeUnit === 'gal'
+          ? parsedVol * US_GALLON_TO_LITRES
+          : parsedVol
+        : 0;
+    const median = getVehicleMedianLPer100Km(
+      otherExpenses,
+      allFleetVehicles,
+      vehicleId
+    );
+    const estimated = estimateMissingOdometer(date, canonicalLitres, otherExpenses, median);
+    if (estimated !== null && estimated > 0) {
+      setOdometer(String(estimated));
+      setOdometerEstimated(true);
+      setOdometerEstimateHint(
+        `Estimated ~${estimated.toLocaleString()} km from neighboring entries — mark verified by editing anytime.`
+      );
+    } else {
+      setOdometerEstimateHint(
+        'No real odometer readings logged for this vehicle yet — enter a starting reading first.'
+      );
+    }
+  }, [vehicleId, expenses, initialExpense?.id, litres, volumeUnit, allFleetVehicles, date]);
+
+  const fuelAnomalies = useMemo<FuelAnomaly[]>(() => {
+    if (type !== 'fuel' || !vehicleId) return [];
+    const parsedOdo = odometer.trim() ? parseFloat(odometer) : 0;
+    const parsedRawVol = parseFloat(litres);
+    const canonicalLitres =
+      Number.isFinite(parsedRawVol) && parsedRawVol > 0
+        ? volumeUnit === 'gal'
+          ? Number((parsedRawVol * US_GALLON_TO_LITRES).toFixed(3))
+          : Number(parsedRawVol.toFixed(3))
+        : 0;
+    const parsedInputCost = parseFloat(totalCost);
+    const parsedFx = currency === 'USD' ? parseFloat(exchangeRateToCad) : 1;
+    const fx = Number.isFinite(parsedFx) && parsedFx > 0 ? parsedFx : 1.38;
+    const canonicalCostCad =
+      Number.isFinite(parsedInputCost) && parsedInputCost >= 0
+        ? currency === 'USD'
+          ? Number((parsedInputCost * fx).toFixed(2))
+          : Number(parsedInputCost.toFixed(2))
+        : 0;
+    const parsedDiscount = pumpDiscountPerLitre.trim() ? parseFloat(pumpDiscountPerLitre) : 0;
+    const validDiscount = Number.isFinite(parsedDiscount) && parsedDiscount > 0 ? parsedDiscount : 0;
+    const parsedRawPrice = parseFloat(pricePerLitre);
+    const canonicalPriceCad =
+      Number.isFinite(parsedRawPrice) && parsedRawPrice > 0
+        ? Number(
+            (
+              (parsedRawPrice * (currency === 'USD' ? fx : 1)) /
+              (volumeUnit === 'gal' ? US_GALLON_TO_LITRES : 1)
+            ).toFixed(4)
+          )
+        : canonicalLitres > 0 && canonicalCostCad > 0
+        ? Number((canonicalCostCad / canonicalLitres + validDiscount).toFixed(4))
+        : undefined;
+
+    if (parsedOdo <= 0 && canonicalLitres <= 0 && canonicalCostCad <= 0 && !canonicalPriceCad) {
+      return [];
+    }
+
+    const candidateId = '__form_candidate__';
+    const candidate: Expense = {
+      id: candidateId,
+      vehicleId,
+      date: date || getLocalDateString(),
+      ...(time.trim() ? { time: time.trim() } : {}),
+      type: 'fuel',
+      odometer: Number.isFinite(parsedOdo) && parsedOdo > 0 ? Math.round(parsedOdo) : 0,
+      ...(odometerEstimated ? { odometerEstimated: true } : {}),
+      totalCost: canonicalCostCad,
+      currency,
+      litres: canonicalLitres > 0 ? canonicalLitres : undefined,
+      pricePerLitre: canonicalPriceCad,
+      ...(validDiscount > 0 ? { pumpDiscountPerLitre: validDiscount } : {}),
+      isFullTank,
+      missedFillUp,
+      fuelGrade,
+      towing,
+      isOffRoad,
+      vendor: vendor.trim(),
+      notes: '',
+      submittedBy: driverDisplayName,
+      createdAt: '',
+      updatedAt: '',
+      syncStatus: 'pending',
+    };
+
+    const peerExpenses = expenses.filter(
+      (e) => e.vehicleId === vehicleId && !e.deletedAt && e.id !== initialExpense?.id
+    );
+    const anomalyMap = detectFuelAnomalies([...peerExpenses, candidate], allFleetVehicles);
+    const rawFlags = anomalyMap.get(candidateId) || [];
+
+    return rawFlags.filter((flag) => {
+      if (flag.code === 'odometer_estimated') return false;
+      if (flag.code === 'zero_volume' && litres.trim() === '') return false;
+      if (flag.code === 'odometer_regression' && odometer.trim() === '') return false;
+      if (
+        (flag.code === 'price_low' || flag.code === 'price_high') &&
+        pricePerLitre.trim() === '' &&
+        totalCost.trim() === ''
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    type,
+    vehicleId,
+    odometer,
+    odometerEstimated,
+    litres,
+    volumeUnit,
+    totalCost,
+    currency,
+    exchangeRateToCad,
+    pumpDiscountPerLitre,
+    pricePerLitre,
+    date,
+    time,
+    isFullTank,
+    missedFillUp,
+    fuelGrade,
+    towing,
+    isOffRoad,
+    vendor,
+    driverDisplayName,
+    expenses,
+    initialExpense?.id,
+    allFleetVehicles,
+  ]);
+
   const handleFuelNumberChange = useCallback(
     (field: FuelCalcField, raw: string) => {
       const nextPair = [field, ...editedPairRef.current.filter((f) => f !== field)].slice(
@@ -881,6 +1039,7 @@ export function useExpenseFormState({
       ...(trimmedTime && /^[0-2][0-9]:[0-5][0-9]$/.test(trimmedTime) ? { time: trimmedTime } : {}),
       type,
       odometer: Math.round(parsedOdo),
+      ...(odometerEstimated ? { odometerEstimated: true } : {}),
       totalCost: canonicalCostCad,
       currency,
       ...(currency === 'USD'
@@ -954,6 +1113,8 @@ export function useExpenseFormState({
         setDate(getLocalDateString());
         setTime(getLocalTimeString());
         setOdometer('');
+        setOdometerEstimated(false);
+        setOdometerEstimateHint(null);
         setTotalCost('');
         setLitres('');
         setPricePerLitre('');
@@ -1032,6 +1193,12 @@ export function useExpenseFormState({
     handleSetNow,
     odometer,
     setOdometer,
+    handleOdometerChange,
+    odometerEstimated,
+    setOdometerEstimated,
+    odometerEstimateHint,
+    handleEstimateOdometer,
+    fuelAnomalies,
     latestOdoHint,
     currency,
     setCurrency,

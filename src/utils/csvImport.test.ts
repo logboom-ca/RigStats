@@ -141,6 +141,35 @@ describe('CSV import: ignoring pre-calculated columns & duplicate detection', ()
     expect(validated[0].draft?.originalTotalCost).toBe(80);
     expect(validated[0].draft?.totalCost).toBe(112);
   });
+
+  it('allows blank Fuel odometers and estimates them from combined history with odometerEstimated=true', () => {
+    const csv = [
+      'Date,Type,Odometer,Litres,Total Cost,Vendor',
+      '2026-04-01,Fuel,10000,60,102.00,Costco',
+      '2026-04-06,Fuel,,40,68.00,Shell',
+      '2026-04-11,Fuel,11000,60,102.00,Chevron',
+    ].join('\n');
+
+    const parsed = parseCsvText(csv, 'blank-odo.csv');
+    const mapping = autoDetectColumnMapping(parsed.headers);
+    const validated = validateCsvRows(
+      parsed.rows,
+      mapping,
+      {},
+      testVehicle.id,
+      'Michael',
+      [],
+      [testVehicle]
+    );
+
+    expect(validated).toHaveLength(3);
+    expect(validated[0].status).toBe('valid');
+    expect(validated[1].include).toBe(true);
+    expect(validated[1].status).toBe('warning');
+    expect(validated[1].draft?.odometerEstimated).toBe(true);
+    expect(validated[1].draft?.odometer).toBe(10_400);
+    expect(validated[1].messages.some((m) => m.includes('Estimated odometer'))).toBe(true);
+  });
 });
 
 describe('CSV export formula-injection neutralization', () => {

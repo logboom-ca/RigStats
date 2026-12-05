@@ -227,6 +227,7 @@ export interface Expense {
   time?: string; // HH:MM (24-hour local time)
   type: ExpenseType;
   odometer: number; // km
+  odometerEstimated?: boolean; // True when odometer was estimated rather than read from dash
   totalCost: number; // Canonical CAD total cost
   currency?: CurrencyCode; // Entry currency ('CAD' or 'USD')
   originalTotalCost?: number; // Original amount in entry currency (e.g., USD)
@@ -842,12 +843,26 @@ export interface TripSummaryStats {
   economyByExpenseId: Record<string, FuelEconomyPoint>;
 }
 
-export interface ExpenseReviewFlag {
-  code: 'over_tank_capacity' | 'zero_volume' | 'odometer_regression';
-  label: string;
-  detail: string;
+export type FuelAnomalyCode =
+  | 'l100km_low'
+  | 'l100km_high'
+  | 'price_low'
+  | 'price_high'
+  | 'odometer_estimated'
+  | 'over_tank_capacity'
+  | 'zero_volume'
+  | 'odometer_regression';
+
+export interface FuelAnomaly {
+  code: FuelAnomalyCode;
   severity: 'warning' | 'error';
+  label: string;
+  reason: string;
+  /** Backward-compatible alias for reason */
+  detail: string;
 }
+
+export type ExpenseReviewFlag = FuelAnomaly;
 
 export interface TrailerMileageSummary {
   trailerId: string;
@@ -1242,11 +1257,13 @@ export interface ExpenseBatchRowPatch {
   type?: ExpenseType;
   subCategory?: string | null;
   odometer?: number;
+  odometerEstimated?: boolean;
   totalCost?: number;
   litres?: number | null;
   pricePerLitre?: number | null;
   fuelGrade?: FuelGrade;
   isFullTank?: boolean;
+  missedFillUp?: boolean;
   towing?: boolean;
   isOffRoad?: boolean;
   trailerId?: string | null;

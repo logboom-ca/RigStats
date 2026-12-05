@@ -372,6 +372,9 @@ export function parseAndNormalizeHouseholdBackup(
             : 'fuel',
         subCategory: e.subCategory,
         odometer: Number(e.odometer) || 0,
+        ...(e.odometerEstimated === true || (e.odometerEstimated as unknown) === 1
+          ? { odometerEstimated: true }
+          : {}),
         totalCost: Number(e.totalCost) || 0,
         currency: e.currency === 'USD' ? 'USD' : 'CAD',
         originalTotalCost:

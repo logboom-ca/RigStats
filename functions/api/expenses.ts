@@ -23,6 +23,7 @@ interface ExpenseJoinRow {
   type: string;
   subCategory: string | null;
   odometer: number;
+  odometerEstimated?: number | null;
   totalCost: number;
   currency: string | null;
   originalTotalCost: number | null;
@@ -87,6 +88,7 @@ function mapExpenseRow(row: ExpenseJoinRow) {
     ...(row.time ? { time: row.time } : {}),
     type,
     odometer: Number(row.odometer) || 0,
+    ...(Number(row.odometerEstimated ?? 0) === 1 ? { odometerEstimated: true } : {}),
     totalCost: Number(row.totalCost) || 0,
     currency: row.currency && VALID_CURRENCIES.has(row.currency) ? row.currency : 'CAD',
     ...(row.originalTotalCost !== null &&
@@ -361,6 +363,8 @@ export const onRequestPost = withApiErrorHandling(
       const time =
         typeof e.time === 'string' && TIME_RE.test(e.time.trim()) ? e.time.trim() : null;
       const odometer = Math.max(0, Math.round(Number(e.odometer) || 0));
+      const rawEstimated = e.odometerEstimated ?? 0;
+      const odometerEstimated: 0 | 1 = rawEstimated === true || rawEstimated === 1 ? 1 : 0;
       const totalCost = Math.max(0, Number((Number(e.totalCost) || 0).toFixed(2)));
       const currency = VALID_CURRENCIES.has(String(e.currency)) ? String(e.currency) : 'CAD';
 
@@ -458,11 +462,11 @@ export const onRequestPost = withApiErrorHandling(
           db.prepare(
             `INSERT INTO expenses (
               id, householdId, vehicleId, tripId, date, time, type, subCategory,
-              odometer, totalCost, currency, originalTotalCost, exchangeRateToCad,
+              odometer, odometerEstimated, totalCost, currency, originalTotalCost, exchangeRateToCad,
               vendor, brand, latitude, longitude, coverageMonths,
               nextDueOdometer, nextDueDate, warrantyExpires, maintenancePlanIds,
               notes, submittedBy, version, deletedAt, createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               vehicleId = excluded.vehicleId,
               tripId = excluded.tripId,
@@ -471,6 +475,7 @@ export const onRequestPost = withApiErrorHandling(
               type = excluded.type,
               subCategory = excluded.subCategory,
               odometer = excluded.odometer,
+              odometerEstimated = excluded.odometerEstimated,
               totalCost = excluded.totalCost,
               currency = excluded.currency,
               originalTotalCost = excluded.originalTotalCost,
@@ -500,6 +505,7 @@ export const onRequestPost = withApiErrorHandling(
           type,
           subCategory ?? null,
           odometer,
+          odometerEstimated ?? 0,
           totalCost,
           currency,
           originalTotalCost ?? null,

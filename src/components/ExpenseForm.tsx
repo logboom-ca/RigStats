@@ -13,6 +13,7 @@ import {
   Route,
   Search,
   ShieldCheck,
+  Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
@@ -218,27 +219,60 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
               </span>
             )}
           </div>
-          <input
-            id="exp-odo"
-            type="number"
-            inputMode="numeric"
-            min="0"
-            step="1"
-            placeholder={state.latestOdoHint > 0 ? String(state.latestOdoHint + 500) : 'e.g. 8450'}
-            value={state.odometer}
-            onChange={(e) => state.setOdometer(e.target.value)}
-            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
-          />
+          <div className="flex items-center gap-1.5">
+            <input
+              id="exp-odo"
+              type="number"
+              inputMode="numeric"
+              min="0"
+              step="1"
+              placeholder={state.latestOdoHint > 0 ? String(state.latestOdoHint + 500) : 'e.g. 8450'}
+              value={state.odometer}
+              onChange={(e) => state.handleOdometerChange(e.target.value)}
+              className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+            />
+            <button
+              type="button"
+              onClick={state.handleEstimateOdometer}
+              title="Estimate missing odometer from surrounding entries and vehicle fuel economy"
+              className={`${compact ? 'h-11' : 'h-12'} px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#1E211F] hover:border-[#C96F43] text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+              <span>Estimate</span>
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#555B55] dark:text-[#9FA6A0] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={state.odometerEstimated}
+                onChange={(e) => state.setOdometerEstimated(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#C96F43]"
+              />
+              <span>
+                Estimated reading
+                {state.odometerEstimated && (
+                  <span className="ml-1 px-1 py-0.5 rounded bg-[#C96F43]/15 text-[#C96F43] text-[9px] font-semibold">
+                    Est.
+                  </span>
+                )}
+              </span>
+            </label>
+          </div>
+          {state.odometerEstimateHint && (
+            <p className="text-[11px] text-[#C96F43] mt-1">{state.odometerEstimateHint}</p>
+          )}
         </div>
       </div>
 
-      {/* Inline Non-Blocking Odometer Sanity Warning */}
+      {/* Inline Non-Blocking Odometer Sanity Warning (shown when not already covered by fuel anomaly banner) */}
       {!initialExpense &&
         state.odometer.trim() !== '' &&
         state.latestOdoHint > 0 &&
         Number.isFinite(parseFloat(state.odometer)) &&
         parseFloat(state.odometer) > 0 &&
-        parseFloat(state.odometer) < state.latestOdoHint && (
+        parseFloat(state.odometer) < state.latestOdoHint &&
+        !state.fuelAnomalies.some((a) => a.code === 'odometer_regression') && (
           <div className="flex items-start gap-2 rounded-lg border border-[#C96F43]/40 bg-[#C96F43]/10 px-3 py-2 text-xs text-[#C96F43]">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
@@ -317,6 +351,63 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
           setCoverageMonths={state.setCoverageMonths}
         />
       )}
+
+      {/* Non-Blocking Inline Fuel Anomaly Warning Banner */}
+      {state.type === 'fuel' && state.fuelAnomalies.length > 0 && (() => {
+        const hasError = state.fuelAnomalies.some((a) => a.severity === 'error');
+        const hasL100Km = state.fuelAnomalies.some(
+          (a) => a.code === 'l100km_low' || a.code === 'l100km_high'
+        );
+        return (
+          <div
+            role="status"
+            className={`rounded-lg border px-3.5 py-2.5 text-xs space-y-2 ${
+              hasError
+                ? 'border-[#B8432E]/45 bg-[#B8432E]/10 text-[#B8432E] dark:border-[#F07E68]/45 dark:bg-[#F07E68]/12 dark:text-[#F07E68]'
+                : 'border-[#C96F43]/45 bg-[#C96F43]/10 text-[#C96F43]'
+            }`}
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-semibold">
+                  Check entry before saving ({state.fuelAnomalies.length}{' '}
+                  {state.fuelAnomalies.length === 1 ? 'flag' : 'flags'})
+                </p>
+                <ul className="space-y-0.5 text-[11px]">
+                  {state.fuelAnomalies.map((flag) => (
+                    <li key={`${flag.code}-${flag.reason}`}>
+                      <span className="font-semibold">{flag.label}:</span> {flag.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+            {hasL100Km && (state.isFullTank || !state.missedFillUp) && (
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                {state.isFullTank && (
+                  <button
+                    type="button"
+                    onClick={() => state.setIsFullTank(false)}
+                    className="min-h-[30px] px-2.5 rounded-md border border-current/40 bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[11px] font-semibold hover:opacity-90"
+                  >
+                    Mark as Partial Tank
+                  </button>
+                )}
+                {!state.missedFillUp && (
+                  <button
+                    type="button"
+                    onClick={() => state.setMissedFillUp(true)}
+                    className="min-h-[30px] px-2.5 rounded-md border border-current/40 bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[11px] font-semibold hover:opacity-90"
+                  >
+                    Mark Missed Fill-Up
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Trip Assignment (Fuel & Operating) */}
       {(state.type === 'fuel' || state.type === 'operating') && state.vehicleTrips.length > 0 && (

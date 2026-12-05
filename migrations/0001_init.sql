@@ -79,6 +79,7 @@ CREATE TABLE expenses (
   type TEXT NOT NULL CHECK (type IN ('fuel', 'maintenance', 'insurance', 'operating')),
   subCategory TEXT,
   odometer INTEGER NOT NULL DEFAULT 0,
+  odometerEstimated INTEGER NOT NULL DEFAULT 0 CHECK (odometerEstimated IN (0, 1)),
   totalCost REAL NOT NULL DEFAULT 0,
   currency TEXT NOT NULL DEFAULT 'CAD',
   originalTotalCost REAL,

@@ -32,12 +32,12 @@ import { BulkEditExpensesModal } from './BulkEditExpensesModal';
 import { LedgerSpreadsheetEditor } from './LedgerSpreadsheetEditor';
 import { ReceiptViewerModal } from './ReceiptViewerModal';
 import {
+  detectFuelAnomalies,
   exportExpensesToCsv,
   formatCurrency,
   formatNumber,
   formatPricePerLitre,
   getEffectiveRenewalExpiryDate,
-  getExpenseReviewFlags,
   triggerFileDownload,
 } from '../utils/calculations';
 import { formatCoordinates } from '../utils/telemetry';
@@ -45,9 +45,10 @@ import { resolveCoordinatesOffline } from '../data/locationCatalog';
 import {
   CATEGORY_META,
   type Expense,
+  type ExpenseBatchRowPatch,
   type ExpenseBulkEditPatch,
-  type ExpenseReviewFlag,
   type ExpenseType,
+  type FuelAnomaly,
   type MaintenancePlanItem,
   type Trip,
   type Vehicle,
@@ -88,7 +89,7 @@ function useViewportMode(): ViewportMode {
 
 interface LedgerRowItemProps {
   exp: Expense;
-  flags: ExpenseReviewFlag[];
+  flags: FuelAnomaly[];
   attachmentCount: number;
   linkedTrip?: Trip;
   linkedTrailer?: Vehicle;
@@ -98,6 +99,7 @@ interface LedgerRowItemProps {
   isConfirmingDelete: boolean;
   onToggleSelect: (id: string, shiftKey: boolean) => void;
   onEdit: (exp: Expense) => void;
+  onQuickFix: (id: string, patch: ExpenseBatchRowPatch) => void;
   onViewReceipt: (exp: Expense) => void;
   onRequestDelete: (id: string) => void;
   onConfirmDelete: (id: string) => void;
@@ -116,25 +118,34 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
     isConfirmingDelete,
     onToggleSelect,
     onEdit,
+    onQuickFix,
     onViewReceipt,
     onRequestDelete,
     onConfirmDelete,
     onCancelDelete,
   }) => {
+    const [showFlagDetails, setShowFlagDetails] = useState(false);
     const hasAttachment =
       attachmentCount > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
     const effectivePpl =
       exp.type === 'fuel' && exp.pricePerLitre
         ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
         : undefined;
+    const hasErrorFlag = flags.some((f) => f.severity === 'error');
+    const hasL100KmFlag = flags.some(
+      (f) => f.code === 'l100km_low' || f.code === 'l100km_high'
+    );
+    const tooltipText = flags.map((f) => `${f.label}: ${f.reason}`).join('\n');
 
     return (
       <div
         role="row"
         aria-selected={isSelected}
-        className={`grid grid-cols-[44px_118px_168px_minmax(200px,1fr)_110px_118px_124px] xl:grid-cols-[44px_118px_168px_minmax(220px,1fr)_110px_118px_100px_124px] items-start border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors text-sm ${
+        className={`grid grid-cols-[44px_118px_168px_minmax(200px,1fr)_136px_118px_124px] xl:grid-cols-[44px_118px_168px_minmax(220px,1fr)_136px_118px_100px_124px] items-start border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors text-sm ${
           isSelected
             ? 'bg-[#C96F43]/10 dark:bg-[#C96F43]/15'
+            : hasErrorFlag
+            ? 'bg-[#B8432E]/6 dark:bg-[#F07E68]/8'
             : flags.length > 0
             ? 'bg-[#C96F43]/5'
             : ''
@@ -197,13 +208,23 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
             )}
           </div>
           {flags.length > 0 && (
-            <span
-              title={flags.map((f) => f.detail).join(' | ')}
-              className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#C96F43]"
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowFlagDetails((prev) => !prev);
+              }}
+              aria-expanded={showFlagDetails}
+              title={tooltipText}
+              className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold transition-colors ${
+                hasErrorFlag
+                  ? 'border-[#B8432E]/45 bg-[#B8432E]/12 text-[#B8432E] dark:border-[#F07E68]/45 dark:bg-[#F07E68]/15 dark:text-[#F07E68]'
+                  : 'border-[#C96F43]/45 bg-[#C96F43]/12 text-[#C96F43]'
+              }`}
             >
               <AlertTriangle className="w-3 h-3 shrink-0" />
-              Review ({flags.length})
-            </span>
+              Review{flags.length > 1 ? ` (${flags.length})` : ''}
+            </button>
           )}
         </div>
 
@@ -277,9 +298,63 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
             </div>
           )}
           {flags.length > 0 && (
-            <p className="text-[10px] text-[#C96F43] mt-0.5">
-              {flags.map((f) => f.detail).join(' · ')}
-            </p>
+            <div className="mt-1 space-y-1">
+              {showFlagDetails ? (
+                <ul className="space-y-0.5 rounded-md border border-[#C96F43]/30 bg-[#C96F43]/8 px-2 py-1.5 text-[11px]">
+                  {flags.map((f) => (
+                    <li
+                      key={`${f.code}-${f.reason}`}
+                      className={
+                        f.severity === 'error'
+                          ? 'text-[#B8432E] dark:text-[#F07E68]'
+                          : 'text-[#C96F43]'
+                      }
+                    >
+                      <span className="font-semibold">{f.label}:</span> {f.reason}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p
+                  className={`text-[10px] ${
+                    hasErrorFlag
+                      ? 'text-[#B8432E] dark:text-[#F07E68]'
+                      : 'text-[#C96F43]'
+                  }`}
+                >
+                  {flags.map((f) => f.reason).join(' · ')}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {exp.type === 'fuel' && hasL100KmFlag && exp.isFullTank !== false && (
+                  <button
+                    type="button"
+                    onClick={() => onQuickFix(exp.id, { isFullTank: false })}
+                    className="px-1.5 py-0.5 rounded border border-[#C96F43]/40 bg-[#F7F5F0] dark:bg-[#242825] text-[10px] font-medium text-[#C96F43] hover:bg-[#C96F43]/12 transition-colors"
+                  >
+                    Mark Partial
+                  </button>
+                )}
+                {exp.type === 'fuel' && hasL100KmFlag && !exp.missedFillUp && (
+                  <button
+                    type="button"
+                    onClick={() => onQuickFix(exp.id, { missedFillUp: true })}
+                    className="px-1.5 py-0.5 rounded border border-[#C96F43]/40 bg-[#F7F5F0] dark:bg-[#242825] text-[10px] font-medium text-[#C96F43] hover:bg-[#C96F43]/12 transition-colors"
+                  >
+                    Mark Missed Fill-Up
+                  </button>
+                )}
+                {exp.odometerEstimated && (
+                  <button
+                    type="button"
+                    onClick={() => onEdit(exp)}
+                    className="px-1.5 py-0.5 rounded border border-[#C96F43]/40 bg-[#F7F5F0] dark:bg-[#242825] text-[10px] font-medium text-[#C96F43] hover:bg-[#C96F43]/12 transition-colors"
+                  >
+                    Verify Odo
+                  </button>
+                )}
+              </div>
+            </div>
           )}
           {exp.type === 'maintenance' &&
             (exp.nextDueOdometer ||
@@ -339,7 +414,24 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
           role="cell"
           className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap text-[#555B55] dark:text-[#9FA6A0]"
         >
-          {exp.odometer > 0 ? `${formatNumber(exp.odometer)} km` : '—'}
+          {exp.odometer > 0 ? (
+            <span className="inline-flex items-center justify-end gap-1">
+              <span>
+                {exp.odometerEstimated ? '~' : ''}
+                {formatNumber(exp.odometer)} km
+              </span>
+              {exp.odometerEstimated && (
+                <span
+                  title="Estimated odometer reading — verify or enter actual reading"
+                  className="px-1 py-0.5 rounded bg-[#C96F43]/15 border border-[#C96F43]/35 text-[#C96F43] font-sans text-[9px] font-semibold leading-none"
+                >
+                  Est.
+                </span>
+              )}
+            </span>
+          ) : (
+            '—'
+          )}
         </div>
 
         {/* Total */}
@@ -440,23 +532,32 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
     isConfirmingDelete,
     onToggleSelect,
     onEdit,
+    onQuickFix,
     onViewReceipt,
     onRequestDelete,
     onConfirmDelete,
     onCancelDelete,
   }) => {
+    const [showFlagDetails, setShowFlagDetails] = useState(false);
     const hasAttachment =
       attachmentCount > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
     const effectivePpl =
       exp.type === 'fuel' && exp.pricePerLitre
         ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
         : undefined;
+    const hasErrorFlag = flags.some((f) => f.severity === 'error');
+    const hasL100KmFlag = flags.some(
+      (f) => f.code === 'l100km_low' || f.code === 'l100km_high'
+    );
+    const tooltipText = flags.map((f) => `${f.label}: ${f.reason}`).join('\n');
 
     return (
       <div
         className={`rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border p-4 space-y-2 h-full flex flex-col justify-between transition-colors ${
           isSelected
             ? 'border-[#C96F43] bg-[#C96F43]/8 dark:bg-[#C96F43]/12'
+            : hasErrorFlag
+            ? 'border-[#B8432E]/60 dark:border-[#F07E68]/60'
             : flags.length > 0
             ? 'border-[#C96F43]/60'
             : 'border-[#D4CEC2] dark:border-[#343A35]'
@@ -509,9 +610,74 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
           </div>
 
           {flags.length > 0 && (
-            <div className="flex items-start gap-1.5 rounded-lg bg-[#C96F43]/10 border border-[#C96F43]/30 px-2.5 py-1.5 text-[11px] text-[#C96F43]">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <span>{flags.map((f) => f.detail).join(' · ')}</span>
+            <div
+              className={`rounded-lg border px-2.5 py-2 space-y-1.5 text-[11px] ${
+                hasErrorFlag
+                  ? 'bg-[#B8432E]/10 border-[#B8432E]/35 text-[#B8432E] dark:bg-[#F07E68]/12 dark:border-[#F07E68]/35 dark:text-[#F07E68]'
+                  : 'bg-[#C96F43]/10 border-[#C96F43]/30 text-[#C96F43]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowFlagDetails((prev) => !prev)}
+                  title={tooltipText}
+                  aria-expanded={showFlagDetails}
+                  className="inline-flex items-center gap-1.5 font-semibold text-left"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Review{flags.length > 1 ? ` (${flags.length} flags)` : `: ${flags[0].label}`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowFlagDetails((prev) => !prev)}
+                  className="text-[10px] underline underline-offset-2 shrink-0"
+                >
+                  {showFlagDetails ? 'Hide' : 'Details'}
+                </button>
+              </div>
+              {showFlagDetails ? (
+                <ul className="space-y-0.5 pl-1">
+                  {flags.map((f) => (
+                    <li key={`${f.code}-${f.reason}`}>• {f.reason}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="leading-snug">{flags.map((f) => f.reason).join(' · ')}</p>
+              )}
+              {(hasL100KmFlag || exp.odometerEstimated) && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {exp.type === 'fuel' && hasL100KmFlag && exp.isFullTank !== false && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickFix(exp.id, { isFullTank: false })}
+                      className="min-h-[30px] px-2 rounded border border-current/40 bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[11px] font-medium"
+                    >
+                      Mark Partial
+                    </button>
+                  )}
+                  {exp.type === 'fuel' && hasL100KmFlag && !exp.missedFillUp && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickFix(exp.id, { missedFillUp: true })}
+                      className="min-h-[30px] px-2 rounded border border-current/40 bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[11px] font-medium"
+                    >
+                      Mark Missed Fill-Up
+                    </button>
+                  )}
+                  {exp.odometerEstimated && (
+                    <button
+                      type="button"
+                      onClick={() => onEdit(exp)}
+                      className="min-h-[30px] px-2 rounded border border-current/40 bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[11px] font-medium"
+                    >
+                      Verify Odo
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -523,7 +689,20 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
             {exp.odometer > 0 && (
               <>
                 <span>·</span>
-                <span>{formatNumber(exp.odometer)} km</span>
+                <span className="inline-flex items-center gap-1">
+                  <span>
+                    {exp.odometerEstimated ? '~' : ''}
+                    {formatNumber(exp.odometer)} km
+                  </span>
+                  {exp.odometerEstimated && (
+                    <span
+                      title="Estimated odometer reading — verify or enter actual reading"
+                      className="px-1 py-0.5 rounded bg-[#C96F43]/15 border border-[#C96F43]/35 text-[#C96F43] font-sans text-[9px] font-semibold leading-none"
+                    >
+                      Est.
+                    </span>
+                  )}
+                </span>
               </>
             )}
             {exp.type === 'fuel' && exp.litres && (
@@ -697,7 +876,7 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
 );
 LedgerCard.displayName = 'LedgerCard';
 
-const EMPTY_FLAGS: ExpenseReviewFlag[] = [];
+const EMPTY_FLAGS: FuelAnomaly[] = [];
 
 export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
   const { vehicles, trailers, activeVehicleId, activeVehicle, setHasUnsavedFormChanges } =
@@ -803,14 +982,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     return Array.from(tagSet).sort((a, b) => a.localeCompare(b));
   }, [vehicleExpenses, planMap]);
 
-  const reviewFlagsById = useMemo(() => {
-    const map = new Map<string, ExpenseReviewFlag[]>();
-    for (const exp of vehicleExpenses) {
-      const flags = getExpenseReviewFlags(exp, vehicleExpenses, vehicles);
-      if (flags.length > 0) map.set(exp.id, flags);
-    }
-    return map;
-  }, [vehicleExpenses, vehicles]);
+  const reviewFlagsById = useMemo(
+    () => detectFuelAnomalies(vehicleExpenses, vehicles),
+    [vehicleExpenses, vehicles]
+  );
+
+  const handleQuickFixExpense = useCallback(
+    (id: string, patch: ExpenseBatchRowPatch) => {
+      void batchUpdateExpenses([{ id, patch }]);
+    },
+    [batchUpdateExpenses]
+  );
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
@@ -1129,7 +1311,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
             {reviewFlagsById.size > 0 && (
               <span className="text-[#C96F43]">
                 {' '}
-                · {reviewFlagsById.size} review warning{reviewFlagsById.size === 1 ? '' : 's'}
+                · {reviewFlagsById.size} need{reviewFlagsById.size === 1 ? 's' : ''} review
               </span>
             )}
           </p>
@@ -1307,27 +1489,37 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
               { id: 'towing', label: 'Towing' },
               { id: 'offRoad', label: 'Off-Road' },
               { id: 'missed', label: 'Missed Fill-Up' },
-              {
-                id: 'review',
-                label: `Review Warnings${reviewFlagsById.size > 0 ? ` (${reviewFlagsById.size})` : ''}`,
-              },
+              { id: 'review', label: 'Needs Review' },
               { id: 'usd', label: 'USD' },
             ] as { id: QuickFlagFilter; label: string }[]
           ).map((chip) => {
             const active = quickFlags.includes(chip.id);
+            const isReview = chip.id === 'review';
             return (
               <button
                 key={chip.id}
                 type="button"
                 aria-pressed={active}
                 onClick={() => toggleQuickFlag(chip.id)}
-                className={`min-h-[38px] sm:min-h-[34px] px-2.5 rounded-md border text-xs font-medium transition-colors ${
+                className={`min-h-[38px] sm:min-h-[34px] px-2.5 rounded-md border text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
                   active
                     ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                    : isReview && reviewFlagsById.size > 0
+                    ? 'border-[#C96F43]/45 bg-[#C96F43]/8 text-[#C96F43] hover:bg-[#C96F43]/14'
                     : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
                 }`}
               >
-                {chip.label}
+                {isReview && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
+                <span>{chip.label}</span>
+                {isReview && reviewFlagsById.size > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full font-mono text-[10px] leading-none font-semibold ${
+                      active ? 'bg-[#C96F43] text-white' : 'bg-[#C96F43]/18 text-[#C96F43]'
+                    }`}
+                  >
+                    {reviewFlagsById.size}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1499,7 +1691,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
             >
               <div
                 role="row"
-                className="grid grid-cols-[44px_118px_168px_minmax(200px,1fr)_110px_118px_124px] xl:grid-cols-[44px_118px_168px_minmax(220px,1fr)_110px_118px_100px_124px]"
+                className="grid grid-cols-[44px_118px_168px_minmax(200px,1fr)_136px_118px_124px] xl:grid-cols-[44px_118px_168px_minmax(220px,1fr)_136px_118px_100px_124px]"
               >
                 <div role="columnheader" className="py-3 pl-3.5 pr-1 flex items-center justify-center">
                   <input
@@ -1604,6 +1796,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                       isConfirmingDelete={confirmDeleteId === exp.id}
                       onToggleSelect={handleToggleSelect}
                       onEdit={onEditExpense}
+                      onQuickFix={handleQuickFixExpense}
                       onViewReceipt={handleViewReceipt}
                       onRequestDelete={handleRequestDelete}
                       onConfirmDelete={handleConfirmDelete}
@@ -1658,6 +1851,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                         isConfirmingDelete={confirmDeleteId === exp.id}
                         onToggleSelect={handleToggleSelect}
                         onEdit={onEditExpense}
+                        onQuickFix={handleQuickFixExpense}
                         onViewReceipt={handleViewReceipt}
                         onRequestDelete={handleRequestDelete}
                         onConfirmDelete={handleConfirmDelete}
@@ -1696,6 +1890,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
                     isConfirmingDelete={confirmDeleteId === exp.id}
                     onToggleSelect={handleToggleSelect}
                     onEdit={onEditExpense}
+                    onQuickFix={handleQuickFixExpense}
                     onViewReceipt={handleViewReceipt}
                     onRequestDelete={handleRequestDelete}
                     onConfirmDelete={handleConfirmDelete}

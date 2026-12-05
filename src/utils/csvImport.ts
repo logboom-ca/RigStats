@@ -9,6 +9,7 @@ import {
   type Vehicle,
   type VolumeUnit,
 } from '../types';
+import { estimateMissingOdometer, getVehicleMedianLPer100Km } from './calculations';
 
 export type CsvMappableField =
   | 'date'
@@ -573,8 +574,9 @@ export function validateCsvRows(
   const partialPolarity = isPartialColumnHeader(mapping.isFullTank);
   const vehicleById = new Map(vehicles.map((v) => [v.id, v]));
   const seenInCsv: { rowIndex: number; draft: ExpenseDraft }[] = [];
+  const blankFuelOdoIndices = new Set<number>();
 
-  return rows.map((raw, idx) => {
+  const results: ValidatedCsvRow[] = rows.map((raw, idx) => {
     const errors: string[] = [];
     const warnings: string[] = [];
 
@@ -634,10 +636,12 @@ export function validateCsvRows(
       totalCostCad = Number((rawTotalCost * exchangeRateToCad).toFixed(2));
     }
 
+    const rawOdoStr = mapping.odometer ? (raw[mapping.odometer] || '').trim() : '';
     const odometer = mapping.odometer ? parseNumeric(raw[mapping.odometer]) : 0;
-    if (mapping.odometer && raw[mapping.odometer]?.trim() && (odometer === null || odometer < 0)) {
+    if (mapping.odometer && rawOdoStr && (odometer === null || odometer < 0)) {
       errors.push(`Invalid odometer reading ("${raw[mapping.odometer]}")`);
     }
+    const isBlankOdometer = !mapping.odometer || !rawOdoStr || odometer === 0;
 
     const rawType = mapping.type ? raw[mapping.type] : '';
     const { type, inferredSubCategory } = normalizeExpenseType(rawType, litres);
@@ -834,6 +838,10 @@ export function validateCsvRows(
       }
     }
 
+    if (draft && resolvedType === 'fuel' && isBlankOdometer) {
+      blankFuelOdoIndices.add(idx + 1);
+    }
+
     const status: ValidatedCsvRow['status'] =
       errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
 
@@ -848,4 +856,64 @@ export function validateCsvRows(
       ...(duplicateMatch ? { duplicateMatch } : {}),
     };
   });
+
+  // Second pass: estimate missing odometers on valid Fuel rows using combined existing + CSV history
+  if (blankFuelOdoIndices.size > 0) {
+    const combinedRealHistory: Expense[] = [
+      ...existingExpenses.filter((e) => !e.deletedAt),
+    ];
+    for (const row of results) {
+      if (
+        row.draft &&
+        row.draft.odometer > 0 &&
+        !blankFuelOdoIndices.has(row.rowIndex) &&
+        !row.duplicateMatch
+      ) {
+        combinedRealHistory.push({
+          ...row.draft,
+          id: `csv-seed-${row.rowIndex}`,
+          createdAt: '',
+          updatedAt: '',
+          syncStatus: 'pending',
+        });
+      }
+    }
+
+    const medianByVehicle = new Map<string, number | null>();
+
+    for (const row of results) {
+      if (!blankFuelOdoIndices.has(row.rowIndex) || !row.draft) continue;
+      const vid = row.draft.vehicleId;
+      let median = medianByVehicle.get(vid);
+      if (median === undefined) {
+        median = getVehicleMedianLPer100Km(combinedRealHistory, vehicles, vid);
+        medianByVehicle.set(vid, median);
+      }
+
+      const vehHistory = combinedRealHistory.filter((e) => e.vehicleId === vid);
+      const estimated = estimateMissingOdometer(
+        row.draft.date,
+        row.draft.litres || 0,
+        vehHistory,
+        median
+      );
+
+      row.draft.odometerEstimated = true;
+      if (estimated !== null && estimated > 0) {
+        row.draft.odometer = estimated;
+        row.messages.push(
+          `Estimated odometer (~${estimated.toLocaleString()} km) — review or override before importing`
+        );
+      } else {
+        row.messages.push(
+          'Blank odometer (no neighboring real readings to estimate) — enter actual reading or refine later'
+        );
+      }
+      if (row.status === 'valid') {
+        row.status = 'warning';
+      }
+    }
+  }
+
+  return results;
 }

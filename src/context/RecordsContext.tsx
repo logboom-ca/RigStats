@@ -1125,6 +1125,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         if (cleanDraft.latitude === undefined) delete next.latitude;
         if (cleanDraft.longitude === undefined) delete next.longitude;
+        if (!cleanDraft.odometerEstimated) delete next.odometerEstimated;
         return next;
       };
 

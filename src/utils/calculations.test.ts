@@ -14,10 +14,13 @@ import {
   calculateFuelEconomySeries,
   calculateFuelPriceHistory,
   calculateFuelTriFields,
+  calculateKpis,
   calculateTireSetStats,
   calculateTrailerMileage,
   calculateUpcomingMaintenanceAlerts,
   calculateVehicleMileageBreakdown,
+  detectFuelAnomalies,
+  estimateMissingOdometer,
   formatPricePerLitre,
   getEffectivePricePerLitre,
   getEffectiveRenewalExpiryDate,
@@ -1104,6 +1107,297 @@ describe('Insurance & registration expiry reminders', () => {
     expect(trailerIns?.isTrailer).toBe(true);
     expect(trailerIns?.status).toBe('due_soon');
     expect(trailerIns?.daysUntilDue).toBe(10);
+  });
+});
+
+describe('Missing odometer estimation & odometerEstimated handling', () => {
+  it('estimates between two fuel neighbors proportionally, clamps strictly, falls back to date interpolation, and ignores estimated/deleted neighbors', () => {
+    const history: Expense[] = [
+      makeExpense({ id: 'e1', date: '2026-01-01', odometer: 10_000, litres: 60 }),
+      // Estimated and deleted entries must be ignored as anchors
+      makeExpense({
+        id: 'e-est',
+        date: '2026-01-03',
+        odometer: 10_250,
+        odometerEstimated: true,
+        litres: 30,
+      }),
+      makeExpense({
+        id: 'e-del',
+        date: '2026-01-04',
+        odometer: 10_300,
+        deletedAt: '2026-01-05T00:00:00.000Z',
+        litres: 30,
+      }),
+      // Next real fuel anchor (10,000 -> 11,000 = 1,000 km total; next fuel = 60 L)
+      makeExpense({ id: 'e2', date: '2026-01-11', odometer: 11_000, litres: 60 }),
+    ];
+
+    // Proportional split: targetLitres=40, nextLitres=60 => 40% of 1,000 km = 10,400 km
+    const propEst = estimateMissingOdometer('2026-01-05', 40, history, 15);
+    expect(propEst).toBe(10_400);
+
+    // Date-based linear interpolation when targetLitres is 0 (day 5 of 10 => 10,500 km)
+    const dateEst = estimateMissingOdometer('2026-01-06', 0, history, 15);
+    expect(dateEst).toBe(10_500);
+
+    // Non-fuel next neighbor uses median L/100km and clamps strictly to [prev+1, next-1]
+    const nonFuelNextHistory: Expense[] = [
+      makeExpense({ id: 'nf1', date: '2026-01-01', odometer: 10_000, litres: 60 }),
+      makeExpense({
+        id: 'nf2',
+        date: '2026-01-10',
+        type: 'maintenance',
+        odometer: 10_200,
+        litres: undefined,
+      }),
+    ];
+    // 60 L / 15 L/100km * 100 = 400 km -> 10,400 would exceed next (10,200) -> clamped to 10,199
+    expect(estimateMissingOdometer('2026-01-05', 60, nonFuelNextHistory, 15)).toBe(10_199);
+
+    // Prev-only extrapolation: 11,000 + round((60 / 12) * 100) = 11,500
+    expect(estimateMissingOdometer('2026-01-20', 60, history, 12)).toBe(11_500);
+  });
+
+  it('excludes legs starting or ending at odometerEstimated from L/100km while counting spend and litres in KPIs', () => {
+    const truck = makeVehicle({ initialOdometer: 10_000, initialOdometerDate: '2026-01-01' });
+    const expenses: Expense[] = [
+      // Leg 1 (real -> real): 500 km, 60 L => 12.0 L/100km
+      makeExpense({
+        id: 'real-1',
+        date: '2026-01-05',
+        odometer: 10_500,
+        litres: 60,
+        totalCost: 100,
+      }),
+      // Leg 2 (real -> estimated): MUST be excluded from L/100km
+      makeExpense({
+        id: 'est-mid',
+        date: '2026-01-10',
+        odometer: 11_000,
+        odometerEstimated: true,
+        litres: 55,
+        totalCost: 95,
+      }),
+      // Leg 3 (estimated -> real): MUST ALSO be excluded because start anchor was estimated
+      makeExpense({
+        id: 'real-2',
+        date: '2026-01-15',
+        odometer: 11_500,
+        litres: 65,
+        totalCost: 110,
+      }),
+      // Leg 4 (real -> real): 500 km, 70 L => 14.0 L/100km
+      makeExpense({
+        id: 'real-3',
+        date: '2026-01-20',
+        odometer: 12_000,
+        litres: 70,
+        totalCost: 120,
+      }),
+    ];
+
+    const series = calculateFuelEconomySeries(expenses, [truck]);
+    expect(series.map((p) => p.expenseId)).toEqual(['real-1', 'real-3']);
+
+    const kpis = calculateKpis(expenses, expenses, [truck], {
+      vehicleScope: truck.id,
+      dateRange: 'all',
+      specificYear: 2026,
+      categories: { fuel: true, maintenance: true, insurance: true, operating: true },
+      amortizeCoverage: false,
+    });
+    // All 4 entries contribute to spend & total litres
+    expect(kpis.totalSpend).toBe(425);
+    expect(kpis.totalLitres).toBe(250);
+    // Average L/100km uses only the 2 valid non-estimated legs: (60 + 70) / (500 + 500) * 100 = 13.0
+    expect(kpis.avgLPer100Km).toBe(13);
+  });
+
+  it('clears odometerEstimated automatically when odometer is manually edited via applyExpenseRowPatch', () => {
+    const estExp = makeExpense({
+      id: 'exp-est',
+      odometer: 12_400,
+      odometerEstimated: true,
+    });
+    const verified = applyExpenseRowPatch(
+      estExp,
+      { odometer: 12_455 },
+      '2026-02-01T10:00:00.000Z',
+      'pending'
+    );
+    expect(verified.odometer).toBe(12_455);
+    expect(verified.odometerEstimated).toBeUndefined();
+  });
+});
+
+describe('Dynamic fuel anomaly detection engine', () => {
+  it('flags l100km_low, l100km_high, price outliers, estimated odometer, and respects partial/missed/towing rules', () => {
+    const truck = makeVehicle({
+      id: 'veh-anom',
+      initialOdometer: 10_000,
+      initialOdometerDate: '2026-01-01',
+      fuelTankCapacityLitres: 120,
+    });
+
+    // 6 normal unladen fills (~15.0 L/100km, $1.70/L): 500 km & 75 L each
+    const baseFills: Expense[] = [1, 2, 3, 4, 5, 6].map((i) =>
+      makeExpense({
+        id: `norm-${i}`,
+        vehicleId: truck.id,
+        date: `2026-01-${String(i * 3).padStart(2, '0')}`,
+        odometer: 10_000 + i * 500,
+        litres: 75,
+        pricePerLitre: 1.7,
+        totalCost: 127.5,
+      })
+    );
+
+    // 5 consistent towing fills (~24.0 L/100km, $1.72/L): 500 km & 120 L each
+    // Separate towing median (~24.0) should prevent these from being flagged against unladen 15.0!
+    const towingFills: Expense[] = [1, 2, 3, 4, 5].map((i) =>
+      makeExpense({
+        id: `tow-${i}`,
+        vehicleId: truck.id,
+        date: `2026-02-${String(i * 3).padStart(2, '0')}`,
+        odometer: 13_000 + i * 500,
+        litres: 120,
+        pricePerLitre: 1.72,
+        totalCost: 206.4,
+        towing: true,
+      })
+    );
+
+    // Suspiciously low L/100km (25 L over 500 km = 5.0 L/100km vs ~15.0 median -> 67% below)
+    const lowEcon = makeExpense({
+      id: 'anom-low-econ',
+      vehicleId: truck.id,
+      date: '2026-03-01',
+      odometer: 16_000,
+      litres: 25,
+      pricePerLitre: 1.7,
+      totalCost: 42.5,
+    });
+
+    // Suspiciously high unit price ($4.20/L exceeds hard bound $3.50/L -> error)
+    const highPrice = makeExpense({
+      id: 'anom-high-price',
+      vehicleId: truck.id,
+      date: '2026-03-05',
+      odometer: 16_500,
+      litres: 75,
+      pricePerLitre: 4.2,
+      totalCost: 315,
+    });
+
+    // Partial fill-up with tiny volume — must NOT trigger l100km_low
+    const partialFill = makeExpense({
+      id: 'partial-ok',
+      vehicleId: truck.id,
+      date: '2026-03-07',
+      odometer: 16_800,
+      litres: 15,
+      pricePerLitre: 1.7,
+      totalCost: 25.5,
+      isFullTank: false,
+    });
+
+    // Missed fill-up with huge distance — must NOT trigger l100km_low
+    const missedFill = makeExpense({
+      id: 'missed-ok',
+      vehicleId: truck.id,
+      date: '2026-03-15',
+      odometer: 18_500,
+      litres: 75,
+      pricePerLitre: 1.7,
+      totalCost: 127.5,
+      missedFillUp: true,
+    });
+
+    // Estimated odometer entry — triggers odometer_estimated warning, skips L/100km check
+    const estEntry = makeExpense({
+      id: 'est-warn',
+      vehicleId: truck.id,
+      date: '2026-03-20',
+      odometer: 19_000,
+      odometerEstimated: true,
+      litres: 20,
+      pricePerLitre: 1.7,
+      totalCost: 34,
+    });
+
+    // Soft-deleted bad entry — must be completely ignored
+    const deletedBad = makeExpense({
+      id: 'deleted-ignored',
+      vehicleId: truck.id,
+      date: '2026-03-25',
+      odometer: 12_000,
+      litres: 0,
+      pricePerLitre: 9.99,
+      totalCost: 50,
+      deletedAt: '2026-03-26T00:00:00.000Z',
+    });
+
+    const anomalies = detectFuelAnomalies(
+      [
+        ...baseFills,
+        ...towingFills,
+        lowEcon,
+        highPrice,
+        partialFill,
+        missedFill,
+        estEntry,
+        deletedBad,
+      ],
+      [truck]
+    );
+
+    // Towing fills must NOT be falsely flagged because >= 5 towing fills establish their own median
+    for (const tf of towingFills) {
+      expect(anomalies.get(tf.id)).toBeUndefined();
+    }
+
+    // Low L/100km outlier flagged with exact deviation details
+    const lowFlags = anomalies.get('anom-low-econ') || [];
+    expect(lowFlags.some((f) => f.code === 'l100km_low')).toBe(true);
+    expect(lowFlags.find((f) => f.code === 'l100km_low')?.reason).toContain('below');
+
+    // Hard price bound flagged as error
+    const priceFlags = anomalies.get('anom-high-price') || [];
+    expect(priceFlags.some((f) => f.code === 'price_high' && f.severity === 'error')).toBe(true);
+
+    // Partial & missed fill-ups do not trigger L/100km flags
+    expect(
+      (anomalies.get('partial-ok') || []).some(
+        (f) => f.code === 'l100km_low' || f.code === 'l100km_high'
+      )
+    ).toBe(false);
+    expect(
+      (anomalies.get('missed-ok') || []).some(
+        (f) => f.code === 'l100km_low' || f.code === 'l100km_high'
+      )
+    ).toBe(false);
+
+    // Estimated odometer surfaced as warning without L/100km false flag
+    const estFlags = anomalies.get('est-warn') || [];
+    expect(estFlags.some((f) => f.code === 'odometer_estimated' && f.severity === 'warning')).toBe(
+      true
+    );
+    expect(estFlags.some((f) => f.code === 'l100km_low')).toBe(false);
+
+    // Deleted records completely ignored
+    expect(anomalies.get('deleted-ignored')).toBeUndefined();
+  });
+
+  it('skips L/100km outlier flagging when fewer than 5 valid full-tank intervals exist', () => {
+    const truck = makeVehicle({ id: 'veh-few', initialOdometer: 1000 });
+    const expenses: Expense[] = [
+      makeExpense({ id: 'a1', vehicleId: truck.id, date: '2026-01-05', odometer: 1500, litres: 60 }),
+      makeExpense({ id: 'a2', vehicleId: truck.id, date: '2026-01-10', odometer: 2000, litres: 60 }),
+      makeExpense({ id: 'a3', vehicleId: truck.id, date: '2026-01-15', odometer: 2500, litres: 15 }),
+    ];
+    const anomalies = detectFuelAnomalies(expenses, [truck]);
+    expect(anomalies.get('a3')?.some((f) => f.code === 'l100km_low')).toBeFalsy();
   });
 });
 
