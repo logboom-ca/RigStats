@@ -74,6 +74,7 @@ import {
   findMatchingTemplateForPreset,
   presetToTemplateDraft,
 } from '../data/checklists';
+import { getServiceRotationEventId, isTireRotationExpense } from '../utils/calculations';
 import {
   resolveMaintenanceTriggerMode,
   validateIssueMediaFile,
@@ -694,6 +695,115 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [bridge]
   );
 
+  // --- Maintenance Expense -> Tire Rotation Event Auto-Sync helper ---
+  const syncTireRotationForExpense = useCallback(
+    async (expense: Expense): Promise<TireEvent[]> => {
+      const { mode, profile, driverDisplayName } = bridge.getSession();
+      const now = new Date().toISOString();
+      const linkedEventId = getServiceRotationEventId(expense.id);
+      const existingLinked = tireEventsRef.current.find((ev) => ev.id === linkedEventId);
+      const isRotation = isTireRotationExpense(expense, maintenancePlansRef.current);
+
+      if (isRotation && expense.odometer > 0) {
+        let targetSet =
+          existingLinked && existingLinked.vehicleId === expense.vehicleId
+            ? tireSetsRef.current.find((s) => s.id === existingLinked.tireSetId)
+            : undefined;
+        if (!targetSet) {
+          targetSet = tireSetsRef.current.find(
+            (s) => s.vehicleId === expense.vehicleId && s.status === 'mounted'
+          );
+        }
+        if (!targetSet) {
+          return tireEventsRef.current;
+        }
+
+        // Avoid attaching a pre-install historical service expense onto a newer tire set
+        if (
+          !existingLinked &&
+          typeof targetSet.installedOdometer === 'number' &&
+          expense.odometer < targetSet.installedOdometer
+        ) {
+          return tireEventsRef.current;
+        }
+
+        // Avoid duplicating an explicit manual rotation event already logged for this visit
+        if (
+          !existingLinked &&
+          tireEventsRef.current.some(
+            (ev) =>
+              ev.id !== linkedEventId &&
+              ev.tireSetId === targetSet!.id &&
+              ev.eventType === 'rotate' &&
+              ev.date === expense.date &&
+              Math.abs(ev.odometer - expense.odometer) <= 5
+          )
+        ) {
+          return tireEventsRef.current;
+        }
+
+        const detailParts = [
+          expense.vendor?.trim(),
+          expense.subCategory?.trim() || 'Maintenance',
+          expense.notes?.trim(),
+        ].filter(Boolean);
+        const notes = `Service visit: ${detailParts.join(' · ')}`.slice(0, 500);
+
+        const nextEvent: TireEvent = {
+          id: linkedEventId,
+          householdId:
+            mode === 'demo' ? DEMO_HOUSEHOLD_ID : profile.householdId || 'pending-household',
+          vehicleId: expense.vehicleId,
+          tireSetId: targetSet.id,
+          eventType: 'rotate',
+          date: expense.date,
+          time: expense.time,
+          odometer: Math.round(expense.odometer),
+          rotationPattern: existingLinked?.rotationPattern,
+          treadDepthFL: existingLinked?.treadDepthFL,
+          treadDepthFR: existingLinked?.treadDepthFR,
+          treadDepthRL: existingLinked?.treadDepthRL,
+          treadDepthRR: existingLinked?.treadDepthRR,
+          notes,
+          submittedBy: expense.submittedBy || driverDisplayName,
+          version: existingLinked?.version ?? 1,
+          syncStatus: mode === 'demo' ? 'synced' : 'pending',
+          createdAt: existingLinked?.createdAt || now,
+          updatedAt: now,
+        };
+
+        const nextEvents = sortTireEventsDesc(
+          existingLinked
+            ? tireEventsRef.current.map((ev) => (ev.id === linkedEventId ? nextEvent : ev))
+            : [nextEvent, ...tireEventsRef.current]
+        );
+        tireEventsRef.current = nextEvents;
+
+        if (mode === 'demo') {
+          setTireEvents(nextEvents);
+        } else {
+          await putTireEventLocal(nextEvent);
+        }
+        return nextEvents;
+      }
+
+      if (existingLinked) {
+        const nextEvents = tireEventsRef.current.filter((ev) => ev.id !== linkedEventId);
+        tireEventsRef.current = nextEvents;
+        if (mode === 'demo') {
+          setTireEvents(nextEvents);
+        } else {
+          await deleteTireEventLocal(linkedEventId);
+          await putPendingDeleteLocal('tireEvent', linkedEventId);
+        }
+        return nextEvents;
+      }
+
+      return tireEventsRef.current;
+    },
+    [bridge]
+  );
+
   // --- Expense CRUD ---
   const addExpense = useCallback(
     async (
@@ -752,6 +862,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         const nextPlans = await syncMaintenancePlansForExpense(next);
         const nextIssues = await resolveVehicleIssuesForExpense(next, resolvedIssueIds);
+        const nextTireEvents = await syncTireRotationForExpense(next);
         const nextExpenses = sortExpensesDesc([next, ...expensesRef.current]);
         const nextAttachments = [...newAttachments, ...attachmentsRef.current];
         expensesRef.current = nextExpenses;
@@ -762,6 +873,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
           expenses: nextExpenses,
           maintenancePlans: nextPlans,
           vehicleIssues: nextIssues,
+          tireEvents: nextTireEvents,
           attachments: nextAttachments,
         });
         const resolvedCount = resolvedIssueIds?.length || 0;
@@ -791,6 +903,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await putExpenseLocal(next);
       await syncMaintenancePlansForExpense(next);
       await resolveVehicleIssuesForExpense(next, resolvedIssueIds);
+      await syncTireRotationForExpense(next);
 
       for (const f of files) {
         const attId = generateUuid();
@@ -842,7 +955,13 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       return id;
     },
-    [bridge, pushToast, resolveVehicleIssuesForExpense, syncMaintenancePlansForExpense]
+    [
+      bridge,
+      pushToast,
+      resolveVehicleIssuesForExpense,
+      syncMaintenancePlansForExpense,
+      syncTireRotationForExpense,
+    ]
   );
 
   const addExpensesBatch = useCallback(
@@ -865,11 +984,17 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
           createdAt: now,
           updatedAt: now,
         }));
+        let nextTireEvents = tireEventsRef.current;
+        for (const exp of created) {
+          if (isTireRotationExpense(exp, maintenancePlansRef.current)) {
+            nextTireEvents = await syncTireRotationForExpense(exp);
+          }
+        }
         onProgress?.(created.length, created.length);
         const merged = sortExpensesDesc([...created, ...expensesRef.current]);
         expensesRef.current = merged;
         setExpenses(merged);
-        bridge.persistDemoSnapshot({ expenses: merged });
+        bridge.persistDemoSnapshot({ expenses: merged, tireEvents: nextTireEvents });
         pushToast(`Imported ${created.length} entries locally.`);
         return created.length;
       }
@@ -886,6 +1011,13 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }));
 
       await putExpensesBulkLocal(created);
+      let createdRotationEvents = false;
+      for (const exp of created) {
+        if (isTireRotationExpense(exp, maintenancePlansRef.current)) {
+          await syncTireRotationForExpense(exp);
+          createdRotationEvents = true;
+        }
+      }
       await bridge.refreshFromIndexedDb();
 
       const pin = profile.householdPin.trim();
@@ -909,6 +1041,9 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
         await bridge.refreshFromIndexedDb();
         bridge.setLastSyncedAtDirect(new Date().toISOString());
+        if (createdRotationEvents) {
+          void bridge.triggerBackgroundSync({ silent: true });
+        }
         pushToast(`Imported & synced ${created.length} entries.`);
       } else {
         onProgress?.(created.length, created.length);
@@ -917,7 +1052,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       return created.length;
     },
-    [bridge, pushToast]
+    [bridge, pushToast, syncTireRotationForExpense]
   );
 
   const editExpense = useCallback(
@@ -1021,6 +1156,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         const nextPlans = await syncMaintenancePlansForExpense(updatedExpense);
         const nextIssues = await resolveVehicleIssuesForExpense(updatedExpense, resolvedIssueIds);
+        const nextTireEvents = await syncTireRotationForExpense(updatedExpense);
         const nextExpenses = sortExpensesDesc(
           expensesRef.current.map((e) => (e.id === expenseId ? updatedExpense : e))
         );
@@ -1033,6 +1169,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
           expenses: nextExpenses,
           maintenancePlans: nextPlans,
           vehicleIssues: nextIssues,
+          tireEvents: nextTireEvents,
           attachments: nextAttachments,
         });
         pushToast('Expense updated.');
@@ -1042,6 +1179,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       await putExpenseLocal(updatedExpense);
       await syncMaintenancePlansForExpense(updatedExpense);
       await resolveVehicleIssuesForExpense(updatedExpense, resolvedIssueIds);
+      await syncTireRotationForExpense(updatedExpense);
 
       for (const f of files) {
         const attId = generateUuid();
@@ -1080,7 +1218,13 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         pushToast('Updated offline — queued for sync.', 'info');
       }
     },
-    [bridge, pushToast, resolveVehicleIssuesForExpense, syncMaintenancePlansForExpense]
+    [
+      bridge,
+      pushToast,
+      resolveVehicleIssuesForExpense,
+      syncMaintenancePlansForExpense,
+      syncTireRotationForExpense,
+    ]
   );
 
   const removeExpense = useCallback(
@@ -1088,6 +1232,10 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const { mode, isOnline, isConnected } = bridge.getSession();
       const linkedAtts = attachmentsRef.current.filter(
         (a) => a.entityType === 'expense' && a.entityId === expenseId
+      );
+      const linkedRotationEventId = getServiceRotationEventId(expenseId);
+      const hasLinkedRotationEvent = tireEventsRef.current.some(
+        (ev) => ev.id === linkedRotationEventId
       );
 
       if (mode === 'demo') {
@@ -1104,15 +1252,21 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const nextAttachments = attachmentsRef.current.filter(
           (a) => !(a.entityType === 'expense' && a.entityId === expenseId)
         );
+        const nextTireEvents = hasLinkedRotationEvent
+          ? tireEventsRef.current.filter((ev) => ev.id !== linkedRotationEventId)
+          : tireEventsRef.current;
         expensesRef.current = nextExpenses;
         vehicleIssuesRef.current = nextIssues;
         attachmentsRef.current = nextAttachments;
+        tireEventsRef.current = nextTireEvents;
         setExpenses(nextExpenses);
         setVehicleIssues(nextIssues);
         setAttachments(nextAttachments);
+        if (hasLinkedRotationEvent) setTireEvents(nextTireEvents);
         bridge.persistDemoSnapshot({
           expenses: nextExpenses,
           vehicleIssues: nextIssues,
+          tireEvents: nextTireEvents,
           attachments: nextAttachments,
         });
         pushToast('Expense deleted.', 'info');
@@ -1121,6 +1275,10 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       for (const a of linkedAtts) {
         await deleteAttachmentLocal(a.id);
+      }
+      if (hasLinkedRotationEvent) {
+        await deleteTireEventLocal(linkedRotationEventId);
+        await putPendingDeleteLocal('tireEvent', linkedRotationEventId);
       }
       await clearExpenseReferencesLocal(expenseId);
       await deleteExpenseLocal(expenseId);

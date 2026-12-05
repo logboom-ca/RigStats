@@ -197,9 +197,9 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     if (!mounted) return null;
     return {
       set: mounted,
-      stats: calculateTireSetStats(mounted, tireEvents, latestOdometer),
+      stats: calculateTireSetStats(mounted, tireEvents, latestOdometer, expenses, maintenancePlans),
     };
-  }, [vehicleTireSets, tireEvents, latestOdometer]);
+  }, [vehicleTireSets, tireEvents, latestOdometer, expenses, maintenancePlans]);
 
   const nextTireRotationPlan = useMemo(() => {
     return (

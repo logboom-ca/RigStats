@@ -23,11 +23,14 @@ import {
   formatCurrency,
   formatNumber,
   getLatestOdometer,
+  getUnlinkedServiceRotationsForVehicle,
+  isServiceSyncedRotationEventId,
 } from '../utils/calculations';
 import { getLocalDateString, getLocalTimeString } from '../utils/telemetry';
 import {
   TIRE_ROTATION_PATTERNS,
   TIRE_SEASON_META,
+  type Expense,
   type TireEvent,
   type TireEventType,
   type TireSeason,
@@ -73,6 +76,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     motorizedVehicles,
     activeVehicleId,
     expenses,
+    maintenancePlans,
     tireSets,
     tireEvents,
     driverDisplayName,
@@ -150,21 +154,77 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   const statsBySetId = useMemo(() => {
     const map = new Map<string, ReturnType<typeof calculateTireSetStats>>();
     for (const set of vehicleTireSets) {
-      map.set(set.id, calculateTireSetStats(set, tireEvents, latestOdo));
+      map.set(
+        set.id,
+        calculateTireSetStats(set, tireEvents, latestOdo, expenses, maintenancePlans)
+      );
     }
     return map;
-  }, [vehicleTireSets, tireEvents, latestOdo]);
+  }, [vehicleTireSets, tireEvents, latestOdo, expenses, maintenancePlans]);
 
   const tireSetById = useMemo(() => new Map(tireSets.map((s) => [s.id, s])), [tireSets]);
 
-  const vehicleTireEvents = useMemo(() => {
+  type TimelineEntry =
+    | { kind: 'tire_event'; date: string; time?: string; odometer: number; event: TireEvent }
+    | {
+        kind: 'service_expense';
+        date: string;
+        time?: string;
+        odometer: number;
+        tireSetId: string;
+        expense: Expense;
+      };
+
+  const historyTimeline = useMemo<TimelineEntry[]>(() => {
     if (!activeVehicle) return [];
-    return tireEvents.filter((ev) => {
-      if (ev.vehicleId !== activeVehicle.id) return false;
-      if (historySetFilter !== 'all' && ev.tireSetId !== historySetFilter) return false;
-      return true;
+    const entries: TimelineEntry[] = [];
+
+    for (const ev of tireEvents) {
+      if (ev.vehicleId !== activeVehicle.id) continue;
+      if (historySetFilter !== 'all' && ev.tireSetId !== historySetFilter) continue;
+      entries.push({
+        kind: 'tire_event',
+        date: ev.date,
+        time: ev.time,
+        odometer: ev.odometer,
+        event: ev,
+      });
+    }
+
+    const unlinkedServiceRotations = getUnlinkedServiceRotationsForVehicle(
+      activeVehicle.id,
+      vehicleTireSets,
+      tireEvents,
+      expenses,
+      maintenancePlans
+    );
+    for (const match of unlinkedServiceRotations) {
+      if (historySetFilter !== 'all' && match.tireSetId !== historySetFilter) continue;
+      entries.push({
+        kind: 'service_expense',
+        date: match.expense.date,
+        time: match.expense.time,
+        odometer: match.expense.odometer,
+        tireSetId: match.tireSetId,
+        expense: match.expense,
+      });
+    }
+
+    return entries.sort((a, b) => {
+      const dCmp = b.date.localeCompare(a.date);
+      if (dCmp !== 0) return dCmp;
+      const tCmp = (b.time || '').localeCompare(a.time || '');
+      if (tCmp !== 0) return tCmp;
+      return b.odometer - a.odometer;
     });
-  }, [tireEvents, activeVehicle, historySetFilter]);
+  }, [
+    tireEvents,
+    activeVehicle,
+    historySetFilter,
+    vehicleTireSets,
+    expenses,
+    maintenancePlans,
+  ]);
 
   // --- Add / Edit Tire Set Modal State ---
   const [setModalOpen, setSetModalOpen] = useState(false);
@@ -870,6 +930,36 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                           style={{ width: `${rotPct}%` }}
                         />
                       </div>
+                      <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                        {typeof stats.lastRotationOdometer === 'number' ? (
+                          <>
+                            Last rotated at{' '}
+                            <strong className="text-[#1A1D1A] dark:text-[#F2EFE9]">
+                              {formatNumber(stats.lastRotationOdometer)} km
+                            </strong>
+                            {stats.lastRotationDate ? ` (${stats.lastRotationDate})` : ''}
+                            {stats.lastRotationSource === 'service_expense'
+                              ? ' · Service visit'
+                              : ''}
+                            {' · '}
+                            {formatNumber(stats.kmSinceLastRotation)} km since
+                            {stats.rotationDueInKm !== null && stats.rotationDueInKm > 0
+                              ? ` · ${formatNumber(stats.rotationDueInKm)} km remaining`
+                              : ''}
+                          </>
+                        ) : typeof stats.activeMountOdometer === 'number' ? (
+                          <>
+                            Never rotated since install @{' '}
+                            <strong className="text-[#1A1D1A] dark:text-[#F2EFE9]">
+                              {formatNumber(stats.activeMountOdometer)} km
+                            </strong>
+                            {' · '}
+                            {formatNumber(stats.kmSinceLastRotation)} km since
+                          </>
+                        ) : (
+                          'No rotation recorded yet'
+                        )}
+                      </p>
                     </div>
                   )}
 
@@ -998,15 +1088,71 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
           )}
         </div>
 
-        {vehicleTireEvents.length === 0 ? (
+        {historyTimeline.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[#D4CEC2] dark:border-[#343A35] py-8 text-center text-xs text-[#555B55] dark:text-[#9FA6A0]">
             No mount, removal, or rotation events logged for this vehicle yet.
           </div>
         ) : (
           <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
-            {vehicleTireEvents.map((ev: TireEvent) => {
+            {historyTimeline.map((entry) => {
+              if (entry.kind === 'service_expense') {
+                const { expense, tireSetId } = entry;
+                const set = tireSetById.get(tireSetId);
+                return (
+                  <div
+                    key={`svc-${expense.id}`}
+                    className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${EVENT_LABELS.rotate.colorClass}`}
+                        >
+                          Rotated · Service
+                        </span>
+                        <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                          {set?.name || 'Tire Set'}
+                        </span>
+                        {expense.vendor && (
+                          <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                            · {expense.vendor}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                        <span>
+                          {expense.date}
+                          {expense.time ? ` ${expense.time}` : ''}
+                        </span>
+                        <span>·</span>
+                        <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                          {formatNumber(expense.odometer)} km
+                        </span>
+                        <span>·</span>
+                        <span className="font-sans">{expense.submittedBy}</span>
+                      </div>
+
+                      {(expense.subCategory || expense.notes) && (
+                        <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                          {[expense.subCategory, expense.notes].filter(Boolean).join(' — ')}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="shrink-0 self-end sm:self-start">
+                      <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                        From service log
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
+              const ev = entry.event;
               const set = tireSetById.get(ev.tireSetId);
               const evMeta = EVENT_LABELS[ev.eventType];
+              const isFromService = isServiceSyncedRotationEventId(ev.id);
               const hasCorners =
                 ev.treadDepthFL !== undefined ||
                 ev.treadDepthFR !== undefined ||
@@ -1023,7 +1169,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                       <span
                         className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${evMeta.colorClass}`}
                       >
-                        {evMeta.label}
+                        {isFromService ? 'Rotated · Service' : evMeta.label}
                       </span>
                       <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                         {set?.name || 'Tire Set'}

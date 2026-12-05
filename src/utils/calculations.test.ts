@@ -1,14 +1,26 @@
 import { describe, expect, it } from 'vitest';
-import { US_GALLON_TO_LITRES, type Expense, type Trip, type Vehicle } from '../types';
+import {
+  US_GALLON_TO_LITRES,
+  type Expense,
+  type MaintenancePlanItem,
+  type TireEvent,
+  type TireSet,
+  type Trip,
+  type Vehicle,
+} from '../types';
 import {
   calculateFuelEconomySeries,
   calculateFuelTriFields,
+  calculateTireSetStats,
   calculateTrailerMileage,
   calculateUpcomingMaintenanceAlerts,
   calculateVehicleMileageBreakdown,
   formatPricePerLitre,
   getEffectivePricePerLitre,
   getExpenseReviewFlags,
+  getServiceRotationEventId,
+  getUnlinkedServiceRotationsForVehicle,
+  isTireRotationExpense,
   lPer100KmToMpgUs,
 } from './calculations';
 
@@ -386,3 +398,311 @@ describe('Upcoming maintenance alerts & 1.05x tank-capacity review warnings', ()
     expect(overFlags.some((f) => f.code === 'over_tank_capacity')).toBe(true);
   });
 });
+
+function makeTireSet(overrides: Partial<TireSet> = {}): TireSet {
+  return {
+    id: 'tire-set-1',
+    householdId: 'hh-1',
+    vehicleId: 'veh-tundra',
+    name: 'KO3 All-Terrain',
+    brand: 'BFGoodrich',
+    model: 'All-Terrain T/A KO3',
+    size: '285/70R18',
+    season: 'all_terrain',
+    status: 'mounted',
+    installedOdometer: 5_000,
+    installedDate: '2026-01-15',
+    rotationIntervalKm: 8_000,
+    notes: '',
+    version: 1,
+    createdAt: BASE_TS,
+    updatedAt: BASE_TS,
+    syncStatus: 'synced',
+    ...overrides,
+  };
+}
+
+function makeTireEvent(overrides: Partial<TireEvent> = {}): TireEvent {
+  return {
+    id: 'te-1',
+    householdId: 'hh-1',
+    tireSetId: 'tire-set-1',
+    vehicleId: 'veh-tundra',
+    eventType: 'rotate',
+    date: '2026-03-01',
+    odometer: 8_500,
+    notes: '',
+    submittedBy: 'Michael',
+    version: 1,
+    createdAt: BASE_TS,
+    updatedAt: BASE_TS,
+    syncStatus: 'synced',
+    ...overrides,
+  };
+}
+
+function makeMaintenancePlan(overrides: Partial<MaintenancePlanItem> = {}): MaintenancePlanItem {
+  return {
+    id: 'plan-rotate',
+    householdId: 'hh-1',
+    vehicleId: 'veh-tundra',
+    title: 'Tire Rotation & Torque Check',
+    subCategory: 'Tires',
+    intervalKm: 8_000,
+    intervalMonths: 6,
+    triggerMode: 'whichever_first',
+    matchKeywords: 'tire rotation, rotate tires',
+    notes: '',
+    isEnabled: true,
+    sortOrder: 0,
+    version: 1,
+    createdAt: BASE_TS,
+    updatedAt: BASE_TS,
+    syncStatus: 'synced',
+    ...overrides,
+  };
+}
+
+describe('Unified tire rotation calculation & service expense integration', () => {
+  it('identifies tire rotation maintenance expenses by keywords or plan links without false positives', () => {
+    const plan = makeMaintenancePlan();
+
+    const byNoteKeyword = makeExpense({
+      id: 'svc-kw',
+      type: 'maintenance',
+      subCategory: 'Scheduled Service',
+      notes: '16,000 km service: oil change, tire rotation & torque check',
+      odometer: 16_000,
+      litres: undefined,
+    });
+    const bySubCategory = makeExpense({
+      id: 'svc-sub',
+      type: 'maintenance',
+      subCategory: 'Tire Rotation',
+      notes: '',
+      odometer: 8_500,
+      litres: undefined,
+    });
+    const byTiresSubCatAndRotateNote = makeExpense({
+      id: 'svc-tires-sub',
+      type: 'maintenance',
+      subCategory: 'Tires',
+      notes: 'Rotated front to back and checked pressure',
+      odometer: 8_500,
+      litres: undefined,
+    });
+    const byPlanId = makeExpense({
+      id: 'svc-plan',
+      type: 'maintenance',
+      subCategory: 'Scheduled Service',
+      notes: 'Dealer 16k visit',
+      maintenancePlanIds: [plan.id],
+      odometer: 16_000,
+      litres: undefined,
+    });
+    const brakeRotorsFalsePositive = makeExpense({
+      id: 'svc-brakes',
+      type: 'maintenance',
+      subCategory: 'Brakes',
+      notes: 'Replaced front brake pads and rotors',
+      odometer: 15_000,
+      litres: undefined,
+    });
+    const tirePatchFalsePositive = makeExpense({
+      id: 'svc-patch',
+      type: 'maintenance',
+      subCategory: 'Tires',
+      notes: 'Patched nail in rear passenger tire',
+      odometer: 15_000,
+      litres: undefined,
+    });
+    const fuelEntry = makeExpense({
+      id: 'fuel-1',
+      type: 'fuel',
+      notes: 'Need tire rotation soon',
+      odometer: 15_000,
+    });
+
+    expect(isTireRotationExpense(byNoteKeyword, [plan])).toBe(true);
+    expect(isTireRotationExpense(bySubCategory, [plan])).toBe(true);
+    expect(isTireRotationExpense(byTiresSubCatAndRotateNote, [plan])).toBe(true);
+    expect(isTireRotationExpense(byPlanId, [plan])).toBe(true);
+    expect(isTireRotationExpense(brakeRotorsFalsePositive, [plan])).toBe(false);
+    expect(isTireRotationExpense(tirePatchFalsePositive, [plan])).toBe(false);
+    expect(isTireRotationExpense(fuelEntry, [plan])).toBe(false);
+  });
+
+  it('uses service-logged rotations (8,500 km & 16,000 km) for rotation interval while preserving lifetime & stint km from 5,000 km install', () => {
+    const truck = makeVehicle({ initialOdometer: 1_000 });
+    const tireSet = makeTireSet({
+      installedOdometer: 5_000,
+      installedDate: '2026-04-20', // Deliberately later than historical service dates to verify odometer baseline robustness
+      rotationIntervalKm: 8_000,
+    });
+    const plan = makeMaintenancePlan();
+
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'svc-8500',
+        date: '2026-02-15',
+        type: 'maintenance',
+        subCategory: 'Scheduled Service',
+        notes: '8,500 km service with tire rotation & torque',
+        odometer: 8_500,
+        litres: undefined,
+      }),
+      makeExpense({
+        id: 'svc-16000',
+        date: '2026-04-10',
+        type: 'maintenance',
+        subCategory: 'Scheduled Service',
+        notes: '16,000 km dealer service',
+        maintenancePlanIds: [plan.id],
+        odometer: 16_000,
+        litres: undefined,
+      }),
+      makeExpense({
+        id: 'fuel-latest',
+        date: '2026-04-22',
+        type: 'fuel',
+        odometer: 16_715,
+        litres: 70,
+      }),
+    ];
+
+    const stats = calculateTireSetStats(tireSet, [], 16_715, expenses, [plan]);
+    expect(stats.totalKm).toBe(11_715);
+    expect(stats.currentStintKm).toBe(11_715);
+    expect(stats.activeMountOdometer).toBe(5_000);
+    expect(stats.lastRotationOdometer).toBe(16_000);
+    expect(stats.lastRotationDate).toBe('2026-04-10');
+    expect(stats.lastRotationSource).toBe('service_expense');
+    expect(stats.lastRotationExpense?.id).toBe('svc-16000');
+    expect(stats.kmSinceLastRotation).toBe(715);
+    expect(stats.rotationDueInKm).toBe(7_285);
+    expect(stats.rotationStatus).toBe('ok');
+
+    // Maintenance alerts must NOT emit a false overdue tire_rotation alert
+    const alerts = calculateUpcomingMaintenanceAlerts(
+      [truck],
+      expenses,
+      [tireSet],
+      [],
+      'all',
+      '2026-04-22',
+      [plan]
+    );
+    expect(alerts.some((a) => a.source === 'tire_rotation')).toBe(false);
+  });
+
+  it('reports overdue when no rotation occurred after mount and ignores rotations predating the mount baseline', () => {
+    const tireSet = makeTireSet({
+      installedOdometer: 5_000,
+      installedDate: '2026-02-01',
+      rotationIntervalKm: 8_000,
+    });
+
+    const preMountExpense = makeExpense({
+      id: 'svc-pre-mount',
+      date: '2026-01-10',
+      type: 'maintenance',
+      subCategory: 'Tire Rotation',
+      notes: 'Rotated previous OEM tires',
+      odometer: 3_000,
+      litres: undefined,
+    });
+
+    const stats = calculateTireSetStats(tireSet, [], 16_715, [preMountExpense], []);
+    expect(stats.totalKm).toBe(11_715);
+    expect(stats.currentStintKm).toBe(11_715);
+    expect(stats.activeMountOdometer).toBe(5_000);
+    expect(stats.lastRotationOdometer).toBeNull();
+    expect(stats.lastRotationSource).toBeNull();
+    expect(stats.kmSinceLastRotation).toBe(11_715);
+    expect(stats.rotationDueInKm).toBe(-3_715);
+    expect(stats.rotationStatus).toBe('overdue');
+  });
+
+  it('prefers the highest odometer between explicit tire_events and service expenses', () => {
+    const tireSet = makeTireSet({
+      installedOdometer: 5_000,
+      rotationIntervalKm: 8_000,
+    });
+    const serviceAt8500 = makeExpense({
+      id: 'svc-8500',
+      date: '2026-02-15',
+      type: 'maintenance',
+      subCategory: 'Tire Rotation',
+      odometer: 8_500,
+      litres: undefined,
+    });
+    const eventAt16000 = makeTireEvent({
+      id: 'te-16000',
+      date: '2026-04-10',
+      odometer: 16_000,
+      notes: 'Manual driveway rotation',
+    });
+
+    const stats = calculateTireSetStats(tireSet, [eventAt16000], 16_715, [serviceAt8500], []);
+    expect(stats.lastRotationOdometer).toBe(16_000);
+    expect(stats.lastRotationSource).toBe('tire_event');
+    expect(stats.kmSinceLastRotation).toBe(715);
+    expect(stats.rotationStatus).toBe('ok');
+  });
+
+  it('reconciles historical unlinked service rotations and deduplicates synced or manual same-day/odometer events', () => {
+    const tireSet = makeTireSet({ installedOdometer: 5_000 });
+    const exp8500 = makeExpense({
+      id: 'svc-8500',
+      date: '2026-02-15',
+      type: 'maintenance',
+      subCategory: 'Tire Rotation',
+      odometer: 8_500,
+      litres: undefined,
+    });
+    const exp16000 = makeExpense({
+      id: 'svc-16000',
+      date: '2026-04-10',
+      type: 'maintenance',
+      subCategory: 'Scheduled Service',
+      notes: 'Oil change + rotate tires',
+      odometer: 16_000,
+      litres: undefined,
+    });
+
+    // Without any tire_events, both historical service visits surface
+    const bothUnlinked = getUnlinkedServiceRotationsForVehicle(
+      tireSet.vehicleId,
+      [tireSet],
+      [],
+      [exp8500, exp16000],
+      []
+    );
+    expect(bothUnlinked.map((entry) => entry.expense.id)).toEqual(['svc-8500', 'svc-16000']);
+    expect(bothUnlinked.every((entry) => entry.tireSetId === tireSet.id)).toBe(true);
+
+    // Once exp8500 has a deterministic synced event and exp16000 has a manual same-day/odometer event, neither duplicates
+    const existingEvents: TireEvent[] = [
+      makeTireEvent({
+        id: getServiceRotationEventId(exp8500.id),
+        date: '2026-02-15',
+        odometer: 8_500,
+      }),
+      makeTireEvent({
+        id: 'manual-te-16000',
+        date: '2026-04-10',
+        odometer: 16_000,
+      }),
+    ];
+
+    const deduplicated = getUnlinkedServiceRotationsForVehicle(
+      tireSet.vehicleId,
+      [tireSet],
+      existingEvents,
+      [exp8500, exp16000],
+      []
+    );
+    expect(deduplicated).toEqual([]);
+  });
+});
+

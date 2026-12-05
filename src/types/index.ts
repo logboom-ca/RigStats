@@ -690,6 +690,11 @@ export interface TireSetComputedStats {
   lastMountEvent: TireEvent | null;
   lastRemoveEvent: TireEvent | null;
   lastRotationEvent: TireEvent | null;
+  lastRotationExpense?: Expense | null;
+  lastRotationOdometer?: number | null;
+  lastRotationDate?: string | null;
+  lastRotationSource?: 'tire_event' | 'service_expense' | null;
+  activeMountOdometer?: number | null;
   latestTreadAvgMm: number | null;
   latestTreadMinMm: number | null;
   wearRateMmPer10kKm: number | null;
