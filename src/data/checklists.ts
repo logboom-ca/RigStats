@@ -19,6 +19,7 @@ import { addMonthsToIsoDate, getLatestOdometer } from '../utils/calculations';
 export interface ChecklistPresetSeed {
   key: string;
   title: string;
+  legacyTitles?: string[];
   category: ChecklistCategory;
   assetScope: ChecklistAssetScope;
   intervalMonths?: number;
@@ -30,141 +31,333 @@ export interface ChecklistPresetSeed {
 
 export const CHECKLIST_STARTER_PRESETS: ChecklistPresetSeed[] = [
   {
+    key: 'preset-escape-pre-travel-walkaround',
+    title: 'Escape Pre-Travel & Towing Walkaround',
+    category: 'pre_trip',
+    assetScope: 'trailer',
+    description:
+      '2016 Escape Owner\'s Manual towing checklist: weight balance, 2" coupler, breakaway test before 7-way, 3-stage lug torque (95–115 ft-lb), alarms, and propane safety.',
+    items: [
+      {
+        id: 'ep-1',
+        section: 'Loading & Balance',
+        label: 'Verify hitch weight (10–15%) & tank balance',
+        guidance:
+          'Keep hitch weight at 10–15% of loaded trailer. Fresh tank must be completely full or completely empty (avoid partial sloshing). Black & gray tanks empty; heavy cargo stowed low near/forward of axle.',
+      },
+      {
+        id: 'ep-2',
+        section: 'Hitch & Coupler',
+        label: 'Seat 2" coupler, lock latch pin & cross safety chains',
+        guidance:
+          'Confirm 2" ball is fully seated and coupler latch is locked with pin/bolt. Cross safety chains under tongue to tow vehicle frame (never to hitch ball or removable parts) with turn slack and no dragging.',
+      },
+      {
+        id: 'ep-3',
+        section: 'Hitch & Coupler',
+        label: 'Test breakaway switch BEFORE connecting 7-way cord',
+        guidance:
+          'CRITICAL: Disconnect 7-way first to protect brake controller. Attach steel lanyard to permanent frame (never ball), pull pin, pull forward gently to verify brakes lock, then reinsert pin immediately.',
+      },
+      {
+        id: 'ep-4',
+        section: 'Electrical & Brakes',
+        label: 'Connect 7-way plug, test lights & brake controller',
+        readingLabel: 'Brake gain',
+        guidance:
+          'Clean & seat 7-way cord; verify brake lights, turn signals, hazards, running lights, and electric brakes operate in sync. Confirm tow vehicle brake controller gain leads trailer braking slightly.',
+      },
+      {
+        id: 'ep-5',
+        section: 'Electrical & Brakes',
+        label: 'Turn battery disconnect ON & stow 30A shore cord',
+        guidance:
+          'Turn battery disconnect switch ON so tow vehicle charges trailer battery in transit. Confirm all appliances and main breaker were turned OFF before unplugging 30A shore cord; stow all park hookups.',
+      },
+      {
+        id: 'ep-6',
+        section: 'Tires & Torque',
+        label: 'Check cold tire PSI (incl. spare) & tread depth',
+        readingLabel: 'Cold PSI',
+        readingUnit: 'PSI',
+        guidance:
+          'Measure cold PSI (untowed ≥3 hrs) against Canada Transport Label / sidewall. Inspect for cracks, debris, and min 1/16" tread. Reminder: ST trailer tires are speed-restricted to max 100 km/h.',
+      },
+      {
+        id: 'ep-7',
+        section: 'Tires & Torque',
+        label: 'Torque all wheel lug nuts in 3 stages (95–115 ft-lb)',
+        readingLabel: 'Lug torque',
+        readingUnit: 'ft-lb',
+        guidance:
+          'Use 13/16" socket in 5-lug star pattern (1→2→3→4→5): Stage 1: 20–25 ft-lb → Stage 2: 50–60 ft-lb → Stage 3: 95–115 ft-lb. After any wheel reinstall, re-torque at 10, 25, and 50 miles.',
+      },
+      {
+        id: 'ep-8',
+        section: 'Exterior Stowage',
+        label: 'Retract stabilizer jacks, step, awning & lock hatches',
+        guidance:
+          'Fully retract rear stabilizer jacks ("up"), stow entry step, confirm patio awning is retracted & locked, lock all exterior baggage doors/hatches, and verify sewer termination cap is secured.',
+      },
+      {
+        id: 'ep-9',
+        section: 'Interior & Safety Alarms',
+        label: 'Secure interior & test LP, CO/smoke & GFCI alarms',
+        guidance:
+          'Close/latch roof vents, windows, doors & dinette; keep red-lever exit window & door Class B/C extinguisher clear. Test LP detector (12V on ≥60s), CO/smoke alarm (hold ≤20s), and GFCI (TEST→RESET).',
+      },
+      {
+        id: 'ep-10',
+        section: 'Propane Safety',
+        label: 'Confirm propane refueling safety shutoff plan',
+        guidance:
+          'CRITICAL: Extinguish all pilot lights and shut off all propane appliances before pulling into any fuel station to refuel the tow vehicle.',
+      },
+    ],
+  },
+  {
     key: 'preset-fall-trailer-winterization',
-    title: 'Fall Trailer Winterization',
+    title: 'Escape Fall Winterization & Storage',
+    legacyTitles: ['Fall Trailer Winterization'],
     category: 'seasonal',
     assetScope: 'trailer',
     intervalMonths: 12,
     dueMonth: 10,
     description:
-      'Drain plumbing & water heater, bypass tank, pump RV antifreeze through all lines & traps, and prep batteries/seals for freezing storage.',
+      '2016 Escape & Camco winterization: optional bleach sanitize, heater bypass, ≤50 PSI blow-out, -50 RV antifreeze (highest to lowest), P-traps, battery & seals.',
     items: [
       {
         id: 'w-1',
-        section: 'Plumbing & Water System',
-        label: 'Drain fresh, grey, and black holding tanks completely and flush',
-        guidance: 'Leave low-point drain valves open until tank drains clear.',
+        section: 'Plumbing Prep & Draining',
+        label: 'Pre-winterization bleach sanitize (recommended)',
+        guidance:
+          'Optional pre-storage sanitize: add ½ cup fresh 5% bleach for 30-gal tank, soak overnight, and flush thoroughly so moist empty tanks/lines do not grow biofilms or Pseudomonas slime over winter.',
       },
       {
         id: 'w-2',
-        section: 'Plumbing & Water System',
-        label: 'Drain water heater tank and inspect/remove anode rod',
-        guidance: 'Verify heater is OFF and cool; relieve pressure valve before removing plug.',
+        section: 'Plumbing Prep & Draining',
+        label: 'Shut OFF water heater power/propane & disconnect city water',
+        guidance:
+          'CRITICAL: Turn OFF water heater electric switch/breaker and propane supply; confirm pilot is NOT lit before draining. Disconnect outside city water hose.',
       },
       {
         id: 'w-3',
-        section: 'Plumbing & Water System',
-        label: 'Turn water heater bypass valve(s) to BYPASS position',
-        guidance: 'Prevents wasting 6+ gallons of RV antifreeze inside the tank.',
+        section: 'Plumbing Prep & Draining',
+        label: 'Drain fresh water tank, then black & gray holding tanks',
+        guidance:
+          'Drain fresh tank via low-point drain. Dump black tank first and flush, then dump gray tank so gray water rinses the sewer hose. Clean/store sewer hoses and replace bumper end caps.',
       },
       {
         id: 'w-4',
-        section: 'Plumbing & Water System',
-        label: 'Remove inline / under-sink water filter cartridges',
+        section: 'Plumbing Prep & Draining',
+        label: 'Set water heater to BYPASS & remove water filters',
+        guidance:
+          'Turn rear water heater bypass valves to BYPASS position (saves 6–8 gal of antifreeze). Bypass or remove any in-line or under-sink water filtration cartridges.',
       },
       {
         id: 'w-5',
-        section: 'Plumbing & Water System',
-        label: 'Pump non-toxic RV antifreeze (-50°C) through all hot & cold taps, toilet, and outdoor shower',
-        readingLabel: 'Antifreeze used',
-        readingUnit: 'L',
+        section: 'Plumbing & Antifreeze',
+        label: 'Drain lines & optional oilless air blow-out (max 50 PSI)',
+        guidance:
+          'Open low-point drains/petcock, open all taps, flush toilet & run 12V pump 30s. Optional dry prep: attach Blow Out Plug to city inlet with oilless compressor at MAX 50 PSI until dry. Close all taps/drains.',
       },
       {
         id: 'w-6',
-        section: 'Plumbing & Water System',
-        label: 'Pour 1 cup RV antifreeze into each sink, shower, and toilet P-trap',
+        section: 'Plumbing & Antifreeze',
+        label: 'Pump undiluted RV antifreeze from highest to lowest fixture',
+        readingLabel: 'Antifreeze used',
+        readingUnit: 'gal',
+        guidance:
+          'DANGER: NEVER use automotive (ethylene glycol) antifreeze. Pump 2–4 gal undiluted propylene glycol (-50): Kitchen HOT until dark pink→COLD→Bath Hot/Cold→Shower→Toilet→Outdoor shower. Leave in lines.',
       },
       {
         id: 'w-7',
-        section: 'Electrical & Propane',
-        label: 'Charge house batteries to 100%, disconnect negative / flip main disconnect',
-        readingLabel: 'Battery voltage',
-        readingUnit: 'V',
+        section: 'Plumbing & Antifreeze',
+        label: 'Pour RV antifreeze into all P-traps & black tank',
+        guidance:
+          'Pour at least 2 pints (1 qt) of RV antifreeze into every sink and shower P-trap. Flush toilet until pink, then pour ~1 gallon down the toilet into the black holding tank.',
       },
       {
         id: 'w-8',
-        section: 'Electrical & Propane',
-        label: 'Close propane cylinder valves and cover regulator / tongue jack',
+        section: 'Plumbing & Antifreeze',
+        label: 'Drain water heater LAST & leave plug/anode open',
+        guidance:
+          'Open exterior water heater panel, relieve pressure valve, and remove drain plug / anode rod (7/8" or 15/16" socket). Leave drain plug/valve open (tank dry) for winter storage.',
       },
       {
         id: 'w-9',
-        section: 'Exterior, Tires & Storage',
-        label: 'Inspect roof, window, and vent sealant seams for cracks or lifting',
+        section: 'Propane, Electrical & Alarms',
+        label: 'Close propane & appliance valves, breakers OFF, remove alarm batteries',
+        guidance:
+          'Close propane tank service valves and all appliance valves (range, fridge, furnace, water heater). Turn OFF all 120V breakers, stow shore cord, and remove smoke detector batteries.',
       },
       {
         id: 'w-10',
-        section: 'Exterior, Tires & Storage',
-        label: 'Inflate trailer tires to cold storage PSI and place wheel chocks / covers',
-        readingLabel: 'Cold PSI',
-        readingUnit: 'PSI',
+        section: 'Propane, Electrical & Alarms',
+        label: 'Charge 12V/AGM battery to 100%, top cells & disconnect',
+        readingLabel: 'Battery voltage',
+        readingUnit: 'V',
+        guidance:
+          'Disconnect cables; if flooded lead-acid, top cells with distilled water ONLY (never tap). Clean terminals & fully charge (discharged batteries freeze). Recharge every 2–4 weeks or store indoors.',
       },
       {
         id: 'w-11',
-        section: 'Exterior, Tires & Storage',
-        label: 'Prop fridge/freezer doors ajar, remove food, and add moisture absorbers',
+        section: 'Interior & Moisture Control',
+        label: 'Clear food, prop fridge open & ventilate interior',
+        guidance:
+          'Remove perishables, clean appliances, defrost/dry fridge, prop door open with door stay & add baking soda. Leave cabinets/drawers ajar, crack Maxx Fan/roof vent (rain-protected), add dehumidifier if >60% RH.',
+      },
+      {
+        id: 'w-12',
+        section: 'Exterior, Awning & Stabilization',
+        label: 'Inspect seals, wax gel coat, clean awning & chock wheels',
+        readingLabel: 'Cold PSI',
+        readingUnit: 'PSI',
+        guidance:
+          'Inspect roof/vent/A/C/window seals & recaulk. Wash/wax gel coat in shade (avoid furnace/fridge vents). Clean awning with RV cleaner (no dish detergent) & dry fully. Inflate tires, chock & stabilize.',
       },
     ],
   },
   {
     key: 'preset-spring-trailer-prep',
-    title: 'Spring Trailer De-Winterization & Shakedown',
+    title: 'Escape Spring De-Winterization & Fresh Water Sanitization',
+    legacyTitles: ['Spring Trailer De-Winterization & Shakedown'],
     category: 'seasonal',
     assetScope: 'trailer',
     intervalMonths: 12,
     dueMonth: 4,
     description:
-      'Flush & sanitize water lines, reinstall anode rod, test propane/12V/brakes, check tire pressures, and inspect seals before first camp.',
+      '2016 Escape & Bob Klassen sanitization: water heater lockout, antifreeze flush, hydrogen vent, ½-cup bleach soak, alarm/GFCI startup, lug torque & vent clearing.',
     items: [
       {
         id: 'sp-1',
-        section: 'Plumbing & Water System',
-        label: 'Flush RV antifreeze from all hot/cold lines until water runs completely clear',
+        section: 'Water Heater Safety & Flush',
+        label: 'Verify water heater lockout (electric & propane OFF)',
+        guidance:
+          'CRITICAL: Do NOT turn on water heater (electric breaker or propane) until antifreeze is completely flushed, bypass is set to Normal Flow, and tank is 100% full.',
       },
       {
         id: 'sp-2',
-        section: 'Plumbing & Water System',
-        label: 'Sanitize fresh water tank & lines with bleach solution, flush, and install fresh water filter',
+        section: 'Water Heater Safety & Flush',
+        label: 'Flush RV antifreeze from fresh tank & all cold/hot lines',
+        guidance:
+          'Drain fresh tank. Using a well-flushed potable RV hose (no stagnant hose water), fill fresh tank, turn pump ON, and run cold then hot on every tap, shower & toilet until clear. Empty all tanks.',
       },
       {
         id: 'sp-3',
-        section: 'Plumbing & Water System',
-        label: 'Install water heater anode rod/plug, return bypass to NORMAL, fill tank before lighting',
+        section: 'Water Heater Safety & Flush',
+        label: 'Restore water heater bypass to NORMAL & vent hydrogen gas',
+        guidance:
+          'Reinstall drain plug/anode (3–5 wraps Teflon tape), set bypass to Normal Flow & run kitchen HOT tap until steady. If unused ≥2 wks, vent hot tap several min with NO flames/smoking/switches (H2 gas).',
       },
       {
         id: 'sp-4',
-        section: 'Electrical & Safety',
-        label: 'Reconnect house battery, verify charge & converter output',
-        readingLabel: 'Resting voltage',
-        readingUnit: 'V',
+        section: 'Fresh Water Sanitization',
+        label: 'Mix fresh 5% bleach solution (½ cup / 30 gal) & fill tank',
+        guidance:
+          'Keep water heater in Normal Flow (NOT bypassed). Use fresh ~5% household bleach (not old/heat-stored). Mix ¼ cup per 15 gal (½ cup for Escape\'s 30-gal tank) in 1–5 gal water, add to tank & fill full.',
       },
       {
         id: 'sp-5',
-        section: 'Electrical & Safety',
-        label: 'Test smoke alarm, CO/LP gas detector, and fire extinguisher gauge',
+        section: 'Fresh Water Sanitization',
+        label: 'Circulate sanitizer, soak ≥4 hrs/overnight, flush & install filter',
+        guidance:
+          'Pump through every hot & cold tap until chlorine odor is clear; close taps. Soak ≥4 hrs (manual) or overnight (biofilm best practice). Drain & flush with potable water until odor-free; install filter AFTER.',
       },
       {
         id: 'sp-6',
-        section: 'Electrical & Safety',
-        label: 'Test propane stove, furnace, fridge, and water heater ignition & leak-check fittings',
+        section: 'Electrical & Safety Alarms',
+        label: 'Reinstall charged battery, fresh alarm batteries & test GFCI',
+        readingLabel: 'Resting voltage',
+        readingUnit: 'V',
+        guidance:
+          'Install fully charged battery with clean, tight terminals. Install fresh smoke/CO alarm batteries; test LP gas detector (after 60s power-up), CO/smoke alarm, and GFCI receptacle.',
       },
       {
         id: 'sp-7',
-        section: 'Running Gear & Exterior',
-        label: 'Check trailer tire tread, DOT age code, and cold inflation PSI (including spare)',
-        readingLabel: 'Cold PSI',
-        readingUnit: 'PSI',
-      },
-      {
-        id: 'sp-8',
-        section: 'Running Gear & Exterior',
-        label: 'Torque wheel lug nuts to spec and inspect hub grease caps / bearings',
+        section: 'Running Gear, Awning & Vents',
+        label: 'Check cold tires, torque lugs (95–115 ft-lb), awning & exterior vents',
         readingLabel: 'Lug torque',
         readingUnit: 'ft-lb',
+        guidance:
+          'Check cold tire PSI (incl. spare) & torque lugs (95–115 ft-lb, 13/16" socket, star pattern). Tighten awning top/bottom brackets & silicone-lube moving arms. Clear nests/webs from fridge & water heater vents.',
+      },
+    ],
+  },
+  {
+    key: 'preset-escape-periodic-inspection',
+    title: 'Escape Periodic Maintenance, Propane & Atwood Furnace Inspection',
+    category: 'maintenance',
+    assetScope: 'trailer',
+    intervalMonths: 6,
+    intervalKm: 5000,
+    description:
+      'Semi-annual / 5,000 km Escape maintenance: wheel bearings, electric brakes, coupler/frame, seals, annual propane leak check, and Atwood 7900-II / 8000-II furnace.',
+    items: [
+      {
+        id: 'em-1',
+        section: 'Running Gear & Brakes',
+        label: 'Repack wheel bearings & inspect hubs/seals (5,000 km / 12 mo)',
+        guidance:
+          'Repack wheel bearings (or pump EZ-Lube zerk until fresh grease appears) every 5,000 km or 12 months. Inspect hubs, grease seals, axle mounts, and suspension hardware.',
       },
       {
-        id: 'sp-9',
-        section: 'Running Gear & Exterior',
-        label: 'Test 7-way running lights, turn signals, brake lights, and breakaway switch lockup',
+        id: 'em-2',
+        section: 'Running Gear & Brakes',
+        label: 'Inspect & adjust electric brakes (500 km, then 3–5k km / 90d)',
+        guidance:
+          'Inspect drums, magnets (must move freely on mounts), shoe linings, and wiring at first 500 km then every 3,000–5,000 km or 90 days. Always adjust both brakes on the same axle together.',
+      },
+      {
+        id: 'em-3',
+        section: 'Running Gear & Brakes',
+        label: 'Grease coupler, inspect chains & touch up frame (monthly / 1k km)',
+        guidance:
+          'Clean & lubricate hitch coupler ball socket and clamp with wheel bearing grease. Inspect safety chains & hitch hardware; rinse undercarriage/wheel wells and touch up chassis rust with rustproof enamel.',
+      },
+      {
+        id: 'em-4',
+        section: 'Exterior Seals & Body',
+        label: 'Inspect all seals, vacuum window weep holes & wax gel coat (6 mo)',
+        guidance:
+          'Check roof, vent, window & door sealants for cracks, voids, or shrinkage (reseal with matching sealant). Vacuum window weep holes, lube latches/hinges/locks (light oil/graphite), wash & wax gel coat.',
+      },
+      {
+        id: 'em-5',
+        section: 'Propane & Exterior Vents',
+        label: 'Annual LP leak check, regulator vent & Type 1 fittings',
+        guidance:
+          'DANGER: Test LP lines/fittings with leak-test solution ONLY (never open flame). Confirm regulator vent faces downward, cover intact & screen clear (toothbrush). Type 1 green nut hand-tight only; max 80% fill.',
+      },
+      {
+        id: 'em-6',
+        section: 'Propane & Exterior Vents',
+        label: 'Inspect water heater burner for soot & clear fridge vents',
+        guidance:
+          'CRITICAL: Check water heater exterior screen & burner for debris or soot—if soot is present, shut down immediately and service. Clear refrigerator exterior vents and softly brush rear cooling coils.',
+      },
+      {
+        id: 'em-7',
+        section: 'Atwood 7900-II / 8000-II Furnace',
+        label: 'Check furnace return air (≥35 in²) & exterior vent cap seal',
+        guidance:
+          'Keep return air grille (min 35 in²) & ducts unobstructed; never store items in furnace cabinet. Clear vent cap/intake of nests; seal top & sides for CO safety while leaving bottom flange unsealed for drainage.',
+      },
+      {
+        id: 'em-8',
+        section: 'Atwood 7900-II / 8000-II Furnace',
+        label: 'Verify 12V DC supply & LP manifold pressure (11" W.C.)',
+        readingLabel: 'Manifold pressure',
+        readingUnit: 'in W.C.',
+        guidance:
+          '12V DC negative ground ONLY—never test furnace with a battery charger or 120V AC. Operating manifold pressure is 11" W.C. (system supply 10–14" W.C. under full appliance load).',
+      },
+      {
+        id: 'em-9',
+        section: 'Atwood 7900-II / 8000-II Furnace',
+        label: 'Run furnace ignition test & verify Atwood DSI LED fault codes',
+        guidance:
+          'Atwood DSI LED codes: Steady ON = Circuit Board Failure · 1 Flash (3s pause) = Limit Switch / Airflow (check blocked ducts/return air) · 2 Flashes = Flame Sense Fault · 3 Flashes = Ignition Lockout (LP/air).',
       },
     ],
   },
@@ -518,6 +711,46 @@ export function presetToTemplateDraft(preset: ChecklistPresetSeed): ChecklistTem
     itemsJson: serializeChecklistItems(preset.items),
     isPreset: true,
   };
+}
+
+/**
+ * Locates an existing household template corresponding to a built-in preset,
+ * checking the current canonical title first and then any legacy preset titles
+ * so previously seeded templates can be updated in-place without breaking runs.
+ */
+export function findMatchingTemplateForPreset(
+  preset: ChecklistPresetSeed,
+  templates: ChecklistTemplate[]
+): ChecklistTemplate | null {
+  const targetTitle = preset.title.trim().toLowerCase();
+  const exact = templates.find((t) => t.title.trim().toLowerCase() === targetTitle);
+  if (exact) return exact;
+
+  if (preset.legacyTitles && preset.legacyTitles.length > 0) {
+    const legacySet = new Set(preset.legacyTitles.map((lt) => lt.trim().toLowerCase()));
+    const legacyMatch = templates.find((t) => legacySet.has(t.title.trim().toLowerCase()));
+    if (legacyMatch) return legacyMatch;
+  }
+  return null;
+}
+
+/**
+ * Returns true when an existing matched household template differs from the
+ * latest built-in preset definition (title, schedule, scope, or step specs).
+ */
+export function presetNeedsUpgrade(
+  preset: ChecklistPresetSeed,
+  existing: ChecklistTemplate
+): boolean {
+  if (existing.title.trim().toLowerCase() !== preset.title.trim().toLowerCase()) return true;
+  if (existing.category !== preset.category) return true;
+  if (existing.assetScope !== preset.assetScope) return true;
+  if ((existing.intervalMonths ?? undefined) !== (preset.intervalMonths ?? undefined)) return true;
+  if ((existing.intervalKm ?? undefined) !== (preset.intervalKm ?? undefined)) return true;
+  if ((existing.dueMonth ?? undefined) !== (preset.dueMonth ?? undefined)) return true;
+  const canonicalItemsJson = serializeChecklistItems(preset.items);
+  const existingNormalizedJson = serializeChecklistItems(parseChecklistItems(existing.itemsJson));
+  return existingNormalizedJson !== canonicalItemsJson;
 }
 
 export function inferIssueCategoryForChecklistItem(

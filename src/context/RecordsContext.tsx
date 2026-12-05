@@ -69,7 +69,11 @@ import {
   sortVehicleIssuesDesc,
 } from '../services/localDb';
 import { BATCH_CHUNK_SIZE } from '../services/syncEngine';
-import { CHECKLIST_STARTER_PRESETS, presetToTemplateDraft } from '../data/checklists';
+import {
+  CHECKLIST_STARTER_PRESETS,
+  findMatchingTemplateForPreset,
+  presetToTemplateDraft,
+} from '../data/checklists';
 import {
   resolveMaintenanceTriggerMode,
   validateIssueMediaFile,
@@ -194,6 +198,7 @@ export interface RecordsContextValue {
   ) => Promise<void>;
   removeChecklistTemplate: (templateId: string) => Promise<void>;
   loadStarterChecklistPresets: (presetKeys?: string[]) => Promise<number>;
+  refreshChecklistPreset: (presetKey: string) => Promise<boolean>;
   addChecklistRun: (draft: ChecklistRunDraft) => Promise<string>;
   editChecklistRun: (runId: string, draft: Partial<ChecklistRunDraft>) => Promise<void>;
   removeChecklistRun: (runId: string) => Promise<void>;
@@ -2418,10 +2423,9 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         presetKeys && presetKeys.length > 0
           ? CHECKLIST_STARTER_PRESETS.filter((p) => presetKeys.includes(p.key))
           : CHECKLIST_STARTER_PRESETS;
-      const existingTitles = new Set(
-        checklistTemplatesRef.current.map((t) => t.title.trim().toLowerCase())
+      const toCreate = candidates.filter(
+        (p) => !findMatchingTemplateForPreset(p, checklistTemplatesRef.current)
       );
-      const toCreate = candidates.filter((p) => !existingTitles.has(p.title.trim().toLowerCase()));
       if (toCreate.length === 0) {
         pushToast('All selected starter checklists are already in your library.', 'info');
         return 0;
@@ -2477,6 +2481,24 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return created.length;
     },
     [bridge, pushToast]
+  );
+
+  const refreshChecklistPreset = useCallback(
+    async (presetKey: string): Promise<boolean> => {
+      const preset = CHECKLIST_STARTER_PRESETS.find((p) => p.key === presetKey);
+      if (!preset) return false;
+      const existing = findMatchingTemplateForPreset(preset, checklistTemplatesRef.current);
+      if (!existing) return false;
+
+      const draft = presetToTemplateDraft(preset);
+      await editChecklistTemplate(existing.id, {
+        ...draft,
+        ...(existing.vehicleId ? { vehicleId: existing.vehicleId } : {}),
+        isPreset: true,
+      });
+      return true;
+    },
+    [editChecklistTemplate]
   );
 
   const addChecklistRun = useCallback(
@@ -2731,6 +2753,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       editChecklistTemplate,
       removeChecklistTemplate,
       loadStarterChecklistPresets,
+      refreshChecklistPreset,
       addChecklistRun,
       editChecklistRun,
       removeChecklistRun,
@@ -2781,6 +2804,7 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       editChecklistTemplate,
       removeChecklistTemplate,
       loadStarterChecklistPresets,
+      refreshChecklistPreset,
       addChecklistRun,
       editChecklistRun,
       removeChecklistRun,

@@ -1387,7 +1387,7 @@ export function createDemoChecklistRuns(): ChecklistRun[] {
 
   if (winterizationPreset) {
     const results: ChecklistRunItemResult[] = winterizationPreset.items.map((item) => {
-      if (item.id === 'w-5') {
+      if (item.id === 'w-6') {
         return {
           itemId: item.id,
           section: item.section,
@@ -1396,11 +1396,11 @@ export function createDemoChecklistRuns(): ChecklistRun[] {
           readingUnit: item.readingUnit,
           guidance: item.guidance,
           status: 'pass',
-          reading: '9.5',
-          notes: 'Pumped -50°C plumbing antifreeze through galley, bath, and outdoor shower.',
+          reading: '3.0',
+          notes: 'Pumped undiluted -50 RV antifreeze highest to lowest through kitchen, bath, shower, toilet & outdoor shower.',
         };
       }
-      if (item.id === 'w-7') {
+      if (item.id === 'w-10') {
         return {
           itemId: item.id,
           section: item.section,
@@ -1410,10 +1410,10 @@ export function createDemoChecklistRuns(): ChecklistRun[] {
           guidance: item.guidance,
           status: 'pass',
           reading: '13.34',
-          notes: 'LiFePO4 house bank charged to 100%, main cutoff switch OFF.',
+          notes: 'House bank charged to 100%, cables disconnected for winter storage.',
         };
       }
-      if (item.id === 'w-10') {
+      if (item.id === 'w-12') {
         return {
           itemId: item.id,
           section: item.section,

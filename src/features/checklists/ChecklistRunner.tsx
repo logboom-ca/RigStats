@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Flag,
@@ -472,11 +473,17 @@ export const ChecklistRunner: React.FC<ChecklistRunnerProps> = ({
                         >
                           {item.label}
                         </div>
-                        {item.guidance && (
-                          <p className="text-[11px] leading-relaxed text-[#555B55] dark:text-[#9FA6A0]">
-                            {item.guidance}
-                          </p>
-                        )}
+                        {item.guidance &&
+                          (/^(CRITICAL|DANGER):/i.test(item.guidance.trim()) ? (
+                            <div className="mt-1 border-l-2 border-[#B5473A] bg-[#B5473A]/[0.07] dark:bg-[#B5473A]/[0.14] px-2.5 py-1.5 rounded-r-md flex items-start gap-1.5 text-[11px] leading-relaxed font-medium text-[#B5473A] dark:text-[#E57368]">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              <span>{item.guidance}</span>
+                            </div>
+                          ) : (
+                            <p className="text-[11px] leading-relaxed text-[#555B55] dark:text-[#9FA6A0]">
+                              {item.guidance}
+                            </p>
+                          ))}
                       </div>
 
                       {/* Pass / Flagged / N/A Controls */}

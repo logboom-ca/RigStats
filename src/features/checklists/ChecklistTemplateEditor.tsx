@@ -1,8 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, CheckCircle2, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  CheckCircle2,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   CHECKLIST_STARTER_PRESETS,
+  findMatchingTemplateForPreset,
   parseChecklistItems,
+  presetNeedsUpgrade,
   serializeChecklistItems,
 } from '../../data/checklists';
 import {
@@ -380,6 +391,18 @@ export const ChecklistTemplateEditor: React.FC<ChecklistTemplateEditorProps> = (
                       className="min-h-[38px] sm:min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[11px] font-mono text-[#1A1D1A] dark:text-[#F2EFE9]"
                     />
                   </div>
+
+                  <div className="pl-8">
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={step.guidance || ''}
+                      onChange={(e) => updateStep(idx, { guidance: e.target.value })}
+                      aria-label={`Guidance or specs for step ${idx + 1}`}
+                      placeholder="Guidance, specs, or safety warning (optional, max 240 chars)"
+                      className="w-full min-h-[38px] sm:min-h-[34px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[11px] text-[#555B55] dark:text-[#9FA6A0] focus:text-[#1A1D1A] dark:focus:text-[#F2EFE9] focus:outline-none focus:ring-2 focus:ring-[#C96F43]/40"
+                    />
+                  </div>
                 </div>
               ))}
             </div>
@@ -415,22 +438,28 @@ export interface StarterPresetsModalProps {
   existingTemplates: ChecklistTemplate[];
   onClose: () => void;
   onAddPresets: (presetKeys?: string[]) => Promise<void>;
+  onRefreshPreset?: (presetKey: string) => Promise<boolean | void>;
 }
 
 export const StarterPresetsModal: React.FC<StarterPresetsModalProps> = ({
   existingTemplates,
   onClose,
   onAddPresets,
+  onRefreshPreset,
 }) => {
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const existingTitles = useMemo(
-    () => new Set(existingTemplates.map((t) => t.title.trim().toLowerCase())),
+
+  const presetStates = useMemo(
+    () =>
+      CHECKLIST_STARTER_PRESETS.map((preset) => {
+        const matched = findMatchingTemplateForPreset(preset, existingTemplates);
+        const needsUpgrade = matched ? presetNeedsUpgrade(preset, matched) : false;
+        return { preset, matched, needsUpgrade };
+      }),
     [existingTemplates]
   );
 
-  const missingCount = CHECKLIST_STARTER_PRESETS.filter(
-    (p) => !existingTitles.has(p.title.trim().toLowerCase())
-  ).length;
+  const missingCount = presetStates.filter((entry) => !entry.matched).length;
 
   return (
     <AccessibleModal
@@ -449,7 +478,7 @@ export const StarterPresetsModal: React.FC<StarterPresetsModalProps> = ({
             Starter Checklist Presets
           </h3>
           <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
-            Ready-to-use seasonal and safety templates — editable anytime after adding.
+            Ready-to-use Escape trailer, seasonal, and tow-vehicle templates — updating a preset preserves past inspection runs.
           </p>
         </div>
         <button
@@ -463,8 +492,7 @@ export const StarterPresetsModal: React.FC<StarterPresetsModalProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-[#D4CEC2] dark:divide-[#343A35]">
-        {CHECKLIST_STARTER_PRESETS.map((preset) => {
-          const alreadyAdded = existingTitles.has(preset.title.trim().toLowerCase());
+        {presetStates.map(({ preset, matched, needsUpgrade }) => {
           return (
             <div
               key={preset.key}
@@ -483,10 +511,29 @@ export const StarterPresetsModal: React.FC<StarterPresetsModalProps> = ({
                   {!preset.dueMonth && preset.intervalMonths
                     ? ` · Every ${preset.intervalMonths} mos`
                     : ''}
+                  {preset.intervalKm ? ` · Every ${preset.intervalKm.toLocaleString()} km` : ''}
                 </div>
               </div>
               <div className="shrink-0">
-                {alreadyAdded ? (
+                {matched && needsUpgrade && onRefreshPreset ? (
+                  <button
+                    type="button"
+                    disabled={busyKey !== null}
+                    title="Updates template steps & specs in place without affecting past inspection runs"
+                    onClick={async () => {
+                      setBusyKey(preset.key);
+                      try {
+                        await onRefreshPreset(preset.key);
+                      } finally {
+                        setBusyKey(null);
+                      }
+                    }}
+                    className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg border border-[#C96F43]/50 bg-[#C96F43]/10 hover:bg-[#C96F43]/20 text-xs font-semibold text-[#C96F43] inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    {busyKey === preset.key ? 'Updating…' : 'Refresh Preset Details'}
+                  </button>
+                ) : matched ? (
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#5C6B63] dark:text-[#87968D] whitespace-nowrap">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Added

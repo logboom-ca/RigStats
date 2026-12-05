@@ -56,6 +56,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
     editChecklistTemplate,
     removeChecklistTemplate,
     loadStarterChecklistPresets,
+    refreshChecklistPreset,
     addChecklistRun,
     editChecklistRun,
     removeChecklistRun,
@@ -413,7 +414,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
                 No inspection checklists yet
               </h3>
               <p className="text-xs leading-relaxed text-[#555B55] dark:text-[#9FA6A0]">
-                Load RigStats&apos; 5 starter templates (Fall Trailer Winterization, Spring Shakedown, Pre-Trip Walkaround, Battery Health Check, and Winter Vehicle Prep) or build your own custom checklist.
+                Load RigStats&apos; starter templates (Escape Pre-Travel, Fall Winterization, Spring Sanitization, Periodic Propane/Furnace Inspection, plus tow-vehicle Pre-Trip, Battery, and Winter Prep) or build your own custom checklist.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -423,7 +424,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
                 className="min-h-[44px] px-4 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors"
               >
                 <Sparkles className="w-4 h-4" />
-                Load 5 Starter Checklists
+                Load Starter Checklists
               </button>
               <button
                 type="button"
@@ -512,6 +513,9 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
           onClose={() => setShowPresetsModal(false)}
           onAddPresets={async (keys) => {
             await loadStarterChecklistPresets(keys);
+          }}
+          onRefreshPreset={async (key) => {
+            await refreshChecklistPreset(key);
           }}
         />
       )}
