@@ -19,7 +19,10 @@ import {
 } from './expenses';
 import { onRequestGet as receiptsGet } from './receipts';
 import { onRequestPost as scanReceiptPost } from './scan-receipt';
-import { onRequestPost as authVerifyPost } from './auth/verify';
+import {
+  onRequestGet as authVerifyGet,
+  onRequestPost as authVerifyPost,
+} from './auth/verify';
 import { sha256Hex } from './_security';
 
 interface MockD1Config {
@@ -40,7 +43,7 @@ function createMockD1(config: MockD1Config = {}): D1Database {
   const templates = [...(config.templates ?? [])];
   const runs = [...(config.runs ?? [])];
   const expenses: Record<string, unknown>[] = [];
-  const fuelDetails = new Map<string, Record<string, unknown>>();
+  const fuelEntries = new Map<string, Record<string, unknown>>();
   const boundCalls = config.boundCalls ?? [];
 
   const createStatement = (sql: string, boundArgs: unknown[] = []): D1PreparedStatement => {
@@ -70,15 +73,15 @@ function createMockD1(config: MockD1Config = {}): D1Database {
       },
       first: async <T = Record<string, unknown>>() => {
         checkThrow();
-        if (sql.includes('FROM households WHERE pinHash = ?')) {
+        if (sql.includes('FROM households WHERE pin_hash = ?')) {
           if (config.pinHash && boundArgs[0] === config.pinHash) {
             return {
               id: householdId,
               name: householdName,
-              pinHash: config.pinHash,
-              defaultCurrency: 'CAD',
-              distanceUnit: 'km',
-              volumeUnit: 'L',
+              pin_hash: config.pinHash,
+              default_currency: 'CAD',
+              distance_unit: 'km',
+              volume_unit: 'L',
             } as T;
           }
           return null;
@@ -88,10 +91,10 @@ function createMockD1(config: MockD1Config = {}): D1Database {
             return {
               id: householdId,
               name: householdName,
-              pinHash: config.pinHash ?? '',
-              defaultCurrency: 'CAD',
-              distanceUnit: 'km',
-              volumeUnit: 'L',
+              pin_hash: config.pinHash ?? '',
+              default_currency: 'CAD',
+              distance_unit: 'km',
+              volume_unit: 'L',
             } as T;
           }
           return null;
@@ -119,10 +122,10 @@ function createMockD1(config: MockD1Config = {}): D1Database {
                 {
                   id: householdId,
                   name: householdName,
-                  pinHash: config.pinHash,
-                  defaultCurrency: 'CAD',
-                  distanceUnit: 'km',
-                  volumeUnit: 'L',
+                  pin_hash: config.pinHash,
+                  default_currency: 'CAD',
+                  distance_unit: 'km',
+                  volume_unit: 'L',
                 },
               ] as T[],
               success: true,
@@ -130,38 +133,38 @@ function createMockD1(config: MockD1Config = {}): D1Database {
           }
           return { results: [], success: true };
         }
-        if (sql.includes('SELECT id FROM vehicles WHERE householdId = ?')) {
+        if (sql.includes('SELECT id FROM vehicles WHERE household_id = ?')) {
           return {
             results: Array.from(vehicleIds).map((id) => ({ id })) as T[],
             success: true,
           };
         }
-        if (sql.includes('SELECT id FROM checklist_templates WHERE householdId = ?')) {
+        if (sql.includes('SELECT id FROM checklist_templates WHERE household_id = ?')) {
           return {
             results: templates
-              .filter((t) => t.householdId === householdId)
+              .filter((t) => t.household_id === householdId)
               .map((t) => ({ id: t.id })) as T[],
             success: true,
           };
         }
         if (sql.includes('FROM checklist_templates')) {
           return {
-            results: templates.filter((t) => t.householdId === householdId) as T[],
+            results: templates.filter((t) => t.household_id === householdId) as T[],
             success: true,
           };
         }
         if (sql.includes('FROM checklist_runs')) {
           return {
-            results: runs.filter((r) => r.householdId === householdId) as T[],
+            results: runs.filter((r) => r.household_id === householdId) as T[],
             success: true,
           };
         }
         if (sql.includes('FROM expenses')) {
           const joined = expenses
-            .filter((e) => e.householdId === householdId)
+            .filter((e) => e.household_id === householdId)
             .map((e) => {
-              const fd = fuelDetails.get(String(e.id));
-              return fd ? { ...e, ...fd } : e;
+              const fe = fuelEntries.get(String(e.id));
+              return fe ? { ...e, ...fe } : e;
             });
           return {
             results: joined as T[],
@@ -175,20 +178,20 @@ function createMockD1(config: MockD1Config = {}): D1Database {
         if (sql.includes('INSERT INTO checklist_templates')) {
           const rec: Record<string, unknown> = {
             id: boundArgs[0],
-            householdId: boundArgs[1],
-            vehicleId: boundArgs[2],
+            household_id: boundArgs[1],
+            vehicle_id: boundArgs[2],
             title: boundArgs[3],
             category: boundArgs[4],
-            assetScope: boundArgs[5],
-            intervalMonths: boundArgs[6],
-            intervalKm: boundArgs[7],
-            dueMonth: boundArgs[8],
-            itemsJson: boundArgs[9],
-            isPreset: boundArgs[10],
+            asset_scope: boundArgs[5],
+            interval_months: boundArgs[6],
+            interval_km: boundArgs[7],
+            due_month: boundArgs[8],
+            items_json: boundArgs[9],
+            is_preset: boundArgs[10],
             version: boundArgs[11],
-            deletedAt: null,
-            createdAt: boundArgs[12],
-            updatedAt: boundArgs[13],
+            deleted_at: null,
+            created_at: boundArgs[12],
+            updated_at: boundArgs[13],
           };
           const idx = templates.findIndex((t) => t.id === rec.id);
           if (idx >= 0) templates[idx] = rec;
@@ -196,96 +199,96 @@ function createMockD1(config: MockD1Config = {}): D1Database {
         } else if (sql.includes('INSERT INTO checklist_runs')) {
           const rec: Record<string, unknown> = {
             id: boundArgs[0],
-            householdId: boundArgs[1],
-            templateId: boundArgs[2],
-            vehicleId: boundArgs[3],
+            household_id: boundArgs[1],
+            template_id: boundArgs[2],
+            vehicle_id: boundArgs[3],
             title: boundArgs[4],
             status: boundArgs[5],
-            startedDate: boundArgs[6],
-            completedDate: boundArgs[7],
+            started_date: boundArgs[6],
+            completed_date: boundArgs[7],
             odometer: boundArgs[8],
-            resultsJson: boundArgs[9],
+            results_json: boundArgs[9],
             notes: boundArgs[10],
-            completedBy: boundArgs[11],
+            submitted_by: boundArgs[11],
             version: boundArgs[12],
-            deletedAt: null,
-            createdAt: boundArgs[13],
-            updatedAt: boundArgs[14],
+            deleted_at: null,
+            created_at: boundArgs[13],
+            updated_at: boundArgs[14],
           };
           const idx = runs.findIndex((r) => r.id === rec.id);
           if (idx >= 0) runs[idx] = rec;
           else runs.push(rec);
-        } else if (sql.includes('UPDATE checklist_templates SET deletedAt = ?')) {
+        } else if (sql.includes('UPDATE checklist_templates SET deleted_at = ?')) {
           const [deletedAt, updatedAt, id, hhId] = boundArgs;
           for (const t of templates) {
-            if (t.id === id && t.householdId === hhId) {
-              t.deletedAt = deletedAt;
-              t.updatedAt = updatedAt;
+            if (t.id === id && t.household_id === hhId) {
+              t.deleted_at = deletedAt;
+              t.updated_at = updatedAt;
               t.version = Number(t.version || 1) + 1;
             }
           }
-        } else if (sql.includes('UPDATE checklist_runs SET deletedAt = ?')) {
+        } else if (sql.includes('UPDATE checklist_runs SET deleted_at = ?')) {
           const [deletedAt, updatedAt, id, hhId] = boundArgs;
           for (const r of runs) {
-            if ((r.id === id || r.templateId === id) && r.householdId === hhId && !r.deletedAt) {
-              r.deletedAt = deletedAt;
-              r.updatedAt = updatedAt;
+            if ((r.id === id || r.template_id === id) && r.household_id === hhId && !r.deleted_at) {
+              r.deleted_at = deletedAt;
+              r.updated_at = updatedAt;
               r.version = Number(r.version || 1) + 1;
             }
           }
         } else if (sql.includes('INSERT INTO expenses')) {
           const rec: Record<string, unknown> = {
             id: boundArgs[0],
-            householdId: boundArgs[1],
-            vehicleId: boundArgs[2],
-            tripId: boundArgs[3],
+            household_id: boundArgs[1],
+            vehicle_id: boundArgs[2],
+            trip_id: boundArgs[3],
             date: boundArgs[4],
             time: boundArgs[5],
             type: boundArgs[6],
-            subCategory: boundArgs[7],
+            sub_category: boundArgs[7],
             odometer: boundArgs[8],
-            odometerEstimated: boundArgs[9],
-            isDraft: boundArgs[10],
-            totalCost: boundArgs[11],
+            is_odometer_estimated: boundArgs[9],
+            is_draft: boundArgs[10],
+            total_cost: boundArgs[11],
             currency: boundArgs[12],
-            originalTotalCost: boundArgs[13],
-            exchangeRateToCad: boundArgs[14],
+            original_total_cost: boundArgs[13],
+            exchange_rate_to_cad: boundArgs[14],
             vendor: boundArgs[15],
             brand: boundArgs[16],
             latitude: boundArgs[17],
             longitude: boundArgs[18],
-            coverageMonths: boundArgs[19],
-            nextDueOdometer: boundArgs[20],
-            nextDueDate: boundArgs[21],
-            warrantyExpires: boundArgs[22],
-            maintenancePlanIds: boundArgs[23],
-            lineItemsJson: boundArgs[24],
+            coverage_months: boundArgs[19],
+            next_due_odometer: boundArgs[20],
+            next_due_date: boundArgs[21],
+            warranty_expires: boundArgs[22],
+            maintenance_plan_ids_json: boundArgs[23],
+            line_items_json: boundArgs[24],
             notes: boundArgs[25],
-            submittedBy: boundArgs[26],
+            submitted_by: boundArgs[26],
             version: boundArgs[27],
-            deletedAt: null,
-            createdAt: boundArgs[28],
-            updatedAt: boundArgs[29],
+            deleted_at: null,
+            created_at: boundArgs[28],
+            updated_at: boundArgs[29],
           };
           const idx = expenses.findIndex((e) => e.id === rec.id);
           if (idx >= 0) expenses[idx] = rec;
           else expenses.push(rec);
-        } else if (sql.includes('INSERT INTO fuel_details')) {
-          fuelDetails.set(String(boundArgs[0]), {
-            fdTrailerId: boundArgs[1],
-            fdLitres: boundArgs[2],
-            fdPricePerLitre: boundArgs[3],
-            fdPumpDiscountPerLitre: boundArgs[4],
-            fdOriginalVolume: boundArgs[5],
-            fdOriginalVolumeUnit: boundArgs[6],
-            fdFuelGrade: boundArgs[7],
-            fdIsFullTank: boundArgs[8],
-            fdMissedFillUp: boundArgs[9],
-            fdTowing: boundArgs[10],
-            fdIsOffRoad: boundArgs[11],
+        } else if (sql.includes('INSERT INTO fuel_entries')) {
+          fuelEntries.set(String(boundArgs[0]), {
+            fe_trailer_id: boundArgs[1],
+            fe_litres: boundArgs[2],
+            fe_price_per_litre: boundArgs[3],
+            fe_pump_discount_per_litre: boundArgs[4],
+            fe_original_volume: boundArgs[5],
+            fe_original_volume_unit: boundArgs[6],
+            fe_fuel_grade: boundArgs[7],
+            fe_is_full_tank: boundArgs[8],
+            fe_missed_fill_up: boundArgs[9],
+            fe_towing: boundArgs[10],
+            fe_is_off_road: boundArgs[11],
           });
-        } else if (sql.includes('DELETE FROM fuel_details')) {
-          fuelDetails.delete(String(boundArgs[0]));
+        } else if (sql.includes('DELETE FROM fuel_entries')) {
+          fuelEntries.delete(String(boundArgs[0]));
         }
         return { success: true };
       },
@@ -840,5 +843,50 @@ describe('Cross-route missing bindings & malformed payload hardening', () => {
     expect(splitRec?.maintenancePlanIds).toEqual(
       expect.arrayContaining(['plan-oil-1', 'plan-cabin-1'])
     );
+  });
+
+  it('embeds driverName in the signed HttpOnly session cookie on POST /api/auth/verify and decodes it on GET', async () => {
+    const pinHash = await sha256Hex('DriverCookiePin2026');
+    const db = createMockD1({ pinHash });
+    const env: Env = { DB: db, SESSION_SECRET: 'test-session-secret-0123456789abcdef' };
+
+    const loginRes = await authVerifyPost(
+      makeCtx(
+        new Request('https://rigstats.pages.dev/api/auth/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: 'DriverCookiePin2026', driverName: 'Sarah' }),
+        }),
+        env
+      )
+    );
+    expect(loginRes.status).toBe(200);
+    const setCookie = loginRes.headers.get('Set-Cookie') || '';
+    expect(setCookie).toContain('HttpOnly');
+    const loginBody = (await loginRes.json()) as {
+      householdId: string;
+      driverName?: string;
+      sessionActive?: boolean;
+    };
+    expect(loginBody.driverName).toBe('Sarah');
+    expect(loginBody.sessionActive).toBe(true);
+
+    const cookiePair = setCookie.split(';')[0];
+    const verifyRes = await authVerifyGet(
+      makeCtx(
+        new Request('https://rigstats.pages.dev/api/auth/verify', {
+          method: 'GET',
+          headers: { Cookie: cookiePair },
+        }),
+        env
+      )
+    );
+    expect(verifyRes.status).toBe(200);
+    const verifyBody = (await verifyRes.json()) as {
+      householdId: string;
+      driverName?: string;
+    };
+    expect(verifyBody.householdId).toBe('hh-test-1');
+    expect(verifyBody.driverName).toBe('Sarah');
   });
 });

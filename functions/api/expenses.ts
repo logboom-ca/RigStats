@@ -15,48 +15,48 @@ const ENDPOINT = '/api/expenses';
 
 interface ExpenseJoinRow {
   id: string;
-  householdId: string;
-  vehicleId: string;
-  tripId: string | null;
+  household_id: string;
+  vehicle_id: string;
+  trip_id: string | null;
   date: string;
   time: string | null;
   type: string;
-  subCategory: string | null;
+  sub_category: string | null;
   odometer: number;
-  odometerEstimated?: number | null;
-  isDraft?: number | null;
-  totalCost: number;
+  is_odometer_estimated?: number | null;
+  is_draft?: number | null;
+  total_cost: number;
   currency: string | null;
-  originalTotalCost: number | null;
-  exchangeRateToCad: number | null;
+  original_total_cost: number | null;
+  exchange_rate_to_cad: number | null;
   vendor: string;
   brand: string | null;
   latitude: number | null;
   longitude: number | null;
-  coverageMonths: number | null;
-  nextDueOdometer: number | null;
-  nextDueDate: string | null;
-  warrantyExpires: string | null;
-  maintenancePlanIds: string | null;
-  lineItemsJson?: string | null;
+  coverage_months: number | null;
+  next_due_odometer: number | null;
+  next_due_date: string | null;
+  warranty_expires: string | null;
+  maintenance_plan_ids_json: string | null;
+  line_items_json?: string | null;
   notes: string;
-  submittedBy: string;
+  submitted_by: string;
   version: number;
-  deletedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  // Joined from fuel_details
-  fdTrailerId: string | null;
-  fdLitres: number | null;
-  fdPricePerLitre: number | null;
-  fdPumpDiscountPerLitre: number | null;
-  fdOriginalVolume: number | null;
-  fdOriginalVolumeUnit: string | null;
-  fdFuelGrade: string | null;
-  fdIsFullTank: number | null;
-  fdMissedFillUp: number | null;
-  fdTowing: number | null;
-  fdIsOffRoad: number | null;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+  // Joined from fuel_entries
+  fe_trailer_id: string | null;
+  fe_litres: number | null;
+  fe_price_per_litre: number | null;
+  fe_pump_discount_per_litre: number | null;
+  fe_original_volume: number | null;
+  fe_original_volume_unit: string | null;
+  fe_fuel_grade: string | null;
+  fe_is_full_tank: number | null;
+  fe_missed_fill_up: number | null;
+  fe_towing: number | null;
+  fe_is_off_road: number | null;
 }
 
 const VALID_TYPES = new Set(['fuel', 'maintenance', 'insurance', 'operating']);
@@ -144,30 +144,30 @@ function sanitizeLineItems(raw: unknown, type: string): SanitizedLineItem[] | un
 
 function mapExpenseRow(row: ExpenseJoinRow) {
   const type = VALID_TYPES.has(row.type) ? row.type : 'operating';
-  const planIds = parsePlanIdsJson(row.maintenancePlanIds);
-  const lineItems = sanitizeLineItems(row.lineItemsJson ?? null, type);
+  const planIds = parsePlanIdsJson(row.maintenance_plan_ids_json);
+  const lineItems = sanitizeLineItems(row.line_items_json ?? null, type);
   return {
     id: row.id,
-    householdId: row.householdId,
-    vehicleId: row.vehicleId,
-    ...(row.tripId ? { tripId: row.tripId } : {}),
+    householdId: row.household_id,
+    vehicleId: row.vehicle_id,
+    ...(row.trip_id ? { tripId: row.trip_id } : {}),
     date: row.date,
     ...(row.time ? { time: row.time } : {}),
     type,
     odometer: Number(row.odometer) || 0,
-    ...(Number(row.odometerEstimated ?? 0) === 1 ? { odometerEstimated: true } : {}),
-    ...(type === 'fuel' && Number(row.isDraft ?? 0) === 1 ? { isDraft: true } : {}),
-    totalCost: Number(row.totalCost) || 0,
+    ...(Number(row.is_odometer_estimated ?? 0) === 1 ? { odometerEstimated: true } : {}),
+    ...(type === 'fuel' && Number(row.is_draft ?? 0) === 1 ? { isDraft: true } : {}),
+    totalCost: Number(row.total_cost) || 0,
     currency: row.currency && VALID_CURRENCIES.has(row.currency) ? row.currency : 'CAD',
-    ...(row.originalTotalCost !== null &&
-    row.originalTotalCost !== undefined &&
-    Number.isFinite(Number(row.originalTotalCost))
-      ? { originalTotalCost: Number(row.originalTotalCost) }
+    ...(row.original_total_cost !== null &&
+    row.original_total_cost !== undefined &&
+    Number.isFinite(Number(row.original_total_cost))
+      ? { originalTotalCost: Number(row.original_total_cost) }
       : {}),
-    ...(row.exchangeRateToCad !== null &&
-    row.exchangeRateToCad !== undefined &&
-    Number.isFinite(Number(row.exchangeRateToCad))
-      ? { exchangeRateToCad: Number(row.exchangeRateToCad) }
+    ...(row.exchange_rate_to_cad !== null &&
+    row.exchange_rate_to_cad !== undefined &&
+    Number.isFinite(Number(row.exchange_rate_to_cad))
+      ? { exchangeRateToCad: Number(row.exchange_rate_to_cad) }
       : {}),
     vendor: row.vendor || '',
     ...(row.brand ? { brand: row.brand } : {}),
@@ -178,60 +178,60 @@ function mapExpenseRow(row: ExpenseJoinRow) {
       ? { longitude: Number(row.longitude) }
       : {}),
     notes: row.notes || '',
-    submittedBy: row.submittedBy || 'Driver',
+    submittedBy: row.submitted_by || 'Driver',
     ...(type === 'fuel'
       ? {
-          ...(row.fdLitres !== null && row.fdLitres !== undefined
-            ? { litres: Number(row.fdLitres) }
+          ...(row.fe_litres !== null && row.fe_litres !== undefined
+            ? { litres: Number(row.fe_litres) }
             : {}),
-          ...(row.fdPricePerLitre !== null && row.fdPricePerLitre !== undefined
-            ? { pricePerLitre: Number(row.fdPricePerLitre) }
+          ...(row.fe_price_per_litre !== null && row.fe_price_per_litre !== undefined
+            ? { pricePerLitre: Number(row.fe_price_per_litre) }
             : {}),
-          ...(row.fdPumpDiscountPerLitre !== null &&
-          row.fdPumpDiscountPerLitre !== undefined &&
-          Number(row.fdPumpDiscountPerLitre) > 0
-            ? { pumpDiscountPerLitre: Number(row.fdPumpDiscountPerLitre) }
+          ...(row.fe_pump_discount_per_litre !== null &&
+          row.fe_pump_discount_per_litre !== undefined &&
+          Number(row.fe_pump_discount_per_litre) > 0
+            ? { pumpDiscountPerLitre: Number(row.fe_pump_discount_per_litre) }
             : {}),
-          ...(row.fdOriginalVolume !== null && row.fdOriginalVolume !== undefined
-            ? { originalVolume: Number(row.fdOriginalVolume) }
+          ...(row.fe_original_volume !== null && row.fe_original_volume !== undefined
+            ? { originalVolume: Number(row.fe_original_volume) }
             : {}),
-          ...(row.fdOriginalVolumeUnit && VALID_VOLUME_UNITS.has(row.fdOriginalVolumeUnit)
-            ? { originalVolumeUnit: row.fdOriginalVolumeUnit }
+          ...(row.fe_original_volume_unit && VALID_VOLUME_UNITS.has(row.fe_original_volume_unit)
+            ? { originalVolumeUnit: row.fe_original_volume_unit }
             : { originalVolumeUnit: 'L' }),
-          isFullTank: row.fdIsFullTank !== 0,
-          missedFillUp: Number(row.fdMissedFillUp) === 1,
-          ...(row.fdFuelGrade && VALID_FUEL_GRADES.has(row.fdFuelGrade)
-            ? { fuelGrade: row.fdFuelGrade }
+          isFullTank: row.fe_is_full_tank !== 0,
+          missedFillUp: Number(row.fe_missed_fill_up) === 1,
+          ...(row.fe_fuel_grade && VALID_FUEL_GRADES.has(row.fe_fuel_grade)
+            ? { fuelGrade: row.fe_fuel_grade }
             : {}),
-          towing: Number(row.fdTowing) === 1,
-          isOffRoad: Number(row.fdIsOffRoad) === 1,
-          ...(row.fdTrailerId ? { trailerId: row.fdTrailerId } : {}),
+          towing: Number(row.fe_towing) === 1,
+          isOffRoad: Number(row.fe_is_off_road) === 1,
+          ...(row.fe_trailer_id ? { trailerId: row.fe_trailer_id } : {}),
         }
       : {
-          ...(row.subCategory ? { subCategory: row.subCategory } : {}),
-          ...(row.coverageMonths !== null && row.coverageMonths !== undefined
-            ? { coverageMonths: Number(row.coverageMonths) }
+          ...(row.sub_category ? { subCategory: row.sub_category } : {}),
+          ...(row.coverage_months !== null && row.coverage_months !== undefined
+            ? { coverageMonths: Number(row.coverage_months) }
             : {}),
           ...(type === 'maintenance' &&
-          row.nextDueOdometer !== null &&
-          row.nextDueOdometer !== undefined &&
-          Number(row.nextDueOdometer) >= 1
-            ? { nextDueOdometer: Math.round(Number(row.nextDueOdometer)) }
+          row.next_due_odometer !== null &&
+          row.next_due_odometer !== undefined &&
+          Number(row.next_due_odometer) >= 1
+            ? { nextDueOdometer: Math.round(Number(row.next_due_odometer)) }
             : {}),
-          ...(row.nextDueDate && ISO_DATE_RE.test(row.nextDueDate)
-            ? { nextDueDate: row.nextDueDate }
+          ...(row.next_due_date && ISO_DATE_RE.test(row.next_due_date)
+            ? { nextDueDate: row.next_due_date }
             : {}),
           ...(type === 'maintenance' &&
-          row.warrantyExpires &&
-          ISO_DATE_RE.test(row.warrantyExpires)
-            ? { warrantyExpires: row.warrantyExpires }
+          row.warranty_expires &&
+          ISO_DATE_RE.test(row.warranty_expires)
+            ? { warrantyExpires: row.warranty_expires }
             : {}),
           ...(type === 'maintenance' && planIds ? { maintenancePlanIds: planIds } : {}),
           ...(lineItems ? { lineItems } : {}),
         }),
     version: Math.max(1, Math.round(Number(row.version) || 1)),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     syncStatus: 'synced' as const,
   };
 }
@@ -239,42 +239,42 @@ function mapExpenseRow(row: ExpenseJoinRow) {
 const SELECT_EXPENSES_JOIN = `
   SELECT
     e.*,
-    fd.trailerId AS fdTrailerId,
-    fd.litres AS fdLitres,
-    fd.pricePerLitre AS fdPricePerLitre,
-    fd.pumpDiscountPerLitre AS fdPumpDiscountPerLitre,
-    fd.originalVolume AS fdOriginalVolume,
-    fd.originalVolumeUnit AS fdOriginalVolumeUnit,
-    fd.fuelGrade AS fdFuelGrade,
-    fd.isFullTank AS fdIsFullTank,
-    fd.missedFillUp AS fdMissedFillUp,
-    fd.towing AS fdTowing,
-    fd.isOffRoad AS fdIsOffRoad
+    fe.trailer_id AS fe_trailer_id,
+    fe.litres AS fe_litres,
+    fe.price_per_litre AS fe_price_per_litre,
+    fe.pump_discount_per_litre AS fe_pump_discount_per_litre,
+    fe.original_volume AS fe_original_volume,
+    fe.original_volume_unit AS fe_original_volume_unit,
+    fe.fuel_grade AS fe_fuel_grade,
+    fe.is_full_tank AS fe_is_full_tank,
+    fe.missed_fill_up AS fe_missed_fill_up,
+    fe.towing AS fe_towing,
+    fe.is_off_road AS fe_is_off_road
   FROM expenses e
-  LEFT JOIN fuel_details fd ON fd.expenseId = e.id
-  WHERE e.householdId = ?
-  ORDER BY e.date DESC, e.createdAt DESC
+  LEFT JOIN fuel_entries fe ON fe.expense_id = e.id
+  WHERE e.household_id = ?
+  ORDER BY e.date DESC, e.created_at DESC
 `;
 
 const SELECT_EXPENSES_JOIN_DELTA = `
   SELECT
     e.*,
-    fd.trailerId AS fdTrailerId,
-    fd.litres AS fdLitres,
-    fd.pricePerLitre AS fdPricePerLitre,
-    fd.pumpDiscountPerLitre AS fdPumpDiscountPerLitre,
-    fd.originalVolume AS fdOriginalVolume,
-    fd.originalVolumeUnit AS fdOriginalVolumeUnit,
-    fd.fuelGrade AS fdFuelGrade,
-    fd.isFullTank AS fdIsFullTank,
-    fd.missedFillUp AS fdMissedFillUp,
-    fd.towing AS fdTowing,
-    fd.isOffRoad AS fdIsOffRoad
+    fe.trailer_id AS fe_trailer_id,
+    fe.litres AS fe_litres,
+    fe.price_per_litre AS fe_price_per_litre,
+    fe.pump_discount_per_litre AS fe_pump_discount_per_litre,
+    fe.original_volume AS fe_original_volume,
+    fe.original_volume_unit AS fe_original_volume_unit,
+    fe.fuel_grade AS fe_fuel_grade,
+    fe.is_full_tank AS fe_is_full_tank,
+    fe.missed_fill_up AS fe_missed_fill_up,
+    fe.towing AS fe_towing,
+    fe.is_off_road AS fe_is_off_road
   FROM expenses e
-  LEFT JOIN fuel_details fd ON fd.expenseId = e.id
-  WHERE e.householdId = ?
-    AND (e.updatedAt > ? OR (e.deletedAt IS NOT NULL AND e.deletedAt > ?))
-  ORDER BY e.date DESC, e.createdAt DESC
+  LEFT JOIN fuel_entries fe ON fe.expense_id = e.id
+  WHERE e.household_id = ?
+    AND (e.updated_at > ? OR (e.deleted_at IS NOT NULL AND e.deleted_at > ?))
+  ORDER BY e.date DESC, e.created_at DESC
 `;
 
 export const onRequestGet = withApiErrorHandling(
@@ -313,7 +313,7 @@ export const onRequestGet = withApiErrorHandling(
     const deletedIds: string[] = [];
 
     for (const row of results || []) {
-      if (row.deletedAt) {
+      if (row.deleted_at) {
         deletedIds.push(row.id);
       } else {
         records.push(mapExpenseRow(row));
@@ -369,6 +369,7 @@ export const onRequestPost = withApiErrorHandling(
 
     const now = new Date().toISOString();
     const householdId = auth.household.householdId;
+    const defaultDriver = auth.household.driverName || 'Driver';
 
     const existingRes = await bindValues(
       db.prepare(SELECT_EXPENSES_JOIN),
@@ -409,7 +410,7 @@ export const onRequestPost = withApiErrorHandling(
 
       const existing = existingById.get(e.id);
       const clientVersion = Math.max(1, Math.round(Number(e.version) || 1));
-      if (existing && !existing.deletedAt && !forceOverwrite.has(e.id)) {
+      if (existing && !existing.deleted_at && !forceOverwrite.has(e.id)) {
         const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
         if (clientVersion < serverVersion) {
           conflicts.push({
@@ -432,8 +433,8 @@ export const onRequestPost = withApiErrorHandling(
       const time =
         typeof e.time === 'string' && TIME_RE.test(e.time.trim()) ? e.time.trim() : null;
       const odometer = Math.max(0, Math.round(Number(e.odometer) || 0));
-      const rawEstimated = e.odometerEstimated ?? 0;
-      const odometerEstimated: 0 | 1 = rawEstimated === true || rawEstimated === 1 ? 1 : 0;
+      const rawEstimated = e.odometerEstimated ?? e.isOdometerEstimated ?? 0;
+      const isOdometerEstimated: 0 | 1 = rawEstimated === true || rawEstimated === 1 ? 1 : 0;
       const rawDraft = e.isDraft ?? 0;
       const isDraft: 0 | 1 = type === 'fuel' && (rawDraft === true || rawDraft === 1) ? 1 : 0;
       const totalCost = Math.max(0, Number((Number(e.totalCost) || 0).toFixed(2)));
@@ -476,7 +477,8 @@ export const onRequestPost = withApiErrorHandling(
       const longitude = hasValidCoords ? Number(lonRaw.toFixed(6)) : null;
 
       const notes = String(e.notes || '').trim().slice(0, 500);
-      const submittedBy = String(e.submittedBy || 'Driver').trim().slice(0, 80) || 'Driver';
+      const submittedBy =
+        String(e.submittedBy || defaultDriver).trim().slice(0, 80) || defaultDriver;
 
       const subCategory =
         type !== 'fuel' && typeof e.subCategory === 'string' && e.subCategory.trim()
@@ -529,7 +531,7 @@ export const onRequestPost = withApiErrorHandling(
         }
       }
       const rawPlanIds = Array.from(rawPlanIdsSet).slice(0, 40);
-      const maintenancePlanIds =
+      const maintenancePlanIdsJson =
         type === 'maintenance' && rawPlanIds.length > 0 ? JSON.stringify(rawPlanIds) : null;
 
       const tripId =
@@ -543,42 +545,44 @@ export const onRequestPost = withApiErrorHandling(
         bindValues(
           db.prepare(
             `INSERT INTO expenses (
-              id, householdId, vehicleId, tripId, date, time, type, subCategory,
-              odometer, odometerEstimated, isDraft, totalCost, currency, originalTotalCost, exchangeRateToCad,
-              vendor, brand, latitude, longitude, coverageMonths,
-              nextDueOdometer, nextDueDate, warrantyExpires, maintenancePlanIds, lineItemsJson,
-              notes, submittedBy, version, deletedAt, createdAt, updatedAt
+              id, household_id, vehicle_id, trip_id, date, time, type, sub_category,
+              odometer, is_odometer_estimated, is_draft, total_cost, currency,
+              original_total_cost, exchange_rate_to_cad,
+              vendor, brand, latitude, longitude, coverage_months,
+              next_due_odometer, next_due_date, warranty_expires,
+              maintenance_plan_ids_json, line_items_json,
+              notes, submitted_by, version, deleted_at, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-              vehicleId = excluded.vehicleId,
-              tripId = excluded.tripId,
+              vehicle_id = excluded.vehicle_id,
+              trip_id = excluded.trip_id,
               date = excluded.date,
               time = excluded.time,
               type = excluded.type,
-              subCategory = excluded.subCategory,
+              sub_category = excluded.sub_category,
               odometer = excluded.odometer,
-              odometerEstimated = excluded.odometerEstimated,
-              isDraft = excluded.isDraft,
-              totalCost = excluded.totalCost,
+              is_odometer_estimated = excluded.is_odometer_estimated,
+              is_draft = excluded.is_draft,
+              total_cost = excluded.total_cost,
               currency = excluded.currency,
-              originalTotalCost = excluded.originalTotalCost,
-              exchangeRateToCad = excluded.exchangeRateToCad,
+              original_total_cost = excluded.original_total_cost,
+              exchange_rate_to_cad = excluded.exchange_rate_to_cad,
               vendor = excluded.vendor,
               brand = excluded.brand,
               latitude = excluded.latitude,
               longitude = excluded.longitude,
-              coverageMonths = excluded.coverageMonths,
-              nextDueOdometer = excluded.nextDueOdometer,
-              nextDueDate = excluded.nextDueDate,
-              warrantyExpires = excluded.warrantyExpires,
-              maintenancePlanIds = excluded.maintenancePlanIds,
-              lineItemsJson = excluded.lineItemsJson,
+              coverage_months = excluded.coverage_months,
+              next_due_odometer = excluded.next_due_odometer,
+              next_due_date = excluded.next_due_date,
+              warranty_expires = excluded.warranty_expires,
+              maintenance_plan_ids_json = excluded.maintenance_plan_ids_json,
+              line_items_json = excluded.line_items_json,
               notes = excluded.notes,
-              submittedBy = excluded.submittedBy,
+              submitted_by = excluded.submitted_by,
               version = excluded.version,
-              deletedAt = NULL,
-              updatedAt = excluded.updatedAt
-            WHERE expenses.householdId = excluded.householdId`
+              deleted_at = NULL,
+              updated_at = excluded.updated_at
+            WHERE expenses.household_id = excluded.household_id`
           ),
           e.id,
           householdId,
@@ -589,8 +593,8 @@ export const onRequestPost = withApiErrorHandling(
           type,
           subCategory ?? null,
           odometer,
-          odometerEstimated ?? 0,
-          isDraft ?? 0,
+          isOdometerEstimated,
+          isDraft,
           totalCost,
           currency,
           originalTotalCost ?? null,
@@ -603,7 +607,7 @@ export const onRequestPost = withApiErrorHandling(
           nextDueOdometer ?? null,
           nextDueDate ?? null,
           warrantyExpires ?? null,
-          maintenancePlanIds ?? null,
+          maintenancePlanIdsJson ?? null,
           lineItemsJson ?? null,
           notes,
           submittedBy,
@@ -613,7 +617,7 @@ export const onRequestPost = withApiErrorHandling(
         )
       );
 
-      // 2. Atomic 1:1 fuel_details extension row upsert (or delete if converted to non-fuel)
+      // 2. Atomic 1:1 fuel_entries extension row upsert (or delete if converted to non-fuel)
       if (type === 'fuel') {
         const litres =
           e.litres !== undefined && e.litres !== null && Number.isFinite(Number(e.litres))
@@ -653,32 +657,32 @@ export const onRequestPost = withApiErrorHandling(
         const fuelGrade = VALID_FUEL_GRADES.has(String(e.fuelGrade))
           ? String(e.fuelGrade)
           : 'Regular';
-        const isFullTank = e.isFullTank === false || e.isFullTank === 0 ? 0 : 1;
-        const missedFillUp = e.missedFillUp === true || e.missedFillUp === 1 ? 1 : 0;
-        const towing = e.towing === true || e.towing === 1 ? 1 : 0;
-        const isOffRoad = e.isOffRoad === true || e.isOffRoad === 1 ? 1 : 0;
+        const isFullTank: 0 | 1 = e.isFullTank === false || e.isFullTank === 0 ? 0 : 1;
+        const missedFillUp: 0 | 1 = e.missedFillUp === true || e.missedFillUp === 1 ? 1 : 0;
+        const towing: 0 | 1 = e.towing === true || e.towing === 1 ? 1 : 0;
+        const isOffRoad: 0 | 1 = e.isOffRoad === true || e.isOffRoad === 1 ? 1 : 0;
         const trailerId = towing === 1 && isValidId(e.trailerId) ? e.trailerId : null;
 
         statements.push(
           bindValues(
             db.prepare(
-              `INSERT INTO fuel_details (
-                expenseId, trailerId, litres, pricePerLitre, pumpDiscountPerLitre,
-                originalVolume, originalVolumeUnit, fuelGrade,
-                isFullTank, missedFillUp, towing, isOffRoad
+              `INSERT INTO fuel_entries (
+                expense_id, trailer_id, litres, price_per_litre, pump_discount_per_litre,
+                original_volume, original_volume_unit, fuel_grade,
+                is_full_tank, missed_fill_up, towing, is_off_road
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-              ON CONFLICT(expenseId) DO UPDATE SET
-                trailerId = excluded.trailerId,
+              ON CONFLICT(expense_id) DO UPDATE SET
+                trailer_id = excluded.trailer_id,
                 litres = excluded.litres,
-                pricePerLitre = excluded.pricePerLitre,
-                pumpDiscountPerLitre = excluded.pumpDiscountPerLitre,
-                originalVolume = excluded.originalVolume,
-                originalVolumeUnit = excluded.originalVolumeUnit,
-                fuelGrade = excluded.fuelGrade,
-                isFullTank = excluded.isFullTank,
-                missedFillUp = excluded.missedFillUp,
+                price_per_litre = excluded.price_per_litre,
+                pump_discount_per_litre = excluded.pump_discount_per_litre,
+                original_volume = excluded.original_volume,
+                original_volume_unit = excluded.original_volume_unit,
+                fuel_grade = excluded.fuel_grade,
+                is_full_tank = excluded.is_full_tank,
+                missed_fill_up = excluded.missed_fill_up,
                 towing = excluded.towing,
-                isOffRoad = excluded.isOffRoad`
+                is_off_road = excluded.is_off_road`
             ),
             e.id,
             trailerId ?? null,
@@ -696,7 +700,7 @@ export const onRequestPost = withApiErrorHandling(
         );
       } else {
         statements.push(
-          bindValues(db.prepare('DELETE FROM fuel_details WHERE expenseId = ?'), e.id)
+          bindValues(db.prepare('DELETE FROM fuel_entries WHERE expense_id = ?'), e.id)
         );
       }
 
@@ -751,7 +755,7 @@ export const onRequestDelete = withApiErrorHandling(
     await db.batch([
       bindValues(
         db.prepare(
-          'UPDATE expenses SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+          'UPDATE expenses SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
         ),
         now,
         now,
@@ -760,7 +764,7 @@ export const onRequestDelete = withApiErrorHandling(
       ),
       bindValues(
         db.prepare(
-          "UPDATE attachments SET deletedAt = ? WHERE entityType = 'expense' AND entityId = ? AND householdId = ?"
+          "UPDATE attachments SET deleted_at = ? WHERE entity_type = 'expense' AND entity_id = ? AND household_id = ?"
         ),
         now,
         id,

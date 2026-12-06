@@ -79,6 +79,23 @@ describe('HMAC-SHA256 signed HttpOnly session cookies', () => {
     // Expired token rejected
     const expired = await verifySessionToken(token, secret, nowSec + 3601);
     expect(expired).toEqual({ valid: false, reason: 'expired' });
+
+    // Optional driverName embeds and round-trips inside signed session payload
+    const driverToken = await signSessionToken(
+      'hh-sweet-garage',
+      secret,
+      nowSec,
+      3600,
+      'Michael'
+    );
+    const driverValid = await verifySessionToken(driverToken, secret, nowSec + 50);
+    expect(driverValid).toEqual({
+      valid: true,
+      householdId: 'hh-sweet-garage',
+      driverName: 'Michael',
+      iat: nowSec,
+      exp: nowSec + 3600,
+    });
   });
 
   it('builds strict HttpOnly Set-Cookie / clear headers and parses Cookie headers', () => {

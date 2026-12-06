@@ -71,6 +71,7 @@ export {
 export interface AuthenticatedHousehold {
   householdId: string;
   householdName: string;
+  driverName?: string;
   defaultCurrency: 'CAD' | 'USD';
   distanceUnit: 'km' | 'mi';
   volumeUnit: 'L' | 'gal';
@@ -79,10 +80,12 @@ export interface AuthenticatedHousehold {
 interface HouseholdDbRow {
   id: string;
   name: string;
-  pinHash: string;
-  defaultCurrency?: string | null;
-  distanceUnit?: string | null;
-  volumeUnit?: string | null;
+  pin_hash: string;
+  default_currency?: string | null;
+  distance_unit?: string | null;
+  volume_unit?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 export const authRateLimiter = new AuthRateLimiter({
@@ -103,25 +106,31 @@ export function isValidId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(value);
 }
 
-function mapHouseholdRow(row: HouseholdDbRow): AuthenticatedHousehold {
+function mapHouseholdRow(row: HouseholdDbRow, driverName?: string): AuthenticatedHousehold {
+  const cleanDriver =
+    typeof driverName === 'string' && driverName.trim()
+      ? driverName.trim().slice(0, 80)
+      : undefined;
   return {
     householdId: String(row.id),
     householdName: String(row.name || 'Household'),
-    defaultCurrency: row.defaultCurrency === 'USD' ? 'USD' : 'CAD',
-    distanceUnit: row.distanceUnit === 'mi' ? 'mi' : 'km',
-    volumeUnit: row.volumeUnit === 'gal' ? 'gal' : 'L',
+    ...(cleanDriver ? { driverName: cleanDriver } : {}),
+    defaultCurrency: row.default_currency === 'USD' ? 'USD' : 'CAD',
+    distanceUnit: row.distance_unit === 'mi' ? 'mi' : 'km',
+    volumeUnit: row.volume_unit === 'gal' ? 'gal' : 'L',
   };
 }
 
 /**
  * Verifies a plaintext household PIN against D1:
  *  1. Fast path for legacy 64-char SHA-256 hashes — transparently upgrades to salted PBKDF2 in D1
- *     so existing households (e.g. Sweet Family Garage) are never locked out.
+ *     so existing households are never locked out.
  *  2. Salted PBKDF2 verification against PBKDF2-hashed households.
  */
 export async function verifyPinAndAutoUpgrade(
   rawPin: string,
-  env: Env
+  env: Env,
+  driverName?: string
 ): Promise<AuthenticatedHousehold | null> {
   const trimmedPin = typeof rawPin === 'string' ? rawPin.trim() : '';
   if (!trimmedPin) return null;
@@ -135,33 +144,33 @@ export async function verifyPinAndAutoUpgrade(
   // 1. Fast path: legacy unsalted SHA-256 lookup + transparent PBKDF2 upgrade
   const legacyHash = await sha256Hex(trimmedPin);
   const legacyRow = await bindValues(
-    db.prepare('SELECT * FROM households WHERE pinHash = ?'),
+    db.prepare('SELECT * FROM households WHERE pin_hash = ?'),
     legacyHash
   ).first<HouseholdDbRow>();
 
   if (legacyRow && legacyRow.id) {
-    const check = await verifyPinAgainstHash(trimmedPin, legacyRow.pinHash);
+    const check = await verifyPinAgainstHash(trimmedPin, legacyRow.pin_hash);
     if (check.valid) {
       if (check.needsUpgrade) {
         await persistPbkdf2UpgradeSafe(db, legacyRow.id, trimmedPin);
       }
-      return mapHouseholdRow(legacyRow);
+      return mapHouseholdRow(legacyRow, driverName);
     }
   }
 
   // 2. Modern salted PBKDF2 verification
   const { results } = await db
-    .prepare("SELECT * FROM households WHERE pinHash LIKE 'pbkdf2$%'")
+    .prepare("SELECT * FROM households WHERE pin_hash LIKE 'pbkdf2$%'")
     .all<HouseholdDbRow>();
 
   for (const row of results || []) {
-    if (!row?.id || !row.pinHash) continue;
-    const check = await verifyPinAgainstHash(trimmedPin, row.pinHash);
+    if (!row?.id || !row.pin_hash) continue;
+    const check = await verifyPinAgainstHash(trimmedPin, row.pin_hash);
     if (check.valid) {
       if (check.needsUpgrade) {
         await persistPbkdf2UpgradeSafe(db, row.id, trimmedPin);
       }
-      return mapHouseholdRow(row);
+      return mapHouseholdRow(row, driverName);
     }
   }
 
@@ -178,15 +187,14 @@ async function persistPbkdf2UpgradeSafe(
     const now = new Date().toISOString();
     try {
       await bindValues(
-        db.prepare('UPDATE households SET pinHash = ?, updatedAt = ? WHERE id = ?'),
+        db.prepare('UPDATE households SET pin_hash = ?, updated_at = ? WHERE id = ?'),
         upgradedHash,
         now,
         householdId
       ).run();
     } catch {
-      // Fallback if migration 0006 (`updatedAt` column on households) has not yet been applied
       await bindValues(
-        db.prepare('UPDATE households SET pinHash = ? WHERE id = ?'),
+        db.prepare('UPDATE households SET pin_hash = ? WHERE id = ?'),
         upgradedHash,
         householdId
       ).run();
@@ -200,10 +208,17 @@ async function persistPbkdf2UpgradeSafe(
 export async function createSessionCookieHeader(
   householdId: string,
   env: Env,
-  request: Request
+  request: Request,
+  driverName?: string
 ): Promise<string> {
   const secret = resolveSessionSecret(env?.SESSION_SECRET);
-  const token = await signSessionToken(householdId, secret);
+  const token = await signSessionToken(
+    householdId,
+    secret,
+    Math.floor(Date.now() / 1000),
+    undefined,
+    driverName
+  );
   const isHttps =
     request.url.startsWith('https://') ||
     request.headers.get('X-Forwarded-Proto')?.toLowerCase() === 'https';
@@ -276,7 +291,10 @@ export async function requireHouseholdAuth(
           verified.householdId
         ).first<HouseholdDbRow>();
         if (row && row.id) {
-          return { household: mapHouseholdRow(row), authMethod: 'cookie' };
+          return {
+            household: mapHouseholdRow(row, verified.driverName),
+            authMethod: 'cookie',
+          };
         }
       }
     }
@@ -296,7 +314,8 @@ export async function requireHouseholdAuth(
       };
     }
 
-    const household = await verifyPinAndAutoUpgrade(rawPin, env);
+    const headerDriver = request.headers.get('X-Driver-Name')?.trim() || undefined;
+    const household = await verifyPinAndAutoUpgrade(rawPin, env, headerDriver);
     if (!household) {
       return {
         response: jsonResponse(

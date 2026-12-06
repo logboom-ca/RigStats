@@ -15,25 +15,26 @@ const ENDPOINT = '/api/issues';
 
 interface VehicleIssueRow {
   id: string;
-  householdId: string;
-  vehicleId: string;
-  tripId: string | null;
+  household_id: string;
+  vehicle_id: string;
+  trip_id: string | null;
+  checklist_run_id: string | null;
   title: string;
   category: string;
   severity: string;
   status: string;
-  reportedDate: string;
-  reportedOdometer: number | null;
+  reported_date: string;
+  reported_odometer: number | null;
   symptoms: string;
-  troubleshootingNotes: string;
-  resolvedDate: string | null;
-  resolvedOdometer: number | null;
-  resolvedExpenseId: string | null;
-  reportedBy: string;
+  troubleshooting_notes: string;
+  resolved_date: string | null;
+  resolved_odometer: number | null;
+  resolved_expense_id: string | null;
+  submitted_by: string;
   version: number;
-  deletedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -60,34 +61,35 @@ function parseOptionalNonNegInt(val: unknown, max: number): number | null {
 function mapVehicleIssueRow(row: VehicleIssueRow) {
   return {
     id: row.id,
-    householdId: row.householdId,
-    vehicleId: row.vehicleId,
-    ...(row.tripId ? { tripId: row.tripId } : {}),
+    householdId: row.household_id,
+    vehicleId: row.vehicle_id,
+    ...(row.trip_id ? { tripId: row.trip_id } : {}),
+    ...(row.checklist_run_id ? { checklistRunId: row.checklist_run_id } : {}),
     title: row.title,
     category: VALID_CATEGORIES.has(row.category) ? row.category : 'mechanical',
     severity: VALID_SEVERITIES.has(row.severity) ? row.severity : 'medium',
     status: VALID_STATUSES.has(row.status) ? row.status : 'open',
-    reportedDate: row.reportedDate,
-    ...(row.reportedOdometer !== null &&
-    row.reportedOdometer !== undefined &&
-    Number(row.reportedOdometer) >= 0
-      ? { reportedOdometer: Math.round(Number(row.reportedOdometer)) }
+    reportedDate: row.reported_date,
+    ...(row.reported_odometer !== null &&
+    row.reported_odometer !== undefined &&
+    Number(row.reported_odometer) >= 0
+      ? { reportedOdometer: Math.round(Number(row.reported_odometer)) }
       : {}),
     symptoms: row.symptoms || '',
-    troubleshootingNotes: row.troubleshootingNotes || '',
-    ...(row.resolvedDate && ISO_DATE_RE.test(row.resolvedDate)
-      ? { resolvedDate: row.resolvedDate }
+    troubleshootingNotes: row.troubleshooting_notes || '',
+    ...(row.resolved_date && ISO_DATE_RE.test(row.resolved_date)
+      ? { resolvedDate: row.resolved_date }
       : {}),
-    ...(row.resolvedOdometer !== null &&
-    row.resolvedOdometer !== undefined &&
-    Number(row.resolvedOdometer) >= 0
-      ? { resolvedOdometer: Math.round(Number(row.resolvedOdometer)) }
+    ...(row.resolved_odometer !== null &&
+    row.resolved_odometer !== undefined &&
+    Number(row.resolved_odometer) >= 0
+      ? { resolvedOdometer: Math.round(Number(row.resolved_odometer)) }
       : {}),
-    ...(row.resolvedExpenseId ? { resolvedExpenseId: row.resolvedExpenseId } : {}),
-    reportedBy: row.reportedBy || 'Driver',
+    ...(row.resolved_expense_id ? { resolvedExpenseId: row.resolved_expense_id } : {}),
+    reportedBy: row.submitted_by || 'Driver',
     version: Math.max(1, Math.round(Number(row.version) || 1)),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     syncStatus: 'synced' as const,
   };
 }
@@ -116,14 +118,16 @@ export const onRequestGet = withApiErrorHandling(
     const stmt = updatedAfterCheck.value
       ? bindValues(
           db.prepare(
-            'SELECT * FROM vehicle_issues WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY reportedDate DESC, createdAt DESC'
+            'SELECT * FROM vehicle_issues WHERE household_id = ? AND (updated_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY reported_date DESC, created_at DESC'
           ),
           auth.household.householdId,
           updatedAfterCheck.value,
           updatedAfterCheck.value
         )
       : bindValues(
-          db.prepare('SELECT * FROM vehicle_issues WHERE householdId = ? ORDER BY reportedDate DESC, createdAt DESC'),
+          db.prepare(
+            'SELECT * FROM vehicle_issues WHERE household_id = ? ORDER BY reported_date DESC, created_at DESC'
+          ),
           auth.household.householdId
         );
 
@@ -133,7 +137,7 @@ export const onRequestGet = withApiErrorHandling(
     const deletedIds: string[] = [];
 
     for (const row of results || []) {
-      if (row.deletedAt) deletedIds.push(row.id);
+      if (row.deleted_at) deletedIds.push(row.id);
       else records.push(mapVehicleIssueRow(row));
     }
 
@@ -180,13 +184,15 @@ export const onRequestPost = withApiErrorHandling(
     );
 
     const householdId = auth.household.householdId;
+    const defaultDriver = auth.household.driverName || 'Driver';
     const now = new Date().toISOString();
 
-    const [existingRes, vehiclesRes, tripsRes, expensesRes] = await Promise.all([
-      bindValues(db.prepare('SELECT * FROM vehicle_issues WHERE householdId = ?'), householdId).all<VehicleIssueRow>(),
-      bindValues(db.prepare('SELECT id FROM vehicles WHERE householdId = ?'), householdId).all<{ id: string }>(),
-      bindValues(db.prepare('SELECT id FROM trips WHERE householdId = ?'), householdId).all<{ id: string }>(),
-      bindValues(db.prepare('SELECT id FROM expenses WHERE householdId = ?'), householdId).all<{ id: string }>(),
+    const [existingRes, vehiclesRes, tripsRes, expensesRes, runsRes] = await Promise.all([
+      bindValues(db.prepare('SELECT * FROM vehicle_issues WHERE household_id = ?'), householdId).all<VehicleIssueRow>(),
+      bindValues(db.prepare('SELECT id FROM vehicles WHERE household_id = ?'), householdId).all<{ id: string }>(),
+      bindValues(db.prepare('SELECT id FROM trips WHERE household_id = ?'), householdId).all<{ id: string }>(),
+      bindValues(db.prepare('SELECT id FROM expenses WHERE household_id = ?'), householdId).all<{ id: string }>(),
+      bindValues(db.prepare('SELECT id FROM checklist_runs WHERE household_id = ?'), householdId).all<{ id: string }>(),
     ]);
 
     const existingById = new Map<string, VehicleIssueRow>();
@@ -196,6 +202,7 @@ export const onRequestPost = withApiErrorHandling(
     const householdVehicleIds = new Set((vehiclesRes.results || []).map((v) => v.id));
     const householdTripIds = new Set((tripsRes.results || []).map((t) => t.id));
     const householdExpenseIds = new Set((expensesRes.results || []).map((e) => e.id));
+    const householdRunIds = new Set((runsRes.results || []).map((r) => r.id));
 
     const statements = [];
     const syncedIds: string[] = [];
@@ -249,7 +256,7 @@ export const onRequestPost = withApiErrorHandling(
 
       const existing = existingById.get(r.id);
       const clientVersion = Math.max(1, Math.round(Number(r.version) || 1));
-      if (existing && !existing.deletedAt && !forceOverwrite.has(r.id)) {
+      if (existing && !existing.deleted_at && !forceOverwrite.has(r.id)) {
         const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
         if (clientVersion < serverVersion) {
           conflicts.push({
@@ -270,6 +277,8 @@ export const onRequestPost = withApiErrorHandling(
 
       const rawTripId = isValidId(r.tripId) ? r.tripId : null;
       const tripId = rawTripId && householdTripIds.has(rawTripId) ? rawTripId : null;
+      const rawRunId = isValidId(r.checklistRunId) ? r.checklistRunId : null;
+      const checklistRunId = rawRunId && householdRunIds.has(rawRunId) ? rawRunId : null;
       const rawResolvedExpenseId = isValidId(r.resolvedExpenseId) ? r.resolvedExpenseId : null;
       const resolvedExpenseId =
         rawResolvedExpenseId && householdExpenseIds.has(rawResolvedExpenseId)
@@ -290,7 +299,9 @@ export const onRequestPost = withApiErrorHandling(
           : null;
       const resolvedOdometer =
         status === 'resolved' ? parseOptionalNonNegInt(r.resolvedOdometer, 5_000_000) : null;
-      const reportedBy = String(r.reportedBy || 'Driver').trim().slice(0, 60) || 'Driver';
+      const submittedBy =
+        String(r.reportedBy || r.submittedBy || defaultDriver).trim().slice(0, 80) ||
+        defaultDriver;
       const createdAt = typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now;
       const updatedAt = typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : now;
 
@@ -298,35 +309,37 @@ export const onRequestPost = withApiErrorHandling(
         bindValues(
           db.prepare(
             `INSERT INTO vehicle_issues (
-              id, householdId, vehicleId, tripId, title, category, severity, status,
-              reportedDate, reportedOdometer, symptoms, troubleshootingNotes,
-              resolvedDate, resolvedOdometer, resolvedExpenseId, reportedBy,
-              version, deletedAt, createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+              id, household_id, vehicle_id, trip_id, checklist_run_id, title, category, severity, status,
+              reported_date, reported_odometer, symptoms, troubleshooting_notes,
+              resolved_date, resolved_odometer, resolved_expense_id, submitted_by,
+              version, deleted_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-              vehicleId = excluded.vehicleId,
-              tripId = excluded.tripId,
+              vehicle_id = excluded.vehicle_id,
+              trip_id = excluded.trip_id,
+              checklist_run_id = excluded.checklist_run_id,
               title = excluded.title,
               category = excluded.category,
               severity = excluded.severity,
               status = excluded.status,
-              reportedDate = excluded.reportedDate,
-              reportedOdometer = excluded.reportedOdometer,
+              reported_date = excluded.reported_date,
+              reported_odometer = excluded.reported_odometer,
               symptoms = excluded.symptoms,
-              troubleshootingNotes = excluded.troubleshootingNotes,
-              resolvedDate = excluded.resolvedDate,
-              resolvedOdometer = excluded.resolvedOdometer,
-              resolvedExpenseId = excluded.resolvedExpenseId,
-              reportedBy = excluded.reportedBy,
+              troubleshooting_notes = excluded.troubleshooting_notes,
+              resolved_date = excluded.resolved_date,
+              resolved_odometer = excluded.resolved_odometer,
+              resolved_expense_id = excluded.resolved_expense_id,
+              submitted_by = excluded.submitted_by,
               version = excluded.version,
-              deletedAt = NULL,
-              updatedAt = excluded.updatedAt
-            WHERE vehicle_issues.householdId = excluded.householdId`
+              deleted_at = NULL,
+              updated_at = excluded.updated_at
+            WHERE vehicle_issues.household_id = excluded.household_id`
           ),
           r.id,
           householdId,
           r.vehicleId,
           tripId ?? null,
+          checklistRunId ?? null,
           title,
           category,
           severity,
@@ -338,7 +351,7 @@ export const onRequestPost = withApiErrorHandling(
           resolvedDate ?? null,
           resolvedOdometer ?? null,
           (status === 'resolved' ? resolvedExpenseId : null) ?? null,
-          reportedBy,
+          submittedBy,
           nextVersion,
           createdAt,
           updatedAt
@@ -394,7 +407,7 @@ export const onRequestDelete = withApiErrorHandling(
     await db.batch([
       bindValues(
         db.prepare(
-          'UPDATE vehicle_issues SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+          'UPDATE vehicle_issues SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
         ),
         now,
         now,
@@ -403,7 +416,7 @@ export const onRequestDelete = withApiErrorHandling(
       ),
       bindValues(
         db.prepare(
-          "UPDATE attachments SET deletedAt = ? WHERE entityType = 'issue' AND entityId = ? AND householdId = ?"
+          "UPDATE attachments SET deleted_at = ? WHERE entity_type = 'issue' AND entity_id = ? AND household_id = ?"
         ),
         now,
         id,

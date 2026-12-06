@@ -15,24 +15,26 @@ const ENDPOINT = '/api/trips';
 
 interface TripRow {
   id: string;
-  householdId: string;
-  vehicleId: string;
-  trailerId: string | null;
+  household_id: string;
+  vehicle_id: string;
+  trailer_id: string | null;
   name: string;
   category: string;
   status: string;
-  startDate: string;
-  endDate: string | null;
-  startOdometer: number | null;
-  endOdometer: number | null;
+  start_date: string;
+  end_date: string | null;
+  start_odometer: number | null;
+  end_odometer: number | null;
+  distance_km: number | null;
   towing: number;
-  isOffRoad: number;
-  waypointsJson: string | null;
+  is_off_road: number;
+  waypoints_json: string | null;
+  external_ref: string | null;
   notes: string;
   version: number;
-  deletedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 const VALID_CATEGORIES = new Set(['road_trip', 'business', 'towing', 'personal']);
@@ -89,27 +91,31 @@ function sanitizeWaypointsJson(raw: unknown): string | null {
 function mapTripRow(row: TripRow) {
   return {
     id: row.id,
-    householdId: row.householdId,
-    vehicleId: row.vehicleId,
-    ...(row.trailerId ? { trailerId: row.trailerId } : {}),
+    householdId: row.household_id,
+    vehicleId: row.vehicle_id,
+    ...(row.trailer_id ? { trailerId: row.trailer_id } : {}),
     name: row.name,
     category: VALID_CATEGORIES.has(row.category) ? row.category : 'road_trip',
     status: VALID_STATUSES.has(row.status) ? row.status : 'active',
-    startDate: row.startDate,
-    ...(row.endDate ? { endDate: row.endDate } : {}),
-    ...(row.startOdometer !== null && row.startOdometer !== undefined
-      ? { startOdometer: Number(row.startOdometer) }
+    startDate: row.start_date,
+    ...(row.end_date ? { endDate: row.end_date } : {}),
+    ...(row.start_odometer !== null && row.start_odometer !== undefined
+      ? { startOdometer: Number(row.start_odometer) }
       : {}),
-    ...(row.endOdometer !== null && row.endOdometer !== undefined
-      ? { endOdometer: Number(row.endOdometer) }
+    ...(row.end_odometer !== null && row.end_odometer !== undefined
+      ? { endOdometer: Number(row.end_odometer) }
+      : {}),
+    ...(row.distance_km !== null && row.distance_km !== undefined
+      ? { distanceKm: Number(row.distance_km) }
       : {}),
     towing: Number(row.towing) === 1,
-    isOffRoad: Number(row.isOffRoad) === 1,
-    ...(row.waypointsJson ? { waypointsJson: row.waypointsJson } : {}),
+    isOffRoad: Number(row.is_off_road) === 1,
+    ...(row.waypoints_json ? { waypointsJson: row.waypoints_json } : {}),
+    ...(row.external_ref ? { externalRef: row.external_ref } : {}),
     notes: row.notes || '',
     version: Math.max(1, Math.round(Number(row.version) || 1)),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     syncStatus: 'synced' as const,
   };
 }
@@ -138,14 +144,14 @@ export const onRequestGet = withApiErrorHandling(
     const stmt = updatedAfterCheck.value
       ? bindValues(
           db.prepare(
-            'SELECT * FROM trips WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY startDate DESC, createdAt DESC'
+            'SELECT * FROM trips WHERE household_id = ? AND (updated_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY start_date DESC, created_at DESC'
           ),
           auth.household.householdId,
           updatedAfterCheck.value,
           updatedAfterCheck.value
         )
       : bindValues(
-          db.prepare('SELECT * FROM trips WHERE householdId = ? ORDER BY startDate DESC, createdAt DESC'),
+          db.prepare('SELECT * FROM trips WHERE household_id = ? ORDER BY start_date DESC, created_at DESC'),
           auth.household.householdId
         );
 
@@ -155,7 +161,7 @@ export const onRequestGet = withApiErrorHandling(
     const deletedIds: string[] = [];
 
     for (const row of results || []) {
-      if (row.deletedAt) {
+      if (row.deleted_at) {
         deletedIds.push(row.id);
       } else {
         records.push(mapTripRow(row));
@@ -206,7 +212,7 @@ export const onRequestPost = withApiErrorHandling(
     const householdId = auth.household.householdId;
 
     const existingRes = await bindValues(
-      db.prepare('SELECT * FROM trips WHERE householdId = ?'),
+      db.prepare('SELECT * FROM trips WHERE household_id = ?'),
       householdId
     ).all<TripRow>();
     const existingById = new Map<string, TripRow>();
@@ -249,7 +255,7 @@ export const onRequestPost = withApiErrorHandling(
 
       const existing = existingById.get(t.id);
       const clientVersion = Math.max(1, Math.round(Number(t.version) || 1));
-      if (existing && !existing.deletedAt && !forceOverwrite.has(t.id)) {
+      if (existing && !existing.deleted_at && !forceOverwrite.has(t.id)) {
         const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
         if (clientVersion < serverVersion) {
           conflicts.push({
@@ -286,10 +292,23 @@ export const onRequestPost = withApiErrorHandling(
         Number.isFinite(Number(t.endOdometer))
           ? Math.max(0, Math.round(Number(t.endOdometer)))
           : null;
-      const towing = t.towing === true || t.towing === 1 || category === 'towing' ? 1 : 0;
+      const distanceKmRaw =
+        t.distanceKm !== undefined &&
+        t.distanceKm !== null &&
+        t.distanceKm !== '' &&
+        Number.isFinite(Number(t.distanceKm))
+          ? Math.max(0, Math.round(Number(t.distanceKm)))
+          : startOdometer !== null && endOdometer !== null && endOdometer >= startOdometer
+          ? endOdometer - startOdometer
+          : null;
+      const towing: 0 | 1 = t.towing === true || t.towing === 1 || category === 'towing' ? 1 : 0;
       const trailerId = towing === 1 && isValidId(t.trailerId) ? t.trailerId : null;
-      const isOffRoad = t.isOffRoad === true || t.isOffRoad === 1 ? 1 : 0;
+      const isOffRoad: 0 | 1 = t.isOffRoad === true || t.isOffRoad === 1 ? 1 : 0;
       const waypointsJson = sanitizeWaypointsJson(t.waypointsJson);
+      const externalRef =
+        typeof t.externalRef === 'string' && t.externalRef.trim()
+          ? t.externalRef.trim().slice(0, 120)
+          : null;
       const notes = String(t.notes || '').trim().slice(0, 1500);
       const createdAt = typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now;
       const updatedAt = typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now;
@@ -298,28 +317,30 @@ export const onRequestPost = withApiErrorHandling(
         bindValues(
           db.prepare(
             `INSERT INTO trips (
-              id, householdId, vehicleId, trailerId, name, category, status,
-              startDate, endDate, startOdometer, endOdometer, towing, isOffRoad,
-              waypointsJson, notes, version, deletedAt, createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+              id, household_id, vehicle_id, trailer_id, name, category, status,
+              start_date, end_date, start_odometer, end_odometer, distance_km, towing, is_off_road,
+              waypoints_json, external_ref, notes, version, deleted_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-              vehicleId = excluded.vehicleId,
-              trailerId = excluded.trailerId,
+              vehicle_id = excluded.vehicle_id,
+              trailer_id = excluded.trailer_id,
               name = excluded.name,
               category = excluded.category,
               status = excluded.status,
-              startDate = excluded.startDate,
-              endDate = excluded.endDate,
-              startOdometer = excluded.startOdometer,
-              endOdometer = excluded.endOdometer,
+              start_date = excluded.start_date,
+              end_date = excluded.end_date,
+              start_odometer = excluded.start_odometer,
+              end_odometer = excluded.end_odometer,
+              distance_km = excluded.distance_km,
               towing = excluded.towing,
-              isOffRoad = excluded.isOffRoad,
-              waypointsJson = excluded.waypointsJson,
+              is_off_road = excluded.is_off_road,
+              waypoints_json = excluded.waypoints_json,
+              external_ref = excluded.external_ref,
               notes = excluded.notes,
               version = excluded.version,
-              deletedAt = NULL,
-              updatedAt = excluded.updatedAt
-            WHERE trips.householdId = excluded.householdId`
+              deleted_at = NULL,
+              updated_at = excluded.updated_at
+            WHERE trips.household_id = excluded.household_id`
           ),
           t.id,
           householdId,
@@ -332,9 +353,11 @@ export const onRequestPost = withApiErrorHandling(
           endDate ?? null,
           startOdometer ?? null,
           endOdometer ?? null,
+          distanceKmRaw ?? null,
           towing,
           isOffRoad,
           waypointsJson ?? null,
+          externalRef ?? null,
           notes,
           nextVersion,
           createdAt,
@@ -391,14 +414,16 @@ export const onRequestDelete = withApiErrorHandling(
 
     await db.batch([
       bindValues(
-        db.prepare('UPDATE expenses SET tripId = NULL, updatedAt = ? WHERE tripId = ? AND householdId = ?'),
+        db.prepare(
+          'UPDATE expenses SET trip_id = NULL, updated_at = ? WHERE trip_id = ? AND household_id = ?'
+        ),
         now,
         id,
         householdId
       ),
       bindValues(
         db.prepare(
-          'UPDATE trips SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+          'UPDATE trips SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
         ),
         now,
         now,
@@ -407,7 +432,7 @@ export const onRequestDelete = withApiErrorHandling(
       ),
       bindValues(
         db.prepare(
-          "UPDATE attachments SET deletedAt = ? WHERE entityType = 'trip' AND entityId = ? AND householdId = ?"
+          "UPDATE attachments SET deleted_at = ? WHERE entity_type = 'trip' AND entity_id = ? AND household_id = ?"
         ),
         now,
         id,

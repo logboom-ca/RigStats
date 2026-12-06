@@ -146,6 +146,7 @@ export interface Vehicle {
   color: string;
   initialOdometer: number;
   initialOdometerDate?: string; // YYYY-MM-DD baseline anchor
+  initialNights?: number; // Baseline trailer camping nights before RigStats tracking
   purchaseDate?: string; // YYYY-MM-DD acquisition date
   purchasePrice?: number; // Purchase amount paid
   purchaseCurrency?: CurrencyCode; // Defaults to 'CAD'
@@ -213,6 +214,7 @@ export interface Attachment {
   fileName: string;
   mimeType: string;
   byteSize?: number;
+  uploadedBy?: string;
   deletedAt?: string | null;
   createdAt: string;
   syncStatus?: SyncStatus;
@@ -248,7 +250,7 @@ export interface Expense {
   longitude?: number;
   notes: string;
   submittedBy: string;
-  // Fuel / Energy fill-up extension (1:1 fuel_details table)
+  // Fuel / Energy fill-up extension (1:1 fuel_entries table)
   litres?: number; // Canonical litres
   pricePerLitre?: number; // Gross posted pump price per litre in CAD
   pumpDiscountPerLitre?: number; // Per-litre discount (e.g., 0.03 = 3¢/L off)
@@ -422,9 +424,11 @@ export interface Trip {
   endDate?: string; // YYYY-MM-DD
   startOdometer?: number; // km
   endOdometer?: number; // km
+  distanceKm?: number; // Optional manual/override trip distance in km
   towing?: boolean;
   isOffRoad?: boolean;
   waypointsJson?: string; // JSON-encoded TripWaypoint[]
+  externalRef?: string; // Optional external link or booking reference
   notes: string;
   version?: number;
   deletedAt?: string | null;
@@ -992,6 +996,7 @@ export interface VehicleIssue {
   householdId?: string;
   vehicleId: string;
   tripId?: string;
+  checklistRunId?: string;
   title: string;
   category: IssueCategory;
   severity: IssueSeverity;

@@ -15,7 +15,7 @@ import type {
 } from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 10;
+const DB_VERSION = 11;
 export const CURRENT_SYNC_SCHEMA_VERSION = DB_VERSION;
 
 export interface SyncWatermark {
@@ -112,6 +112,7 @@ function openDb(): Promise<IDBDatabase> {
         : db.createObjectStore(STORES.vehicleIssues, { keyPath: 'id' });
       ensureIndex(vehicleIssuesStore, 'vehicleId', 'vehicleId');
       ensureIndex(vehicleIssuesStore, 'status', 'status');
+      ensureIndex(vehicleIssuesStore, 'checklistRunId', 'checklistRunId');
 
       const checklistTemplatesStore = db.objectStoreNames.contains(STORES.checklistTemplates)
         ? tx!.objectStore(STORES.checklistTemplates)

@@ -190,6 +190,7 @@ function appendUpdatedAfter(path: string, updatedAfter?: string): string {
 export interface VerifiedHouseholdInfo {
   householdId: string;
   householdName: string;
+  driverName?: string;
   defaultCurrency?: 'CAD' | 'USD';
   distanceUnit?: 'km' | 'mi';
   volumeUnit?: 'L' | 'gal';
@@ -201,14 +202,21 @@ export interface VerifiedHouseholdInfo {
  * signed session cookie and transparently upgrading legacy SHA-256 hashes to PBKDF2),
  * or validates the active HttpOnly session cookie via GET /api/auth/verify when omitted.
  */
-export async function verifyHouseholdPin(pin?: string): Promise<VerifiedHouseholdInfo> {
+export async function verifyHouseholdPin(
+  pin?: string,
+  driverName?: string
+): Promise<VerifiedHouseholdInfo> {
   const trimmed = (pin || '').trim();
+  const trimmedDriver = (driverName || '').trim().slice(0, 80);
   if (trimmed) {
     const res = await fetch('/api/auth/verify', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: trimmed }),
+      body: JSON.stringify({
+        pin: trimmed,
+        ...(trimmedDriver ? { driverName: trimmedDriver } : {}),
+      }),
     });
     return parseJsonOrThrow<VerifiedHouseholdInfo>(res, '/api/auth/verify');
   }
@@ -372,7 +380,7 @@ export async function deleteTripRemote(pin: string, id: string): Promise<void> {
   await parseJsonOrThrow(res, '/api/trips');
 }
 
-// --- Expenses (joined with fuel_details) ---
+// --- Expenses (joined with fuel_entries) ---
 export async function fetchExpensesRemote(
   pin: string,
   updatedAfter?: string

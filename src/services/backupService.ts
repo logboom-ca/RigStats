@@ -190,20 +190,23 @@ export function buildHouseholdBackupJson(input: {
   return JSON.stringify(payload, null, 2);
 }
 
+interface LegacyFuelExtension {
+  litres?: number;
+  pricePerLitre?: number;
+  pumpDiscountPerLitre?: number;
+  originalVolume?: number;
+  originalVolumeUnit?: Expense['originalVolumeUnit'];
+  fuelGrade?: Expense['fuelGrade'];
+  isFullTank?: boolean;
+  missedFillUp?: boolean;
+  towing?: boolean;
+  isOffRoad?: boolean;
+  trailerId?: string;
+}
+
 interface LegacyExpenseInput extends Partial<Expense> {
-  fuel_details?: {
-    litres?: number;
-    pricePerLitre?: number;
-    pumpDiscountPerLitre?: number;
-    originalVolume?: number;
-    originalVolumeUnit?: Expense['originalVolumeUnit'];
-    fuelGrade?: Expense['fuelGrade'];
-    isFullTank?: boolean;
-    missedFillUp?: boolean;
-    towing?: boolean;
-    isOffRoad?: boolean;
-    trailerId?: string;
-  };
+  fuel_details?: LegacyFuelExtension;
+  fuel_entries?: LegacyFuelExtension;
 }
 
 export function parseAndNormalizeHouseholdBackup(
@@ -276,6 +279,9 @@ export function parseAndNormalizeHouseholdBackup(
         color: v.color || '#87968D',
         initialOdometer: Number(v.initialOdometer) || 0,
         initialOdometerDate: v.initialOdometerDate,
+        ...(typeof v.initialNights === 'number' && Number.isFinite(v.initialNights)
+          ? { initialNights: Math.max(0, Math.round(v.initialNights)) }
+          : {}),
         purchaseDate: v.purchaseDate,
         purchasePrice: typeof v.purchasePrice === 'number' ? v.purchasePrice : undefined,
         purchaseCurrency: v.purchaseCurrency === 'USD' ? 'USD' : 'CAD',
@@ -308,9 +314,15 @@ export function parseAndNormalizeHouseholdBackup(
       endDate: t.endDate,
       startOdometer: typeof t.startOdometer === 'number' ? t.startOdometer : undefined,
       endOdometer: typeof t.endOdometer === 'number' ? t.endOdometer : undefined,
+      ...(typeof t.distanceKm === 'number' && Number.isFinite(t.distanceKm)
+        ? { distanceKm: Math.max(0, Math.round(t.distanceKm)) }
+        : {}),
       towing: Boolean(t.towing),
       isOffRoad: Boolean(t.isOffRoad),
       waypointsJson: t.waypointsJson,
+      ...(typeof t.externalRef === 'string' && t.externalRef.trim()
+        ? { externalRef: t.externalRef.trim() }
+        : {}),
       notes: t.notes || '',
       version: Number(t.version) || 1,
       syncStatus: targetSyncStatus,
@@ -321,7 +333,7 @@ export function parseAndNormalizeHouseholdBackup(
   const migratedExpenses: Expense[] = rawExpenses
     .filter((e) => e && typeof e.vehicleId === 'string' && typeof e.date === 'string')
     .map((e) => {
-      const fd = e.fuel_details;
+      const fd = e.fuel_entries || e.fuel_details;
       const litres =
         typeof e.litres === 'number'
           ? e.litres
@@ -535,6 +547,9 @@ export function parseAndNormalizeHouseholdBackup(
       householdId: targetHouseholdId,
       vehicleId: i.vehicleId!,
       tripId: i.tripId || undefined,
+      ...(typeof i.checklistRunId === 'string' && i.checklistRunId.trim()
+        ? { checklistRunId: i.checklistRunId.trim() }
+        : {}),
       title: i.title!.trim(),
       category: i.category && validCategories.has(i.category) ? i.category : 'mechanical',
       severity: i.severity && validSeverities.has(i.severity) ? i.severity : 'medium',
@@ -573,6 +588,9 @@ export function parseAndNormalizeHouseholdBackup(
       fileName: a.fileName || a.r2Key!.split('/').pop() || 'attachment',
       mimeType: a.mimeType || 'image/jpeg',
       byteSize: typeof a.byteSize === 'number' ? a.byteSize : 0,
+      ...(typeof a.uploadedBy === 'string' && a.uploadedBy.trim()
+        ? { uploadedBy: a.uploadedBy.trim() }
+        : {}),
       createdAt: a.createdAt || now,
       syncStatus: targetSyncStatus,
     }));

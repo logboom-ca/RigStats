@@ -678,7 +678,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error('Enter your Household PIN.');
       }
 
-      const verified = await verifyHouseholdPin(trimmedPin);
+      const verified = await verifyHouseholdPin(trimmedPin, trimmedDriver);
 
       const previousPin = profileRef.current.householdPin.trim();
       const pinChanged = previousPin !== trimmedPin;

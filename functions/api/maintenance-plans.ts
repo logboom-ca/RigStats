@@ -15,26 +15,26 @@ const ENDPOINT = '/api/maintenance-plans';
 
 interface MaintenancePlanRow {
   id: string;
-  householdId: string;
-  vehicleId: string;
-  presetId: string | null;
+  household_id: string;
+  vehicle_id: string;
+  preset_id: string | null;
   title: string;
-  subCategory: string;
-  intervalKm: number | null;
-  intervalMonths: number | null;
-  triggerMode: string | null;
-  lastDoneOdometer: number | null;
-  lastDoneDate: string | null;
-  overrideNextDueOdometer: number | null;
-  overrideNextDueDate: string | null;
-  matchKeywords: string;
+  sub_category: string;
+  interval_km: number | null;
+  interval_months: number | null;
+  trigger_mode: string | null;
+  last_done_odometer: number | null;
+  last_done_date: string | null;
+  override_next_due_odometer: number | null;
+  override_next_due_date: string | null;
+  match_keywords: string;
   notes: string;
-  isEnabled: number;
-  sortOrder: number;
+  is_enabled: number;
+  sort_order: number;
   version: number;
-  deletedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -69,50 +69,50 @@ function parseOptionalNonNegInt(val: unknown, max: number): number | null {
 
 function mapMaintenancePlanRow(row: MaintenancePlanRow) {
   const intervalKm =
-    row.intervalKm !== null && row.intervalKm !== undefined && Number(row.intervalKm) >= 1
-      ? Math.round(Number(row.intervalKm))
+    row.interval_km !== null && row.interval_km !== undefined && Number(row.interval_km) >= 1
+      ? Math.round(Number(row.interval_km))
       : null;
   const intervalMonths =
-    row.intervalMonths !== null &&
-    row.intervalMonths !== undefined &&
-    Number(row.intervalMonths) >= 1
-      ? Math.round(Number(row.intervalMonths))
+    row.interval_months !== null &&
+    row.interval_months !== undefined &&
+    Number(row.interval_months) >= 1
+      ? Math.round(Number(row.interval_months))
       : null;
-  const triggerMode = normalizeTriggerMode(row.triggerMode, intervalKm, intervalMonths);
+  const triggerMode = normalizeTriggerMode(row.trigger_mode, intervalKm, intervalMonths);
 
   return {
     id: row.id,
-    householdId: row.householdId,
-    vehicleId: row.vehicleId,
-    ...(row.presetId ? { presetId: row.presetId } : {}),
+    householdId: row.household_id,
+    vehicleId: row.vehicle_id,
+    ...(row.preset_id ? { presetId: row.preset_id } : {}),
     title: row.title,
-    subCategory: row.subCategory || 'Scheduled Service',
+    subCategory: row.sub_category || 'Scheduled Service',
     ...(intervalKm !== null ? { intervalKm } : {}),
     ...(intervalMonths !== null ? { intervalMonths } : {}),
     triggerMode,
-    ...(row.lastDoneOdometer !== null &&
-    row.lastDoneOdometer !== undefined &&
-    Number(row.lastDoneOdometer) >= 0
-      ? { lastDoneOdometer: Math.round(Number(row.lastDoneOdometer)) }
+    ...(row.last_done_odometer !== null &&
+    row.last_done_odometer !== undefined &&
+    Number(row.last_done_odometer) >= 0
+      ? { lastDoneOdometer: Math.round(Number(row.last_done_odometer)) }
       : {}),
-    ...(row.lastDoneDate && ISO_DATE_RE.test(row.lastDoneDate)
-      ? { lastDoneDate: row.lastDoneDate }
+    ...(row.last_done_date && ISO_DATE_RE.test(row.last_done_date)
+      ? { lastDoneDate: row.last_done_date }
       : {}),
-    ...(row.overrideNextDueOdometer !== null &&
-    row.overrideNextDueOdometer !== undefined &&
-    Number(row.overrideNextDueOdometer) >= 1
-      ? { overrideNextDueOdometer: Math.round(Number(row.overrideNextDueOdometer)) }
+    ...(row.override_next_due_odometer !== null &&
+    row.override_next_due_odometer !== undefined &&
+    Number(row.override_next_due_odometer) >= 1
+      ? { overrideNextDueOdometer: Math.round(Number(row.override_next_due_odometer)) }
       : {}),
-    ...(row.overrideNextDueDate && ISO_DATE_RE.test(row.overrideNextDueDate)
-      ? { overrideNextDueDate: row.overrideNextDueDate }
+    ...(row.override_next_due_date && ISO_DATE_RE.test(row.override_next_due_date)
+      ? { overrideNextDueDate: row.override_next_due_date }
       : {}),
-    matchKeywords: row.matchKeywords || '',
+    matchKeywords: row.match_keywords || '',
     notes: row.notes || '',
-    isEnabled: Number(row.isEnabled) !== 0,
-    sortOrder: Math.round(Number(row.sortOrder) || 0),
+    isEnabled: Number(row.is_enabled) !== 0,
+    sortOrder: Math.round(Number(row.sort_order) || 0),
     version: Math.max(1, Math.round(Number(row.version) || 1)),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     syncStatus: 'synced' as const,
   };
 }
@@ -141,14 +141,16 @@ export const onRequestGet = withApiErrorHandling(
     const stmt = updatedAfterCheck.value
       ? bindValues(
           db.prepare(
-            'SELECT * FROM maintenance_plans WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY sortOrder ASC, title ASC'
+            'SELECT * FROM maintenance_plans WHERE household_id = ? AND (updated_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY sort_order ASC, title ASC'
           ),
           auth.household.householdId,
           updatedAfterCheck.value,
           updatedAfterCheck.value
         )
       : bindValues(
-          db.prepare('SELECT * FROM maintenance_plans WHERE householdId = ? ORDER BY sortOrder ASC, title ASC'),
+          db.prepare(
+            'SELECT * FROM maintenance_plans WHERE household_id = ? ORDER BY sort_order ASC, title ASC'
+          ),
           auth.household.householdId
         );
 
@@ -158,7 +160,7 @@ export const onRequestGet = withApiErrorHandling(
     const deletedIds: string[] = [];
 
     for (const row of results || []) {
-      if (row.deletedAt) deletedIds.push(row.id);
+      if (row.deleted_at) deletedIds.push(row.id);
       else records.push(mapMaintenancePlanRow(row));
     }
 
@@ -208,7 +210,7 @@ export const onRequestPost = withApiErrorHandling(
     const now = new Date().toISOString();
 
     const existingRes = await bindValues(
-      db.prepare('SELECT * FROM maintenance_plans WHERE householdId = ?'),
+      db.prepare('SELECT * FROM maintenance_plans WHERE household_id = ?'),
       householdId
     ).all<MaintenancePlanRow>();
     const existingById = new Map<string, MaintenancePlanRow>();
@@ -250,7 +252,7 @@ export const onRequestPost = withApiErrorHandling(
 
       const existing = existingById.get(r.id);
       const clientVersion = Math.max(1, Math.round(Number(r.version) || 1));
-      if (existing && !existing.deletedAt && !forceOverwrite.has(r.id)) {
+      if (existing && !existing.deleted_at && !forceOverwrite.has(r.id)) {
         const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
         if (clientVersion < serverVersion) {
           conflicts.push({
@@ -304,7 +306,7 @@ export const onRequestPost = withApiErrorHandling(
           : null;
       const matchKeywords = String(r.matchKeywords || '').trim().slice(0, 240);
       const notes = String(r.notes || '').trim().slice(0, 500);
-      const isEnabled = r.isEnabled === false || r.isEnabled === 0 ? 0 : 1;
+      const isEnabled: 0 | 1 = r.isEnabled === false || r.isEnabled === 0 ? 0 : 1;
       const sortOrder = Math.max(0, Math.min(999, Math.round(Number(r.sortOrder) || 0)));
       const createdAt = typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now;
       const updatedAt = typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : now;
@@ -313,31 +315,31 @@ export const onRequestPost = withApiErrorHandling(
         bindValues(
           db.prepare(
             `INSERT INTO maintenance_plans (
-              id, householdId, vehicleId, presetId, title, subCategory,
-              intervalKm, intervalMonths, triggerMode, lastDoneOdometer, lastDoneDate,
-              overrideNextDueOdometer, overrideNextDueDate,
-              matchKeywords, notes, isEnabled, sortOrder, version, deletedAt, createdAt, updatedAt
+              id, household_id, vehicle_id, preset_id, title, sub_category,
+              interval_km, interval_months, trigger_mode, last_done_odometer, last_done_date,
+              override_next_due_odometer, override_next_due_date,
+              match_keywords, notes, is_enabled, sort_order, version, deleted_at, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-              vehicleId = excluded.vehicleId,
-              presetId = excluded.presetId,
+              vehicle_id = excluded.vehicle_id,
+              preset_id = excluded.preset_id,
               title = excluded.title,
-              subCategory = excluded.subCategory,
-              intervalKm = excluded.intervalKm,
-              intervalMonths = excluded.intervalMonths,
-              triggerMode = excluded.triggerMode,
-              lastDoneOdometer = excluded.lastDoneOdometer,
-              lastDoneDate = excluded.lastDoneDate,
-              overrideNextDueOdometer = excluded.overrideNextDueOdometer,
-              overrideNextDueDate = excluded.overrideNextDueDate,
-              matchKeywords = excluded.matchKeywords,
+              sub_category = excluded.sub_category,
+              interval_km = excluded.interval_km,
+              interval_months = excluded.interval_months,
+              trigger_mode = excluded.trigger_mode,
+              last_done_odometer = excluded.last_done_odometer,
+              last_done_date = excluded.last_done_date,
+              override_next_due_odometer = excluded.override_next_due_odometer,
+              override_next_due_date = excluded.override_next_due_date,
+              match_keywords = excluded.match_keywords,
               notes = excluded.notes,
-              isEnabled = excluded.isEnabled,
-              sortOrder = excluded.sortOrder,
+              is_enabled = excluded.is_enabled,
+              sort_order = excluded.sort_order,
               version = excluded.version,
-              deletedAt = NULL,
-              updatedAt = excluded.updatedAt
-            WHERE maintenance_plans.householdId = excluded.householdId`
+              deleted_at = NULL,
+              updated_at = excluded.updated_at
+            WHERE maintenance_plans.household_id = excluded.household_id`
           ),
           r.id,
           householdId,
@@ -409,7 +411,7 @@ export const onRequestDelete = withApiErrorHandling(
     const now = new Date().toISOString();
     await bindValues(
       db.prepare(
-        'UPDATE maintenance_plans SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+        'UPDATE maintenance_plans SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
       ),
       now,
       now,

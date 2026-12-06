@@ -21,15 +21,17 @@ const ENDPOINT = '/api/receipts';
 
 interface AttachmentRow {
   id: string;
-  householdId: string;
-  entityType: string;
-  entityId: string;
-  r2Key: string;
-  fileName: string;
-  mimeType: string;
-  byteSize: number | null;
-  deletedAt: string | null;
-  createdAt: string;
+  household_id: string;
+  entity_type: string;
+  entity_id: string;
+  r2_key: string;
+  file_name: string;
+  mime_type: string;
+  byte_size: number | null;
+  uploaded_by: string | null;
+  deleted_at: string | null;
+  r2_purged_at: string | null;
+  created_at: string;
 }
 
 const VALID_ENTITY_TYPES = new Set([
@@ -55,16 +57,17 @@ const MULTIPART_OVERHEAD_BYTES = 512 * 1024; // 512 KB allowance for multipart b
 function mapAttachmentRow(row: AttachmentRow) {
   return {
     id: row.id,
-    householdId: row.householdId,
-    entityType: row.entityType,
-    entityId: row.entityId,
-    r2Key: row.r2Key,
-    fileName: row.fileName,
-    mimeType: row.mimeType,
-    ...(row.byteSize !== null && row.byteSize !== undefined
-      ? { byteSize: Number(row.byteSize) }
+    householdId: row.household_id,
+    entityType: row.entity_type,
+    entityId: row.entity_id,
+    r2Key: row.r2_key,
+    fileName: row.file_name,
+    mimeType: row.mime_type,
+    ...(row.byte_size !== null && row.byte_size !== undefined
+      ? { byteSize: Number(row.byte_size) }
       : {}),
-    createdAt: row.createdAt,
+    ...(row.uploaded_by ? { uploadedBy: row.uploaded_by } : {}),
+    createdAt: row.created_at,
     syncStatus: 'synced' as const,
   };
 }
@@ -117,6 +120,7 @@ export const onRequestPost = withApiErrorHandling(
     const entityId = String(formData.get('entityId') || formData.get('expenseId') || '').trim();
     const rawDate = formData.get('date');
     const rawAttachmentId = formData.get('attachmentId');
+    const rawUploadedBy = formData.get('uploadedBy');
 
     if (!file || !(file instanceof File)) {
       return jsonResponse(
@@ -178,7 +182,9 @@ export const onRequestPost = withApiErrorHandling(
     const householdId = auth.household.householdId;
     const parentTable = ENTITY_TABLE_MAP[rawEntityType];
     const parentExists = await bindValues(
-      db.prepare(`SELECT id FROM ${parentTable} WHERE id = ? AND householdId = ? AND deletedAt IS NULL`),
+      db.prepare(
+        `SELECT id FROM ${parentTable} WHERE id = ? AND household_id = ? AND deleted_at IS NULL`
+      ),
       entityId,
       householdId
     ).first<{ id: string }>();
@@ -201,6 +207,10 @@ export const onRequestPost = withApiErrorHandling(
     const normalizedMime = validation.normalizedMime;
     const safeFileName = sanitizeFilename(file.name, validation.ext);
     const contentDisposition = buildContentDisposition(normalizedMime, safeFileName);
+    const uploadedBy =
+      (typeof rawUploadedBy === 'string' && rawUploadedBy.trim()
+        ? rawUploadedBy.trim().slice(0, 80)
+        : auth.household.driverName || 'Driver') || 'Driver';
     const now = new Date().toISOString();
 
     await bucket.put(r2Key, file.stream(), {
@@ -213,16 +223,18 @@ export const onRequestPost = withApiErrorHandling(
     await bindValues(
       db.prepare(
         `INSERT INTO attachments (
-          id, householdId, entityType, entityId, r2Key, fileName, mimeType, byteSize, deletedAt, r2PurgedAt, createdAt
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+          id, household_id, entity_type, entity_id, r2_key, file_name, mime_type,
+          byte_size, uploaded_by, deleted_at, r2_purged_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
         ON CONFLICT(id) DO UPDATE SET
-          r2Key = excluded.r2Key,
-          fileName = excluded.fileName,
-          mimeType = excluded.mimeType,
-          byteSize = excluded.byteSize,
-          deletedAt = NULL,
-          r2PurgedAt = NULL
-        WHERE attachments.householdId = excluded.householdId`
+          r2_key = excluded.r2_key,
+          file_name = excluded.file_name,
+          mime_type = excluded.mime_type,
+          byte_size = excluded.byte_size,
+          uploaded_by = excluded.uploaded_by,
+          deleted_at = NULL,
+          r2_purged_at = NULL
+        WHERE attachments.household_id = excluded.household_id`
       ),
       attachmentId,
       householdId,
@@ -232,6 +244,7 @@ export const onRequestPost = withApiErrorHandling(
       safeFileName,
       normalizedMime,
       file.size ?? null,
+      uploadedBy,
       now
     ).run();
 
@@ -244,6 +257,7 @@ export const onRequestPost = withApiErrorHandling(
       fileName: safeFileName,
       mimeType: normalizedMime,
       byteSize: file.size,
+      uploadedBy,
       createdAt: now,
       syncStatus: 'synced' as const,
     };
@@ -282,21 +296,21 @@ export const onRequestGet = withApiErrorHandling(
 
       const entityType = url.searchParams.get('entityType');
       const entityId = url.searchParams.get('entityId');
-      let query = 'SELECT * FROM attachments WHERE householdId = ?';
+      let query = 'SELECT * FROM attachments WHERE household_id = ?';
       const bindings: unknown[] = [householdId];
       if (entityType && VALID_ENTITY_TYPES.has(entityType)) {
-        query += ' AND entityType = ?';
+        query += ' AND entity_type = ?';
         bindings.push(entityType);
       }
       if (entityId && isValidId(entityId)) {
-        query += ' AND entityId = ?';
+        query += ' AND entity_id = ?';
         bindings.push(entityId);
       }
       if (updatedAfterCheck.value) {
-        query += ' AND (createdAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?))';
+        query += ' AND (created_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?))';
         bindings.push(updatedAfterCheck.value, updatedAfterCheck.value);
       }
-      query += ' ORDER BY createdAt DESC';
+      query += ' ORDER BY created_at DESC';
 
       const serverTime = new Date().toISOString();
       const { results } = await bindValues(db.prepare(query), ...bindings).all<AttachmentRow>();
@@ -304,7 +318,7 @@ export const onRequestGet = withApiErrorHandling(
       const records = [];
       const deletedIds: string[] = [];
       for (const row of results || []) {
-        if (row.deletedAt) deletedIds.push(row.id);
+        if (row.deleted_at) deletedIds.push(row.id);
         else records.push(mapAttachmentRow(row));
       }
       return jsonResponse({ records, deletedIds, serverTime });
@@ -320,14 +334,16 @@ export const onRequestGet = withApiErrorHandling(
     let row: AttachmentRow | null = null;
     if (attachmentId && isValidId(attachmentId)) {
       row = await bindValues(
-        db.prepare('SELECT * FROM attachments WHERE id = ? AND householdId = ? AND deletedAt IS NULL'),
+        db.prepare(
+          'SELECT * FROM attachments WHERE id = ? AND household_id = ? AND deleted_at IS NULL'
+        ),
         attachmentId,
         householdId
       ).first<AttachmentRow>();
     } else if (expenseId && isValidId(expenseId)) {
       row = await bindValues(
         db.prepare(
-          "SELECT * FROM attachments WHERE entityType = 'expense' AND entityId = ? AND householdId = ? AND deletedAt IS NULL ORDER BY createdAt DESC LIMIT 1"
+          "SELECT * FROM attachments WHERE entity_type = 'expense' AND entity_id = ? AND household_id = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 1"
         ),
         expenseId,
         householdId
@@ -344,14 +360,14 @@ export const onRequestGet = withApiErrorHandling(
     }
 
     const expectedPrefix = `receipts/${householdId}/`;
-    if (!row?.r2Key || !row.r2Key.startsWith(expectedPrefix)) {
+    if (!row?.r2_key || !row.r2_key.startsWith(expectedPrefix)) {
       return jsonResponse(
         { error: 'Attachment not found for this household.', code: 'NOT_FOUND', endpoint: ENDPOINT },
         404
       );
     }
 
-    const object = await bucket.get(row.r2Key);
+    const object = await bucket.get(row.r2_key);
     if (!object) {
       return jsonResponse(
         { error: 'Attachment file missing from storage.', code: 'STORAGE_NOT_FOUND', endpoint: ENDPOINT },
@@ -360,8 +376,8 @@ export const onRequestGet = withApiErrorHandling(
     }
 
     const contentType =
-      row.mimeType || object.httpMetadata?.contentType || 'application/octet-stream';
-    const safeFileName = sanitizeFilename(row.fileName, 'bin');
+      row.mime_type || object.httpMetadata?.contentType || 'application/octet-stream';
+    const safeFileName = sanitizeFilename(row.file_name, 'bin');
     const contentDisposition = buildContentDisposition(contentType, safeFileName);
 
     return new Response(object.body, {
@@ -410,30 +426,30 @@ export const onRequestDelete = withApiErrorHandling(
     const now = new Date().toISOString();
 
     const existing = await bindValues(
-      db.prepare('SELECT r2Key FROM attachments WHERE id = ? AND householdId = ?'),
+      db.prepare('SELECT r2_key FROM attachments WHERE id = ? AND household_id = ?'),
       id,
       householdId
-    ).first<{ r2Key: string | null }>();
+    ).first<{ r2_key: string | null }>();
 
     let purgedAt: string | null = null;
     const expectedPrefix = `receipts/${householdId}/`;
     if (
-      existing?.r2Key &&
-      existing.r2Key.startsWith(expectedPrefix) &&
+      existing?.r2_key &&
+      existing.r2_key.startsWith(expectedPrefix) &&
       context.env?.RECEIPTS_BUCKET &&
       typeof context.env.RECEIPTS_BUCKET.delete === 'function'
     ) {
       try {
-        await context.env.RECEIPTS_BUCKET.delete(existing.r2Key);
+        await context.env.RECEIPTS_BUCKET.delete(existing.r2_key);
         purgedAt = now;
       } catch {
-        // Best-effort R2 purge; r2PurgedAt stays NULL so a future sweep can retry
+        // Best-effort R2 purge; r2_purged_at stays NULL so a future sweep can retry
       }
     }
 
     await bindValues(
       db.prepare(
-        'UPDATE attachments SET deletedAt = ?, r2PurgedAt = COALESCE(?, r2PurgedAt) WHERE id = ? AND householdId = ?'
+        'UPDATE attachments SET deleted_at = ?, r2_purged_at = COALESCE(?, r2_purged_at) WHERE id = ? AND household_id = ?'
       ),
       now,
       purgedAt ?? null,

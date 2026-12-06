@@ -36,11 +36,23 @@ export const onRequestPost = withApiErrorHandling(
     }
 
     let rawPin = context.request.headers.get('X-Household-Pin')?.trim() || '';
-    if (!rawPin) {
-      const parsed = await parseJsonBody<{ pin?: unknown }>(context.request, ENDPOINT);
-      if ('data' in parsed && typeof parsed.data.pin === 'string') {
-        rawPin = parsed.data.pin.trim();
-      } else if ('response' in parsed) {
+    let driverName = context.request.headers.get('X-Driver-Name')?.trim().slice(0, 80) || '';
+    const hasJsonContentType =
+      context.request.headers.get('Content-Type')?.toLowerCase().includes('application/json') ||
+      !rawPin;
+    if (hasJsonContentType) {
+      const parsed = await parseJsonBody<{ pin?: unknown; driverName?: unknown }>(
+        context.request,
+        ENDPOINT
+      );
+      if ('data' in parsed) {
+        if (!rawPin && typeof parsed.data.pin === 'string') {
+          rawPin = parsed.data.pin.trim();
+        }
+        if (typeof parsed.data.driverName === 'string' && parsed.data.driverName.trim()) {
+          driverName = parsed.data.driverName.trim().slice(0, 80);
+        }
+      } else if (!rawPin && 'response' in parsed) {
         return parsed.response;
       }
     }
@@ -52,7 +64,7 @@ export const onRequestPost = withApiErrorHandling(
       );
     }
 
-    const household = await verifyPinAndAutoUpgrade(rawPin, context.env);
+    const household = await verifyPinAndAutoUpgrade(rawPin, context.env, driverName || undefined);
     if (!household) {
       const failure = authRateLimiter.recordFailure(clientIp);
       if (failure.blocked) {
@@ -77,13 +89,15 @@ export const onRequestPost = withApiErrorHandling(
     const setCookie = await createSessionCookieHeader(
       household.householdId,
       context.env,
-      context.request
+      context.request,
+      household.driverName
     );
 
     return jsonResponse(
       {
         householdId: household.householdId,
         householdName: household.householdName,
+        ...(household.driverName ? { driverName: household.driverName } : {}),
         defaultCurrency: household.defaultCurrency,
         distanceUnit: household.distanceUnit,
         volumeUnit: household.volumeUnit,
@@ -149,7 +163,8 @@ export const onRequestGet = withApiErrorHandling(
       extraHeaders['Set-Cookie'] = await createSessionCookieHeader(
         auth.household.householdId,
         context.env,
-        context.request
+        context.request,
+        auth.household.driverName
       );
     }
 
@@ -157,6 +172,7 @@ export const onRequestGet = withApiErrorHandling(
       {
         householdId: auth.household.householdId,
         householdName: auth.household.householdName,
+        ...(auth.household.driverName ? { driverName: auth.household.driverName } : {}),
         defaultCurrency: auth.household.defaultCurrency,
         distanceUnit: auth.household.distanceUnit,
         volumeUnit: auth.household.volumeUnit,
@@ -182,6 +198,7 @@ export const onRequestPatch = withApiErrorHandling(
       defaultCurrency?: unknown;
       distanceUnit?: unknown;
       volumeUnit?: unknown;
+      driverName?: unknown;
     }>(context.request, ENDPOINT);
     if ('response' in parsed) return parsed.response;
     const body = parsed.data;
@@ -204,11 +221,15 @@ export const onRequestPatch = withApiErrorHandling(
         : body.volumeUnit === 'L'
         ? 'L'
         : auth.household.volumeUnit;
+    const nextDriverName =
+      typeof body.driverName === 'string' && body.driverName.trim()
+        ? body.driverName.trim().slice(0, 80)
+        : auth.household.driverName;
     const now = new Date().toISOString();
 
     await bindValues(
       db.prepare(
-        'UPDATE households SET defaultCurrency = ?, distanceUnit = ?, volumeUnit = ?, updatedAt = ? WHERE id = ?'
+        'UPDATE households SET default_currency = ?, distance_unit = ?, volume_unit = ?, updated_at = ? WHERE id = ?'
       ),
       defaultCurrency ?? 'CAD',
       distanceUnit ?? 'km',
@@ -217,13 +238,28 @@ export const onRequestPatch = withApiErrorHandling(
       auth.household.householdId
     ).run();
 
-    return jsonResponse({
-      householdId: auth.household.householdId,
-      householdName: auth.household.householdName,
-      defaultCurrency,
-      distanceUnit,
-      volumeUnit,
-      updatedAt: now,
-    });
+    const extraHeaders: Record<string, string> = {};
+    if (typeof body.driverName === 'string' && body.driverName.trim()) {
+      extraHeaders['Set-Cookie'] = await createSessionCookieHeader(
+        auth.household.householdId,
+        context.env,
+        context.request,
+        nextDriverName
+      );
+    }
+
+    return jsonResponse(
+      {
+        householdId: auth.household.householdId,
+        householdName: auth.household.householdName,
+        ...(nextDriverName ? { driverName: nextDriverName } : {}),
+        defaultCurrency,
+        distanceUnit,
+        volumeUnit,
+        updatedAt: now,
+      },
+      200,
+      extraHeaders
+    );
   }
 );

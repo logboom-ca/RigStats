@@ -15,39 +15,39 @@ const ENDPOINT = '/api/checklists';
 
 interface ChecklistTemplateRow {
   id: string;
-  householdId: string;
-  vehicleId: string | null;
+  household_id: string;
+  vehicle_id: string | null;
   title: string;
   category: string;
-  assetScope: string;
-  intervalMonths: number | null;
-  intervalKm: number | null;
-  dueMonth: number | null;
-  itemsJson: string;
-  isPreset: number;
+  asset_scope: string;
+  interval_months: number | null;
+  interval_km: number | null;
+  due_month: number | null;
+  items_json: string;
+  is_preset: number;
   version: number;
-  deletedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 interface ChecklistRunRow {
   id: string;
-  householdId: string;
-  templateId: string;
-  vehicleId: string;
+  household_id: string;
+  template_id: string;
+  vehicle_id: string;
   title: string;
   status: string;
-  startedDate: string;
-  completedDate: string | null;
+  started_date: string;
+  completed_date: string | null;
   odometer: number | null;
-  resultsJson: string;
+  results_json: string;
   notes: string;
-  completedBy: string;
+  submitted_by: string;
   version: number;
-  deletedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -162,28 +162,30 @@ function sanitizeResultsJson(raw: unknown): string {
 function mapTemplateRow(row: ChecklistTemplateRow) {
   return {
     id: row.id,
-    householdId: row.householdId,
-    ...(row.vehicleId ? { vehicleId: row.vehicleId } : {}),
+    householdId: row.household_id,
+    ...(row.vehicle_id ? { vehicleId: row.vehicle_id } : {}),
     title: row.title,
     category: VALID_CATEGORIES.has(row.category) ? row.category : 'seasonal',
-    assetScope: VALID_ASSET_SCOPES.has(row.assetScope) ? row.assetScope : 'all',
-    ...(row.intervalMonths !== null && row.intervalMonths !== undefined && Number(row.intervalMonths) >= 1
-      ? { intervalMonths: Math.round(Number(row.intervalMonths)) }
+    assetScope: VALID_ASSET_SCOPES.has(row.asset_scope) ? row.asset_scope : 'all',
+    ...(row.interval_months !== null &&
+    row.interval_months !== undefined &&
+    Number(row.interval_months) >= 1
+      ? { intervalMonths: Math.round(Number(row.interval_months)) }
       : {}),
-    ...(row.intervalKm !== null && row.intervalKm !== undefined && Number(row.intervalKm) >= 1
-      ? { intervalKm: Math.round(Number(row.intervalKm)) }
+    ...(row.interval_km !== null && row.interval_km !== undefined && Number(row.interval_km) >= 1
+      ? { intervalKm: Math.round(Number(row.interval_km)) }
       : {}),
-    ...(row.dueMonth !== null &&
-    row.dueMonth !== undefined &&
-    Number(row.dueMonth) >= 1 &&
-    Number(row.dueMonth) <= 12
-      ? { dueMonth: Math.round(Number(row.dueMonth)) }
+    ...(row.due_month !== null &&
+    row.due_month !== undefined &&
+    Number(row.due_month) >= 1 &&
+    Number(row.due_month) <= 12
+      ? { dueMonth: Math.round(Number(row.due_month)) }
       : {}),
-    itemsJson: row.itemsJson || '[]',
-    isPreset: row.isPreset === 1,
+    itemsJson: row.items_json || '[]',
+    isPreset: row.is_preset === 1,
     version: Math.max(1, Math.round(Number(row.version) || 1)),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     syncStatus: 'synced' as const,
   };
 }
@@ -191,24 +193,24 @@ function mapTemplateRow(row: ChecklistTemplateRow) {
 function mapRunRow(row: ChecklistRunRow) {
   return {
     id: row.id,
-    householdId: row.householdId,
-    templateId: row.templateId,
-    vehicleId: row.vehicleId,
+    householdId: row.household_id,
+    templateId: row.template_id,
+    vehicleId: row.vehicle_id,
     title: row.title,
     status: VALID_RUN_STATUSES.has(row.status) ? row.status : 'in_progress',
-    startedDate: row.startedDate,
-    ...(row.completedDate && ISO_DATE_RE.test(row.completedDate)
-      ? { completedDate: row.completedDate }
+    startedDate: row.started_date,
+    ...(row.completed_date && ISO_DATE_RE.test(row.completed_date)
+      ? { completedDate: row.completed_date }
       : {}),
     ...(row.odometer !== null && row.odometer !== undefined && Number(row.odometer) >= 0
       ? { odometer: Math.round(Number(row.odometer)) }
       : {}),
-    resultsJson: row.resultsJson || '[]',
+    resultsJson: row.results_json || '[]',
     notes: row.notes || '',
-    completedBy: row.completedBy || 'Driver',
+    completedBy: row.submitted_by || 'Driver',
     version: Math.max(1, Math.round(Number(row.version) || 1)),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     syncStatus: 'synced' as const,
   };
 }
@@ -241,20 +243,20 @@ export const onRequestGet = withApiErrorHandling(
       after
         ? bindValues(
             db.prepare(
-              'SELECT * FROM checklist_templates WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY title ASC'
+              'SELECT * FROM checklist_templates WHERE household_id = ? AND (updated_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY title ASC'
             ),
             householdId,
             after,
             after
           ).all<ChecklistTemplateRow>()
         : bindValues(
-            db.prepare('SELECT * FROM checklist_templates WHERE householdId = ? ORDER BY title ASC'),
+            db.prepare('SELECT * FROM checklist_templates WHERE household_id = ? ORDER BY title ASC'),
             householdId
           ).all<ChecklistTemplateRow>(),
       after
         ? bindValues(
             db.prepare(
-              'SELECT * FROM checklist_runs WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY startedDate DESC, createdAt DESC'
+              'SELECT * FROM checklist_runs WHERE household_id = ? AND (updated_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY started_date DESC, created_at DESC'
             ),
             householdId,
             after,
@@ -262,7 +264,7 @@ export const onRequestGet = withApiErrorHandling(
           ).all<ChecklistRunRow>()
         : bindValues(
             db.prepare(
-              'SELECT * FROM checklist_runs WHERE householdId = ? ORDER BY startedDate DESC, createdAt DESC'
+              'SELECT * FROM checklist_runs WHERE household_id = ? ORDER BY started_date DESC, created_at DESC'
             ),
             householdId
           ).all<ChecklistRunRow>(),
@@ -271,14 +273,14 @@ export const onRequestGet = withApiErrorHandling(
     const templates = [];
     const deletedTemplateIds: string[] = [];
     for (const row of tplRes.results || []) {
-      if (row.deletedAt) deletedTemplateIds.push(row.id);
+      if (row.deleted_at) deletedTemplateIds.push(row.id);
       else templates.push(mapTemplateRow(row));
     }
 
     const runs = [];
     const deletedRunIds: string[] = [];
     for (const row of runRes.results || []) {
-      if (row.deletedAt) deletedRunIds.push(row.id);
+      if (row.deleted_at) deletedRunIds.push(row.id);
       else runs.push(mapRunRow(row));
     }
 
@@ -334,19 +336,20 @@ export const onRequestPost = withApiErrorHandling(
     );
 
     const householdId = auth.household.householdId;
+    const defaultDriver = auth.household.driverName || 'Driver';
     const now = new Date().toISOString();
 
     const [existingTplsRes, existingRunsRes, vehiclesRes] = await Promise.all([
       bindValues(
-        db.prepare('SELECT * FROM checklist_templates WHERE householdId = ?'),
+        db.prepare('SELECT * FROM checklist_templates WHERE household_id = ?'),
         householdId
       ).all<ChecklistTemplateRow>(),
       bindValues(
-        db.prepare('SELECT * FROM checklist_runs WHERE householdId = ?'),
+        db.prepare('SELECT * FROM checklist_runs WHERE household_id = ?'),
         householdId
       ).all<ChecklistRunRow>(),
       bindValues(
-        db.prepare('SELECT id FROM vehicles WHERE householdId = ?'),
+        db.prepare('SELECT id FROM vehicles WHERE household_id = ?'),
         householdId
       ).all<{ id: string }>(),
     ]);
@@ -396,7 +399,7 @@ export const onRequestPost = withApiErrorHandling(
 
       const existing = existingTplById.get(t.id);
       const clientVersion = Math.max(1, Math.round(Number(t.version) || 1));
-      if (existing && !existing.deletedAt && !forceOverwrite.has(t.id)) {
+      if (existing && !existing.deleted_at && !forceOverwrite.has(t.id)) {
         const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
         if (clientVersion < serverVersion) {
           conflicts.push({
@@ -415,7 +418,6 @@ export const onRequestPost = withApiErrorHandling(
         ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
         : 1;
 
-      // Clear vehicleId cleanly if the vehicle is not in this household (matches ON DELETE SET NULL)
       const rawVehicleId = isValidId(t.vehicleId) ? t.vehicleId : null;
       const vehicleId = rawVehicleId && householdVehicleIds.has(rawVehicleId) ? rawVehicleId : null;
       const category = VALID_CATEGORIES.has(String(t.category)) ? String(t.category) : 'seasonal';
@@ -424,7 +426,7 @@ export const onRequestPost = withApiErrorHandling(
       const intervalKm = parseOptionalIntRange(t.intervalKm, 100, 1_000_000);
       const dueMonth = parseOptionalIntRange(t.dueMonth, 1, 12);
       const itemsJson = sanitizeItemsJson(t.itemsJson);
-      const isPreset = t.isPreset === true || t.isPreset === 1 ? 1 : 0;
+      const isPreset: 0 | 1 = t.isPreset === true || t.isPreset === 1 ? 1 : 0;
       const createdAt = typeof t.createdAt === 'string' && t.createdAt ? t.createdAt : now;
       const updatedAt = typeof t.updatedAt === 'string' && t.updatedAt ? t.updatedAt : now;
 
@@ -432,24 +434,24 @@ export const onRequestPost = withApiErrorHandling(
         bindValues(
           db.prepare(
             `INSERT INTO checklist_templates (
-              id, householdId, vehicleId, title, category, assetScope,
-              intervalMonths, intervalKm, dueMonth, itemsJson, isPreset,
-              version, deletedAt, createdAt, updatedAt
+              id, household_id, vehicle_id, title, category, asset_scope,
+              interval_months, interval_km, due_month, items_json, is_preset,
+              version, deleted_at, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-              vehicleId = excluded.vehicleId,
+              vehicle_id = excluded.vehicle_id,
               title = excluded.title,
               category = excluded.category,
-              assetScope = excluded.assetScope,
-              intervalMonths = excluded.intervalMonths,
-              intervalKm = excluded.intervalKm,
-              dueMonth = excluded.dueMonth,
-              itemsJson = excluded.itemsJson,
-              isPreset = excluded.isPreset,
+              asset_scope = excluded.asset_scope,
+              interval_months = excluded.interval_months,
+              interval_km = excluded.interval_km,
+              due_month = excluded.due_month,
+              items_json = excluded.items_json,
+              is_preset = excluded.is_preset,
               version = excluded.version,
-              deletedAt = NULL,
-              updatedAt = excluded.updatedAt
-            WHERE checklist_templates.householdId = excluded.householdId`
+              deleted_at = NULL,
+              updated_at = excluded.updated_at
+            WHERE checklist_templates.household_id = excluded.household_id`
           ),
           t.id,
           householdId,
@@ -534,7 +536,7 @@ export const onRequestPost = withApiErrorHandling(
 
       const existing = existingRunById.get(r.id);
       const clientVersion = Math.max(1, Math.round(Number(r.version) || 1));
-      if (existing && !existing.deletedAt && !forceOverwrite.has(r.id)) {
+      if (existing && !existing.deleted_at && !forceOverwrite.has(r.id)) {
         const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
         if (clientVersion < serverVersion) {
           conflicts.push({
@@ -563,7 +565,9 @@ export const onRequestPost = withApiErrorHandling(
       const odometer = parseOptionalIntRange(r.odometer, 0, 10_000_000);
       const resultsJson = sanitizeResultsJson(r.resultsJson);
       const notes = String(r.notes || '').trim().slice(0, 4000);
-      const completedBy = String(r.completedBy || 'Driver').trim().slice(0, 80) || 'Driver';
+      const submittedBy =
+        String(r.completedBy || r.submittedBy || defaultDriver).trim().slice(0, 80) ||
+        defaultDriver;
       const createdAt = typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now;
       const updatedAt = typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : now;
 
@@ -571,25 +575,25 @@ export const onRequestPost = withApiErrorHandling(
         bindValues(
           db.prepare(
             `INSERT INTO checklist_runs (
-              id, householdId, templateId, vehicleId, title, status,
-              startedDate, completedDate, odometer, resultsJson, notes, completedBy,
-              version, deletedAt, createdAt, updatedAt
+              id, household_id, template_id, vehicle_id, title, status,
+              started_date, completed_date, odometer, results_json, notes, submitted_by,
+              version, deleted_at, created_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-              templateId = excluded.templateId,
-              vehicleId = excluded.vehicleId,
+              template_id = excluded.template_id,
+              vehicle_id = excluded.vehicle_id,
               title = excluded.title,
               status = excluded.status,
-              startedDate = excluded.startedDate,
-              completedDate = excluded.completedDate,
+              started_date = excluded.started_date,
+              completed_date = excluded.completed_date,
               odometer = excluded.odometer,
-              resultsJson = excluded.resultsJson,
+              results_json = excluded.results_json,
               notes = excluded.notes,
-              completedBy = excluded.completedBy,
+              submitted_by = excluded.submitted_by,
               version = excluded.version,
-              deletedAt = NULL,
-              updatedAt = excluded.updatedAt
-            WHERE checklist_runs.householdId = excluded.householdId`
+              deleted_at = NULL,
+              updated_at = excluded.updated_at
+            WHERE checklist_runs.household_id = excluded.household_id`
           ),
           r.id,
           householdId,
@@ -602,7 +606,7 @@ export const onRequestPost = withApiErrorHandling(
           odometer ?? null,
           resultsJson,
           notes,
-          completedBy,
+          submittedBy,
           nextVersion,
           createdAt,
           updatedAt
@@ -673,7 +677,7 @@ export const onRequestDelete = withApiErrorHandling(
       await db.batch([
         bindValues(
           db.prepare(
-            'UPDATE checklist_templates SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+            'UPDATE checklist_templates SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
           ),
           now,
           now,
@@ -682,7 +686,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            "UPDATE attachments SET deletedAt = ? WHERE entityType = 'checklist_run' AND householdId = ? AND entityId IN (SELECT id FROM checklist_runs WHERE templateId = ? AND householdId = ?)"
+            "UPDATE attachments SET deleted_at = ? WHERE entity_type = 'checklist_run' AND household_id = ? AND entity_id IN (SELECT id FROM checklist_runs WHERE template_id = ? AND household_id = ?)"
           ),
           now,
           householdId,
@@ -691,7 +695,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE templateId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE checklist_runs SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE template_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -703,7 +707,7 @@ export const onRequestDelete = withApiErrorHandling(
       await db.batch([
         bindValues(
           db.prepare(
-            'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+            'UPDATE checklist_runs SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
           ),
           now,
           now,
@@ -712,7 +716,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            "UPDATE attachments SET deletedAt = ? WHERE entityType = 'checklist_run' AND entityId = ? AND householdId = ?"
+            "UPDATE attachments SET deleted_at = ? WHERE entity_type = 'checklist_run' AND entity_id = ? AND household_id = ?"
           ),
           now,
           id,

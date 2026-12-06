@@ -15,31 +15,32 @@ const ENDPOINT = '/api/vehicles';
 
 interface VehicleRow {
   id: string;
-  householdId: string;
-  vehicleType: string;
-  trailerType: string | null;
+  household_id: string;
+  asset_type: string;
+  trailer_type: string | null;
   name: string;
   year: number;
   make: string;
   model: string;
-  fuelType: string;
-  fuelTankCapacityLitres: number | null;
+  fuel_type: string;
+  fuel_tank_capacity_l: number | null;
   color: string;
-  initialOdometer: number;
-  initialOdometerDate: string | null;
-  purchaseDate: string | null;
-  purchasePrice: number | null;
-  purchaseCurrency: string | null;
-  purchaseDealer: string | null;
+  initial_odometer: number;
+  initial_odometer_date: string | null;
+  initial_nights: number | null;
+  purchase_date: string | null;
+  purchase_price: number | null;
+  purchase_currency: string | null;
+  purchase_dealer: string | null;
   vin: string | null;
-  licensePlate: string | null;
-  specsJson: string | null;
+  license_plate: string | null;
+  specs_json: string | null;
   notes: string | null;
-  isActive: number;
+  is_active: number;
   version: number;
-  deletedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 function sanitizeSpecsJson(raw: unknown): string | null {
@@ -128,50 +129,55 @@ const VALID_CURRENCIES = new Set(['CAD', 'USD']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function mapVehicleRow(row: VehicleRow) {
-  const vehicleType = VALID_VEHICLE_TYPES.has(row.vehicleType) ? row.vehicleType : 'vehicle';
+  const vehicleType = VALID_VEHICLE_TYPES.has(row.asset_type) ? row.asset_type : 'vehicle';
   const trailerType =
     vehicleType === 'trailer'
-      ? row.trailerType && VALID_TRAILER_TYPES.has(row.trailerType)
-        ? row.trailerType
+      ? row.trailer_type && VALID_TRAILER_TYPES.has(row.trailer_type)
+        ? row.trailer_type
         : 'travel'
       : undefined;
   return {
     id: row.id,
-    householdId: row.householdId,
+    householdId: row.household_id,
     vehicleType,
     ...(trailerType ? { trailerType } : {}),
     name: row.name,
     year: Number(row.year) || new Date().getFullYear(),
     make: row.make || '',
     model: row.model || '',
-    fuelType: VALID_FUEL_GRADES.has(row.fuelType) ? row.fuelType : 'Regular',
-    ...(row.fuelTankCapacityLitres !== null &&
-    row.fuelTankCapacityLitres !== undefined &&
-    Number.isFinite(Number(row.fuelTankCapacityLitres)) &&
-    Number(row.fuelTankCapacityLitres) > 0
-      ? { fuelTankCapacityLitres: Number(Number(row.fuelTankCapacityLitres).toFixed(1)) }
+    fuelType: VALID_FUEL_GRADES.has(row.fuel_type) ? row.fuel_type : 'Regular',
+    ...(row.fuel_tank_capacity_l !== null &&
+    row.fuel_tank_capacity_l !== undefined &&
+    Number.isFinite(Number(row.fuel_tank_capacity_l)) &&
+    Number(row.fuel_tank_capacity_l) > 0
+      ? { fuelTankCapacityLitres: Number(Number(row.fuel_tank_capacity_l).toFixed(1)) }
       : {}),
     color: row.color || '#87968D',
-    initialOdometer: Number(row.initialOdometer) || 0,
-    ...(row.initialOdometerDate ? { initialOdometerDate: row.initialOdometerDate } : {}),
-    ...(row.purchaseDate ? { purchaseDate: row.purchaseDate } : {}),
-    ...(row.purchasePrice !== null &&
-    row.purchasePrice !== undefined &&
-    Number.isFinite(Number(row.purchasePrice))
-      ? { purchasePrice: Number(Number(row.purchasePrice).toFixed(2)) }
+    initialOdometer: Number(row.initial_odometer) || 0,
+    ...(row.initial_odometer_date ? { initialOdometerDate: row.initial_odometer_date } : {}),
+    ...(row.initial_nights !== null &&
+    row.initial_nights !== undefined &&
+    Number(row.initial_nights) > 0
+      ? { initialNights: Math.round(Number(row.initial_nights)) }
       : {}),
-    ...(row.purchaseCurrency && VALID_CURRENCIES.has(row.purchaseCurrency)
-      ? { purchaseCurrency: row.purchaseCurrency }
+    ...(row.purchase_date ? { purchaseDate: row.purchase_date } : {}),
+    ...(row.purchase_price !== null &&
+    row.purchase_price !== undefined &&
+    Number.isFinite(Number(row.purchase_price))
+      ? { purchasePrice: Number(Number(row.purchase_price).toFixed(2)) }
       : {}),
-    ...(row.purchaseDealer ? { purchaseDealer: row.purchaseDealer } : {}),
+    ...(row.purchase_currency && VALID_CURRENCIES.has(row.purchase_currency)
+      ? { purchaseCurrency: row.purchase_currency }
+      : {}),
+    ...(row.purchase_dealer ? { purchaseDealer: row.purchase_dealer } : {}),
     ...(row.vin ? { vin: row.vin } : {}),
-    ...(row.licensePlate ? { licensePlate: row.licensePlate } : {}),
-    ...(row.specsJson ? { specsJson: row.specsJson } : {}),
+    ...(row.license_plate ? { licensePlate: row.license_plate } : {}),
+    ...(row.specs_json ? { specsJson: row.specs_json } : {}),
     notes: typeof row.notes === 'string' ? row.notes : '',
-    isActive: row.isActive !== 0,
+    isActive: row.is_active !== 0,
     version: Math.max(1, Math.round(Number(row.version) || 1)),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
     syncStatus: 'synced' as const,
   };
 }
@@ -200,14 +206,14 @@ export const onRequestGet = withApiErrorHandling(
     const stmt = updatedAfterCheck.value
       ? bindValues(
           db.prepare(
-            'SELECT * FROM vehicles WHERE householdId = ? AND (updatedAt > ? OR (deletedAt IS NOT NULL AND deletedAt > ?)) ORDER BY vehicleType ASC, name ASC'
+            'SELECT * FROM vehicles WHERE household_id = ? AND (updated_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY asset_type ASC, name ASC'
           ),
           auth.household.householdId,
           updatedAfterCheck.value,
           updatedAfterCheck.value
         )
       : bindValues(
-          db.prepare('SELECT * FROM vehicles WHERE householdId = ? ORDER BY vehicleType ASC, name ASC'),
+          db.prepare('SELECT * FROM vehicles WHERE household_id = ? ORDER BY asset_type ASC, name ASC'),
           auth.household.householdId
         );
 
@@ -217,7 +223,7 @@ export const onRequestGet = withApiErrorHandling(
     const deletedIds: string[] = [];
 
     for (const row of results || []) {
-      if (row.deletedAt) {
+      if (row.deleted_at) {
         deletedIds.push(row.id);
       } else {
         records.push(mapVehicleRow(row));
@@ -268,7 +274,7 @@ export const onRequestPost = withApiErrorHandling(
     const householdId = auth.household.householdId;
 
     const existingRes = await bindValues(
-      db.prepare('SELECT * FROM vehicles WHERE householdId = ?'),
+      db.prepare('SELECT * FROM vehicles WHERE household_id = ?'),
       householdId
     ).all<VehicleRow>();
     const existingById = new Map<string, VehicleRow>();
@@ -306,7 +312,7 @@ export const onRequestPost = withApiErrorHandling(
 
       const existing = existingById.get(v.id);
       const clientVersion = Math.max(1, Math.round(Number(v.version) || 1));
-      if (existing && !existing.deletedAt && !forceOverwrite.has(v.id)) {
+      if (existing && !existing.deleted_at && !forceOverwrite.has(v.id)) {
         const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
         if (clientVersion < serverVersion) {
           conflicts.push({
@@ -325,11 +331,10 @@ export const onRequestPost = withApiErrorHandling(
         ? Math.max(clientVersion, Math.round(Number(existing.version) || 1)) + 1
         : 1;
 
-      const vehicleType = VALID_VEHICLE_TYPES.has(String(v.vehicleType))
-        ? String(v.vehicleType)
-        : 'vehicle';
+      const rawAssetType = String(v.vehicleType ?? v.assetType ?? 'vehicle');
+      const assetType = VALID_VEHICLE_TYPES.has(rawAssetType) ? rawAssetType : 'vehicle';
       const trailerType =
-        vehicleType === 'trailer'
+        assetType === 'trailer'
           ? VALID_TRAILER_TYPES.has(String(v.trailerType))
             ? String(v.trailerType)
             : 'travel'
@@ -338,14 +343,13 @@ export const onRequestPost = withApiErrorHandling(
       const make = String(v.make || '').trim().slice(0, 50);
       const model = String(v.model || '').trim().slice(0, 60);
       const fuelType = VALID_FUEL_GRADES.has(String(v.fuelType)) ? String(v.fuelType) : 'Regular';
+      const rawTankInput = v.fuelTankCapacityLitres ?? v.fuelTankCapacityL;
       const rawTank =
-        v.fuelTankCapacityLitres !== undefined &&
-        v.fuelTankCapacityLitres !== null &&
-        v.fuelTankCapacityLitres !== ''
-          ? Number(v.fuelTankCapacityLitres)
+        rawTankInput !== undefined && rawTankInput !== null && rawTankInput !== ''
+          ? Number(rawTankInput)
           : NaN;
-      const fuelTankCapacityLitres =
-        vehicleType === 'vehicle' && Number.isFinite(rawTank) && rawTank >= 5 && rawTank <= 1500
+      const fuelTankCapacityL =
+        assetType === 'vehicle' && Number.isFinite(rawTank) && rawTank >= 5 && rawTank <= 1500
           ? Number(rawTank.toFixed(1))
           : null;
       const color =
@@ -355,6 +359,7 @@ export const onRequestPost = withApiErrorHandling(
         typeof v.initialOdometerDate === 'string' && ISO_DATE_RE.test(v.initialOdometerDate.trim())
           ? v.initialOdometerDate.trim()
           : null;
+      const initialNights = Math.max(0, Math.min(100_000, Math.round(Number(v.initialNights) || 0)));
       const purchaseDate =
         typeof v.purchaseDate === 'string' && ISO_DATE_RE.test(v.purchaseDate.trim())
           ? v.purchaseDate.trim()
@@ -384,7 +389,7 @@ export const onRequestPost = withApiErrorHandling(
           : null;
       const specsJson = sanitizeSpecsJson(v.specsJson);
       const notes = typeof v.notes === 'string' ? v.notes.trim().slice(0, 4000) : '';
-      const isActive = v.isActive === false || v.isActive === 0 ? 0 : 1;
+      const isActive: 0 | 1 = v.isActive === false || v.isActive === 0 ? 0 : 1;
       const createdAt = typeof v.createdAt === 'string' && v.createdAt ? v.createdAt : now;
       const updatedAt = typeof v.updatedAt === 'string' && v.updatedAt ? v.updatedAt : now;
 
@@ -392,50 +397,52 @@ export const onRequestPost = withApiErrorHandling(
         bindValues(
           db.prepare(
             `INSERT INTO vehicles (
-              id, householdId, vehicleType, trailerType, name, year, make, model, fuelType,
-              fuelTankCapacityLitres, color, initialOdometer, initialOdometerDate,
-              purchaseDate, purchasePrice, purchaseCurrency, purchaseDealer, vin, licensePlate,
-              specsJson, notes, isActive, version, deletedAt, createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+              id, household_id, asset_type, trailer_type, name, year, make, model, fuel_type,
+              fuel_tank_capacity_l, color, initial_odometer, initial_odometer_date, initial_nights,
+              purchase_date, purchase_price, purchase_currency, purchase_dealer, vin, license_plate,
+              specs_json, notes, is_active, version, deleted_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-              vehicleType = excluded.vehicleType,
-              trailerType = excluded.trailerType,
+              asset_type = excluded.asset_type,
+              trailer_type = excluded.trailer_type,
               name = excluded.name,
               year = excluded.year,
               make = excluded.make,
               model = excluded.model,
-              fuelType = excluded.fuelType,
-              fuelTankCapacityLitres = excluded.fuelTankCapacityLitres,
+              fuel_type = excluded.fuel_type,
+              fuel_tank_capacity_l = excluded.fuel_tank_capacity_l,
               color = excluded.color,
-              initialOdometer = excluded.initialOdometer,
-              initialOdometerDate = excluded.initialOdometerDate,
-              purchaseDate = excluded.purchaseDate,
-              purchasePrice = excluded.purchasePrice,
-              purchaseCurrency = excluded.purchaseCurrency,
-              purchaseDealer = excluded.purchaseDealer,
+              initial_odometer = excluded.initial_odometer,
+              initial_odometer_date = excluded.initial_odometer_date,
+              initial_nights = excluded.initial_nights,
+              purchase_date = excluded.purchase_date,
+              purchase_price = excluded.purchase_price,
+              purchase_currency = excluded.purchase_currency,
+              purchase_dealer = excluded.purchase_dealer,
               vin = excluded.vin,
-              licensePlate = excluded.licensePlate,
-              specsJson = excluded.specsJson,
+              license_plate = excluded.license_plate,
+              specs_json = excluded.specs_json,
               notes = excluded.notes,
-              isActive = excluded.isActive,
+              is_active = excluded.is_active,
               version = excluded.version,
-              deletedAt = NULL,
-              updatedAt = excluded.updatedAt
-            WHERE vehicles.householdId = excluded.householdId`
+              deleted_at = NULL,
+              updated_at = excluded.updated_at
+            WHERE vehicles.household_id = excluded.household_id`
           ),
           v.id,
           householdId,
-          vehicleType,
+          assetType,
           trailerType ?? null,
           name,
           year,
           make,
           model,
           fuelType,
-          fuelTankCapacityLitres ?? null,
+          fuelTankCapacityL ?? null,
           color,
           initialOdometer,
           initialOdometerDate ?? null,
+          initialNights,
           purchaseDate ?? null,
           purchasePrice ?? null,
           purchaseCurrency,
@@ -499,20 +506,20 @@ export const onRequestDelete = withApiErrorHandling(
     const now = new Date().toISOString();
 
     const target = await bindValues(
-      db.prepare('SELECT id, vehicleType FROM vehicles WHERE id = ? AND householdId = ?'),
+      db.prepare('SELECT id, asset_type FROM vehicles WHERE id = ? AND household_id = ?'),
       id,
       householdId
-    ).first<{ id: string; vehicleType: string }>();
+    ).first<{ id: string; asset_type: string }>();
 
     if (!target) {
       return jsonResponse({ deletedId: id });
     }
 
-    if (target.vehicleType === 'trailer') {
+    if (target.asset_type === 'trailer') {
       await db.batch([
         bindValues(
           db.prepare(
-            'UPDATE trips SET trailerId = NULL, updatedAt = ? WHERE trailerId = ? AND householdId = ?'
+            'UPDATE trips SET trailer_id = NULL, updated_at = ? WHERE trailer_id = ? AND household_id = ?'
           ),
           now,
           id,
@@ -520,24 +527,15 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            `UPDATE fuel_details SET trailerId = NULL
-             WHERE trailerId = ? AND expenseId IN (SELECT id FROM expenses WHERE householdId = ?)`
+            `UPDATE fuel_entries SET trailer_id = NULL
+             WHERE trailer_id = ? AND expense_id IN (SELECT id FROM expenses WHERE household_id = ?)`
           ),
           id,
           householdId
         ),
         bindValues(
           db.prepare(
-            'UPDATE vehicles SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
-          ),
-          now,
-          now,
-          id,
-          householdId
-        ),
-        bindValues(
-          db.prepare(
-            'UPDATE vehicle_issues SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE vehicles SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
           ),
           now,
           now,
@@ -546,7 +544,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE vehicle_issues SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -555,7 +553,16 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE checklist_templates SET vehicleId = NULL, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE checklist_runs SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
+          ),
+          now,
+          now,
+          id,
+          householdId
+        ),
+        bindValues(
+          db.prepare(
+            'UPDATE checklist_templates SET vehicle_id = NULL, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           id,
@@ -563,7 +570,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            "UPDATE attachments SET deletedAt = ? WHERE entityType = 'vehicle' AND entityId = ? AND householdId = ?"
+            "UPDATE attachments SET deleted_at = ? WHERE entity_type = 'vehicle' AND entity_id = ? AND household_id = ?"
           ),
           now,
           id,
@@ -574,7 +581,7 @@ export const onRequestDelete = withApiErrorHandling(
       await db.batch([
         bindValues(
           db.prepare(
-            'UPDATE vehicles SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE id = ? AND householdId = ?'
+            'UPDATE vehicles SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
           ),
           now,
           now,
@@ -583,7 +590,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE trips SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE trips SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -592,7 +599,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE expenses SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE expenses SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -601,7 +608,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE tire_sets SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE tire_sets SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -610,7 +617,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE tire_events SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE tire_events SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -619,7 +626,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE maintenance_plans SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE maintenance_plans SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -628,7 +635,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE vehicle_issues SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE vehicle_issues SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -637,7 +644,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE checklist_runs SET deletedAt = ?, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE checklist_runs SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           now,
@@ -646,7 +653,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            'UPDATE checklist_templates SET vehicleId = NULL, updatedAt = ?, version = version + 1 WHERE vehicleId = ? AND householdId = ? AND deletedAt IS NULL'
+            'UPDATE checklist_templates SET vehicle_id = NULL, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           id,
@@ -654,7 +661,7 @@ export const onRequestDelete = withApiErrorHandling(
         ),
         bindValues(
           db.prepare(
-            "UPDATE attachments SET deletedAt = ? WHERE entityType = 'vehicle' AND entityId = ? AND householdId = ?"
+            "UPDATE attachments SET deleted_at = ? WHERE entity_type = 'vehicle' AND entity_id = ? AND household_id = ?"
           ),
           now,
           id,

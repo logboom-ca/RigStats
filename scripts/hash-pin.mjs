@@ -34,5 +34,5 @@ console.log('Household Name:', name);
 console.log('PBKDF2 Hash:   ', pinHash);
 console.log('\nRun this SQL against your Cloudflare D1 database:');
 console.log(
-  `INSERT INTO households (id, name, pinHash, createdAt) VALUES ('${id}', '${escapedName}', '${pinHash}', '${createdAt}');\n`
+  `INSERT INTO households (id, name, pin_hash, created_at) VALUES ('${id}', '${escapedName}', '${pinHash}', '${createdAt}');\n`
 );

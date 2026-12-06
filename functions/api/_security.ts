@@ -1,10 +1,9 @@
 /**
  * Shared security, cryptography, session cookie, rate-limiting, upload signature,
- * and delta-sync helpers used by both Cloudflare Pages Functions (`functions/api/`)
- * and the local Express preview server (`server.ts`).
+ * and delta-sync helpers for Cloudflare Pages Functions (`functions/api/`).
  *
  * Uses only standard Web Crypto (`globalThis.crypto.subtle`) so it executes
- * identically in Cloudflare Workers, Node 20+, and Vitest with zero logic drift.
+ * identically in Cloudflare Workers, Node 20+, Bun, and Vitest with zero logic drift.
  */
 
 export const PBKDF2_ITERATIONS = 100_000;
@@ -243,6 +242,7 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 
 export interface SessionTokenPayload {
   hid: string;
+  drv?: string;
   iat: number;
   exp: number;
 }
@@ -251,10 +251,16 @@ export async function signSessionToken(
   householdId: string,
   secret: string,
   nowSec = Math.floor(Date.now() / 1000),
-  maxAgeSec = SESSION_MAX_AGE_SECONDS
+  maxAgeSec = SESSION_MAX_AGE_SECONDS,
+  driverName?: string
 ): Promise<string> {
+  const cleanDriver =
+    typeof driverName === 'string' && driverName.trim()
+      ? driverName.trim().slice(0, 80)
+      : undefined;
   const payload: SessionTokenPayload = {
     hid: householdId,
+    ...(cleanDriver ? { drv: cleanDriver } : {}),
     iat: nowSec,
     exp: nowSec + maxAgeSec,
   };
@@ -266,7 +272,7 @@ export async function signSessionToken(
 }
 
 export type SessionVerificationResult =
-  | { valid: true; householdId: string; iat: number; exp: number }
+  | { valid: true; householdId: string; driverName?: string; iat: number; exp: number }
   | { valid: false; reason: string };
 
 export async function verifySessionToken(
@@ -321,9 +327,15 @@ export async function verifySessionToken(
     return { valid: false, reason: 'expired' };
   }
 
+  const driverName =
+    typeof parsed.drv === 'string' && parsed.drv.trim()
+      ? parsed.drv.trim().slice(0, 80)
+      : undefined;
+
   return {
     valid: true,
     householdId: parsed.hid,
+    ...(driverName ? { driverName } : {}),
     iat: parsed.iat,
     exp: parsed.exp,
   };

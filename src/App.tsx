@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -249,6 +249,10 @@ export default function App() {
       return false;
     }
   });
+
+  useEffect(() => {
+    void navigator.storage?.persist?.().catch(() => undefined);
+  }, []);
 
   const openIssuesCount = vehicleIssues.filter((i) => isUnresolvedIssueStatus(i.status)).length;
 
