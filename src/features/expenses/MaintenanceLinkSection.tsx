@@ -1,7 +1,12 @@
 import React from 'react';
 import { CalendarClock, ChevronDown, ChevronUp } from 'lucide-react';
 import { IsoDateInput } from '../../components/IsoDateInput';
-import { addMonthsToIsoDate } from '../../utils/calculations';
+import {
+  addMonthsToIsoDate,
+  clearQuickFillPresetsFromNotes,
+  isQuickFillPresetSelected,
+  toggleQuickFillPresetInNotes,
+} from '../../utils/calculations';
 import {
   ACCESSORY_ITEM_PRESETS,
   CONSUMABLE_ITEM_PRESETS,
@@ -14,6 +19,7 @@ import {
   type MaintenancePlanItem,
   type VehicleIssue,
 } from '../../types';
+import { SplitLineItemsSection, type LineItemDraftRow } from './SplitLineItemsSection';
 
 interface MaintenanceLinkSectionProps {
   compact: boolean;
@@ -46,6 +52,14 @@ interface MaintenanceLinkSectionProps {
   setWarrantyExpires: (v: string) => void;
   coverageMonths: string;
   setCoverageMonths: (v: string) => void;
+  splitEnabled: boolean;
+  onToggleSplit: (enabled: boolean) => void;
+  lineItems: LineItemDraftRow[];
+  onAddLineItem: () => void;
+  onUpdateLineItem: (id: string, patch: Partial<LineItemDraftRow>) => void;
+  onRemoveLineItem: (id: string) => void;
+  autoSumTotal: boolean;
+  onSyncTotalToSum: () => void;
 }
 
 export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
@@ -79,6 +93,14 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
   setWarrantyExpires,
   coverageMonths,
   setCoverageMonths,
+  splitEnabled,
+  onToggleSplit,
+  lineItems,
+  onAddLineItem,
+  onUpdateLineItem,
+  onRemoveLineItem,
+  autoSumTotal,
+  onSyncTotalToSum,
 }) => {
   const subCategories =
     type === 'maintenance' ? MAINTENANCE_SUBCATEGORIES : INSURANCE_OPERATING_SUBCATEGORIES;
@@ -147,35 +169,66 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
         </div>
       </div>
 
-      {/* 1-Tap Quick-Fill Item Presets for Accessories/Upgrades & Consumables */}
+      {/* Optional Split Line Items (Maintenance & Operating) */}
+      {(type === 'maintenance' || type === 'operating') && (
+        <SplitLineItemsSection
+          type={type}
+          inputClass={inputClass}
+          currency={currency}
+          totalCost={totalCost}
+          splitEnabled={splitEnabled}
+          onToggleSplit={onToggleSplit}
+          lineItems={lineItems}
+          onAddLineItem={onAddLineItem}
+          onUpdateLineItem={onUpdateLineItem}
+          onRemoveLineItem={onRemoveLineItem}
+          autoSumTotal={autoSumTotal}
+          onSyncTotalToSum={onSyncTotalToSum}
+          vehiclePlans={vehiclePlans}
+        />
+      )}
+
+      {/* 1-Tap Toggleable Quick-Fill Item Presets for Accessories/Upgrades & Consumables */}
       {((type === 'operating' && subCategory === 'Accessories/Upgrades') ||
-        (type === 'maintenance' && subCategory === 'Consumables')) && (
-        <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/45 p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
-              {type === 'operating'
-                ? 'Quick-Fill Accessory / Upgrade'
-                : 'Quick-Fill Consumable Item'}
-            </span>
-            <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-              Tap to populate details
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {(type === 'operating' ? ACCESSORY_ITEM_PRESETS : CONSUMABLE_ITEM_PRESETS).map(
-              (preset) => {
-                const selected = notes.toLowerCase().includes(preset.toLowerCase());
+        (type === 'maintenance' && subCategory === 'Consumables')) && (() => {
+        const activePresets =
+          type === 'operating' ? ACCESSORY_ITEM_PRESETS : CONSUMABLE_ITEM_PRESETS;
+        const selectedCount = activePresets.filter((preset) =>
+          isQuickFillPresetSelected(notes, preset)
+        ).length;
+
+        return (
+          <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/45 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {type === 'operating'
+                  ? 'Quick-Fill Accessory / Upgrade'
+                  : 'Quick-Fill Consumable Item'}
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Tap to toggle tags
+                </span>
+                {selectedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setNotes(clearQuickFillPresetsFromNotes(notes, activePresets))}
+                    className="text-[11px] font-semibold text-[#C96F43] hover:underline"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {activePresets.map((preset) => {
+                const selected = isQuickFillPresetSelected(notes, preset);
                 return (
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => {
-                      if (!notes.trim()) {
-                        setNotes(preset);
-                      } else if (!notes.toLowerCase().includes(preset.toLowerCase())) {
-                        setNotes(`${notes.trim()}, ${preset}`);
-                      }
-                    }}
+                    aria-pressed={selected}
+                    onClick={() => setNotes(toggleQuickFillPresetInNotes(notes, preset))}
                     className={`min-h-[36px] px-2.5 py-1 rounded-md border text-xs font-medium transition-colors ${
                       selected
                         ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
@@ -185,11 +238,11 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
                     {preset}
                   </button>
                 );
-              }
-            )}
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Multi-Select Maintenance Plans */}
       {type === 'maintenance' && vehiclePlans.length > 0 && (

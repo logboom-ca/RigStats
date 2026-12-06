@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, Caravan, Check, Mountain, Truck } from 'lucide-react';
+import { AlertTriangle, Caravan, Check, FileEdit, Mountain, Truck } from 'lucide-react';
 import { formatPricePerLitre } from '../../utils/calculations';
 import {
   CURRENCY_CODES,
@@ -38,6 +38,8 @@ interface FuelDetailsSectionProps {
   setIsFullTank: React.Dispatch<React.SetStateAction<boolean>>;
   missedFillUp: boolean;
   setMissedFillUp: React.Dispatch<React.SetStateAction<boolean>>;
+  isDraft: boolean;
+  setIsDraft: React.Dispatch<React.SetStateAction<boolean>>;
   towing: boolean;
   setTowing: React.Dispatch<React.SetStateAction<boolean>>;
   isOffRoad: boolean;
@@ -71,6 +73,8 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
   setIsFullTank,
   missedFillUp,
   setMissedFillUp,
+  isDraft,
+  setIsDraft,
   towing,
   setTowing,
   isOffRoad,
@@ -266,8 +270,8 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
             inputMode="decimal"
             step="0.01"
             min="0"
-            required
-            placeholder="144.53"
+            required={!isDraft}
+            placeholder={isDraft ? 'Optional for draft' : '144.53'}
             value={totalCost}
             onChange={(e) => onFuelNumberChange('totalCost', e.target.value)}
             className={`${inputClass} ${fuelInputSize} font-mono font-semibold tabular-nums`}
@@ -405,6 +409,32 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
             <span>{isOffRoad ? 'Off-Road' : 'Paved'}</span>
           </button>
         </div>
+
+        {/* Save as Draft (Finish Later) Toggle — kept distinct from Missed Fill-Up */}
+        <label
+          className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 cursor-pointer transition-colors ${
+            isDraft
+              ? 'border-dashed border-[#C96F43] bg-[#C96F43]/10 text-[#1A1D1A] dark:text-[#F2EFE9]'
+              : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/40 dark:bg-[#181A18]/40 text-[#555B55] dark:text-[#9FA6A0]'
+          }`}
+        >
+          <input
+            type="checkbox"
+            checked={isDraft}
+            onChange={(e) => setIsDraft(e.target.checked)}
+            className="w-4 h-4 mt-0.5 accent-[#C96F43] shrink-0"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              <FileEdit className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+              <span>Save as Draft (finish later)</span>
+            </div>
+            <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+              Save at the pump without volume or cost and finish from your receipt later. Drafts
+              are excluded from fuel economy, KPIs, and trip detection until completed.
+            </p>
+          </div>
+        </label>
 
         {towing && trailers.length > 0 && (
           <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-1.5">

@@ -13,6 +13,8 @@ import {
   exportVehicleReportToCsv,
   getLatestOdometer,
   getVehicleInsuranceExpiry,
+  loadExcludedMaintenanceMatches,
+  saveExcludedMaintenanceMatches,
   triggerFileDownload,
 } from '../utils/calculations';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
@@ -22,7 +24,6 @@ import {
   isUnresolvedIssueStatus,
   type DashboardFilters,
   type Expense,
-  type ExpenseType,
   type VehicleIssue,
   type VehicleReportTab,
 } from '../types';
@@ -30,6 +31,7 @@ import { ReportExportPanel, VehicleDossierSections } from '../features/reports/R
 import { VehicleCostSummaryCards } from '../features/reports/VehicleCostSummaryCards';
 import { FuelEfficiencyBreakdown } from '../features/reports/FuelEfficiencyBreakdown';
 import { MaintenanceScheduleTable } from '../features/reports/MaintenanceScheduleTable';
+import type { QuickAddDefaults } from './QuickAddDrawer';
 
 const ChecklistsView = React.lazy(() =>
   import('./ChecklistsView').then((m) => ({ default: m.ChecklistsView }))
@@ -49,11 +51,7 @@ interface VehicleReportViewProps {
   initialTab?: VehicleReportTab;
   navigationSeq?: number;
   onEditExpense?: (expense: Expense) => void;
-  onQuickLogExpense?: (opts: {
-    vehicleId: string;
-    type: ExpenseType;
-    subCategory: string;
-  }) => void;
+  onQuickLogExpense?: (opts: QuickAddDefaults) => void;
   onLogRepairForIssue?: (issue: VehicleIssue) => void;
 }
 
@@ -78,6 +76,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     checklistTemplates,
     checklistRuns,
     addExpense,
+    editExpense,
     addMaintenancePlanItem,
     editMaintenancePlanItem,
     removeMaintenancePlanItem,
@@ -88,6 +87,9 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   const [activeSubTab, setActiveSubTab] = useState<VehicleReportTab>(initialTab);
   const [presetModalOpen, setPresetModalOpen] = useState(false);
   const [addItemRequestSeq, setAddItemRequestSeq] = useState(0);
+  const [excludedFallbackByPlanId, setExcludedFallbackByPlanId] = useState<Record<string, string[]>>(
+    () => loadExcludedMaintenanceMatches()
+  );
 
   const todayIso = getTodayIso();
 
@@ -157,9 +159,37 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       selectedVehicle,
       vehiclePlanItems,
       expenses,
-      tireEvents
+      tireEvents,
+      todayIso,
+      excludedFallbackByPlanId
     );
-  }, [selectedVehicle, vehiclePlanItems, expenses, tireEvents]);
+  }, [selectedVehicle, vehiclePlanItems, expenses, tireEvents, todayIso, excludedFallbackByPlanId]);
+
+  const handleUnlinkMaintenanceTransaction = async (
+    planItemId: string,
+    expense: Expense,
+    matchKind: 'explicit' | 'fallback'
+  ) => {
+    if (
+      matchKind === 'explicit' &&
+      Array.isArray(expense.maintenancePlanIds) &&
+      expense.maintenancePlanIds.includes(planItemId)
+    ) {
+      const remaining = expense.maintenancePlanIds.filter((id) => id !== planItemId);
+      await editExpense(expense.id, {
+        ...expense,
+        maintenancePlanIds: remaining,
+      });
+    }
+    // Always exclude this expense from keyword fallback on this plan item so unlinking sticks cleanly
+    setExcludedFallbackByPlanId((prev) => {
+      const existing = prev[planItemId] || [];
+      if (existing.includes(expense.id)) return prev;
+      const next = { ...prev, [planItemId]: [...existing, expense.id] };
+      saveExcludedMaintenanceMatches(next);
+      return next;
+    });
+  };
 
   const enabledPlanStatuses = useMemo(
     () => planStatuses.filter((s) => s.item.isEnabled !== false),
@@ -443,6 +473,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             driverDisplayName={driverDisplayName}
             vehiclePlanItems={vehiclePlanItems}
             planStatuses={planStatuses}
+            vehicleMaintenanceHistory={vehicleMaintenanceHistory}
+            excludedFallbackByPlanId={excludedFallbackByPlanId}
             summaryCounts={summaryCounts}
             activePresetId={activePresetId}
             presetModalOpen={presetModalOpen}
@@ -450,6 +482,17 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             onClosePresetModal={() => setPresetModalOpen(false)}
             addItemRequestSeq={addItemRequestSeq}
             onAddExpense={addExpense}
+            onEditExpense={onEditExpense}
+            onUnlinkMaintenanceTransaction={handleUnlinkMaintenanceTransaction}
+            onLogReplacement={(item) =>
+              onQuickLogExpense?.({
+                vehicleId: selectedVehicle.id,
+                type: 'maintenance',
+                subCategory: item.subCategory || 'Scheduled Service',
+                defaultNotes: item.title,
+                preselectedPlanIds: [item.id],
+              })
+            }
             onAddMaintenancePlanItem={addMaintenancePlanItem}
             onEditMaintenancePlanItem={editMaintenancePlanItem}
             onRemoveMaintenancePlanItem={removeMaintenancePlanItem}

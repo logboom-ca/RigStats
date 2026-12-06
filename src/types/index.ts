@@ -219,6 +219,15 @@ export interface Attachment {
   hasLocalBlob?: boolean;
 }
 
+export interface ExpenseLineItem {
+  id: string;
+  label: string;
+  subCategory?: string;
+  amount: number;
+  maintenancePlanId?: string;
+  notes?: string;
+}
+
 export interface Expense {
   id: string;
   householdId?: string;
@@ -228,6 +237,7 @@ export interface Expense {
   type: ExpenseType;
   odometer: number; // km
   odometerEstimated?: boolean; // True when odometer was estimated rather than read from dash
+  isDraft?: boolean; // True when fuel entry was saved as a finish-later draft at the pump
   totalCost: number; // Canonical CAD total cost
   currency?: CurrencyCode; // Entry currency ('CAD' or 'USD')
   originalTotalCost?: number; // Original amount in entry currency (e.g., USD)
@@ -258,6 +268,7 @@ export interface Expense {
   nextDueDate?: string; // YYYY-MM-DD
   warrantyExpires?: string; // YYYY-MM-DD
   maintenancePlanIds?: string[]; // Linked MaintenancePlanItem IDs completed in this service
+  lineItems?: ExpenseLineItem[]; // Optional itemized breakdown for multi-item maintenance/operating receipts
   // Optional Trip link (fuel & operating)
   tripId?: string;
   // Legacy receipt pointers (retained for UI badges & v1 backup compatibility)
@@ -273,13 +284,21 @@ export interface Expense {
 
 export interface ScannedReceiptData {
   date?: string | null;
+  time?: string | null;
   type: ExpenseType;
   subCategory?: string | null;
   odometer?: number | null;
   totalCost?: number | null;
   currency?: CurrencyCode | null;
+  entryCurrency?: CurrencyCode | null;
+  originalTotalCost?: number | null;
+  originalVolume?: number | null;
+  originalVolumeUnit?: VolumeUnit | null;
+  pricePerUnit?: number | null;
   litres?: number | null;
   pricePerLitre?: number | null;
+  pumpDiscountPerLitre?: number | null;
+  totalCostIncludesDiscount?: boolean | null;
   fuelGrade?: FuelGrade | null;
   vendor?: string | null;
   brand?: string | null;
@@ -287,6 +306,9 @@ export interface ScannedReceiptData {
   nextDueOdometer?: number | null;
   nextDueDate?: string | null;
   warrantyExpires?: string | null;
+  lineItems?: Array<{ label: string; amount: number; subCategory?: string }>;
+  needsReview?: boolean;
+  warnings?: string[];
 }
 
 export interface PendingReceiptBlob {
@@ -415,6 +437,27 @@ export type TripDraft = Omit<
   Trip,
   'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
 >;
+
+export interface SuggestedTrip {
+  key: string; // `${vehicleId}:${startDate}:${endDate}`
+  vehicleId: string;
+  startDate: string;
+  endDate: string;
+  startOdometer: number | null;
+  endOdometer: number | null;
+  distanceKm: number;
+  days: number;
+  avgKmPerDay: number;
+  baselineKmPerDay: number;
+  expenseIds: string[];
+  fuelStopCount: number;
+  totalFuelCost: number;
+  hasUsd: boolean;
+  hasTowing: boolean;
+  hasOffRoad: boolean;
+  suggestedName: string;
+  reason: string;
+}
 
 export type ExpenseDraft = Omit<
   Expense,
@@ -844,6 +887,7 @@ export interface TripSummaryStats {
 }
 
 export type FuelAnomalyCode =
+  | 'draft_receipt'
   | 'l100km_low'
   | 'l100km_high'
   | 'price_low'

@@ -26,6 +26,11 @@ import {
   verifySameOriginHeader,
   verifySessionToken,
 } from './functions/api/_security';
+import {
+  GEMINI_RECEIPT_MODEL,
+  normalizeAndValidateScannedReceipt,
+  RECEIPT_EXTRACTION_PROMPT,
+} from './functions/api/_receiptScan';
 
 const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), '.rigstats-dev-data');
@@ -652,28 +657,6 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_VIDEO_BYTES },
 });
-
-const EXTRACTION_PROMPT = `You are a vehicle expense receipt and dealership invoice parser for RigStats.
-Analyze the attached receipt photo or PDF document (fuel receipt, mechanic/dealership service invoice, tire shop bill, insurance renewal, registration, parking/toll receipt, or parts bill) and extract structured JSON fields.
-
-Rules:
-- date: Transaction date in YYYY-MM-DD format if visible, else null.
-- type: One of "fuel", "maintenance", "insurance", or "operating".
-- subCategory: For maintenance use one of ["Oil Change","Tires","Brakes","Scheduled Service","Consumables","Repairs","Parts/DIY","Inspection","Other"] (use "Consumables" for wiper blades, washer fluid, bulbs, air/cabin filters, key fob batteries, or DEF). For insurance use "Insurance". For operating use one of ["Registration/Licensing","Parking/Tolls","Car Wash","Accessories/Upgrades","Other"] (use "Accessories/Upgrades" for floor mats, truck canopies, running boards, tonneau covers, roof racks, mud flaps, hitches, or dash cams). For fuel set null.
-- odometer: Integer odometer reading in km if printed on the receipt/work order, else null.
-- totalCost: Final total amount paid as a decimal number (including taxes), else null.
-- currency: "CAD" or "USD" if detectable, else "CAD".
-- litres: Fuel volume in litres as a decimal number (convert US gallons via * 3.78541 and note in notes), else null.
-- pricePerLitre: Fuel price per litre in dollars (e.g. 1.659), else null.
-- fuelGrade: One of "Regular", "Mid", "Premium", "Diesel" if fuel receipt, else null.
-- vendor: Store, gas station, dealership, or insurer name (max 100 chars), else "".
-- brand: Fuel chain or brand name if applicable, else null.
-- notes: Concise plain-text summary (max 450 chars). For multi-line mechanic/dealership PDFs, summarize all major services and parts performed.
-- nextDueOdometer: For maintenance receipts only, integer next service due odometer in km if printed on the invoice/sticker, else null.
-- nextDueDate: For maintenance receipts only, next service due date in YYYY-MM-DD format if printed, else null.
-- warrantyExpires: For maintenance receipts only, parts/labor warranty expiration date in YYYY-MM-DD format if explicitly stated, else null.
-
-Return valid JSON only matching the requested schema.`;
 
 async function startServer() {
   const app = express();
@@ -1317,6 +1300,76 @@ async function startServer() {
     res.json({ deletedId: id });
   });
 
+  const sanitizeServerLineItems = (
+    raw: unknown,
+    type: string
+  ): Array<{
+    id: string;
+    label: string;
+    subCategory?: string;
+    amount: number;
+    maintenancePlanId?: string;
+    notes?: string;
+  }> | undefined => {
+    if (type === 'fuel') return undefined;
+    let parsed: unknown = raw;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) return undefined;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return undefined;
+      }
+    }
+    if (!Array.isArray(parsed)) return undefined;
+    const out: Array<{
+      id: string;
+      label: string;
+      subCategory?: string;
+      amount: number;
+      maintenancePlanId?: string;
+      notes?: string;
+    }> = [];
+    for (let i = 0; i < Math.min(parsed.length, 50); i += 1) {
+      const item = parsed[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const obj = item as Record<string, unknown>;
+      const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 120) : '';
+      if (!label) continue;
+      const amountRaw = Number(obj.amount);
+      const amount =
+        Number.isFinite(amountRaw) && amountRaw >= 0
+          ? Math.min(10_000_000, Number(amountRaw.toFixed(2)))
+          : 0;
+      const id =
+        typeof obj.id === 'string' && obj.id.trim().length > 0
+          ? obj.id.trim().slice(0, 80)
+          : `li-${i + 1}`;
+      const subCategory =
+        typeof obj.subCategory === 'string' && obj.subCategory.trim()
+          ? obj.subCategory.trim().slice(0, 60)
+          : undefined;
+      const maintenancePlanId =
+        type === 'maintenance' && isValidId(obj.maintenancePlanId)
+          ? obj.maintenancePlanId
+          : undefined;
+      const notes =
+        typeof obj.notes === 'string' && obj.notes.trim()
+          ? obj.notes.trim().slice(0, 250)
+          : undefined;
+      out.push({
+        id,
+        label,
+        amount,
+        ...(subCategory ? { subCategory } : {}),
+        ...(maintenancePlanId ? { maintenancePlanId } : {}),
+        ...(notes ? { notes } : {}),
+      });
+    }
+    return out.length > 0 ? out : undefined;
+  };
+
   // --- /api/expenses ---
   app.get('/api/expenses', requireHouseholdAuth, async (req: AuthedRequest, res) => {
     const updatedAfterCheck = parseUpdatedAfterParam(
@@ -1339,20 +1392,28 @@ async function startServer() {
         if (cmp !== 0) return cmp;
         return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
       })
-      .map((e) => ({
-        ...stripDeletedFlag(e),
-        ...(e.type === 'fuel'
-          ? {
-              isFullTank: e.isFullTank !== false && e.isFullTank !== 0,
-              missedFillUp: e.missedFillUp === true || e.missedFillUp === 1,
-              towing: e.towing === true || e.towing === 1,
-              isOffRoad: e.isOffRoad === true || e.isOffRoad === 1,
-              originalVolumeUnit: VALID_VOLUME_UNITS.has(String(e.originalVolumeUnit))
-                ? String(e.originalVolumeUnit)
-                : 'L',
-            }
-          : {}),
-      }));
+      .map((e) => {
+        const base = stripDeletedFlag(e);
+        const type = VALID_TYPES.has(String(e.type)) ? String(e.type) : 'operating';
+        const lineItems = sanitizeServerLineItems(e.lineItems ?? e.lineItemsJson, type);
+        return {
+          ...base,
+          ...(type === 'fuel'
+            ? {
+                ...(e.isDraft === true || e.isDraft === 1 ? { isDraft: true } : {}),
+                isFullTank: e.isFullTank !== false && e.isFullTank !== 0,
+                missedFillUp: e.missedFillUp === true || e.missedFillUp === 1,
+                towing: e.towing === true || e.towing === 1,
+                isOffRoad: e.isOffRoad === true || e.isOffRoad === 1,
+                originalVolumeUnit: VALID_VOLUME_UNITS.has(String(e.originalVolumeUnit))
+                  ? String(e.originalVolumeUnit)
+                  : 'L',
+              }
+            : {
+                ...(lineItems ? { lineItems } : {}),
+              }),
+        };
+      });
     const deletedIds = rows.filter((e) => Boolean(e.deletedAt)).map((e) => String(e.id));
     res.json({ records, deletedIds, serverTime });
   });
@@ -1455,9 +1516,19 @@ async function startServer() {
             e.originalVolume !== ''
               ? Number(e.originalVolume)
               : NaN;
-          const planIds = Array.isArray(e.maintenancePlanIds)
-            ? e.maintenancePlanIds.filter(isValidId).slice(0, 40)
-            : [];
+          const sanitizedLineItems = sanitizeServerLineItems(e.lineItems ?? e.lineItemsJson, type);
+          const planIdsSet = new Set<string>(
+            Array.isArray(e.maintenancePlanIds) ? e.maintenancePlanIds.filter(isValidId) : []
+          );
+          if (type === 'maintenance' && sanitizedLineItems) {
+            for (const li of sanitizedLineItems) {
+              if (li.maintenancePlanId && isValidId(li.maintenancePlanId)) {
+                planIdsSet.add(li.maintenancePlanId);
+              }
+            }
+          }
+          const planIds = Array.from(planIdsSet).slice(0, 40);
+          const isDraft = type === 'fuel' && (e.isDraft === true || e.isDraft === 1);
           const towing = type === 'fuel' && (e.towing === true || e.towing === 1);
 
           const record: Record<string, unknown> = {
@@ -1476,6 +1547,7 @@ async function startServer() {
             ...(e.odometerEstimated === true || e.odometerEstimated === 1
               ? { odometerEstimated: true }
               : {}),
+            ...(isDraft ? { isDraft: true } : {}),
             totalCost: Math.max(0, Number((Number(e.totalCost) || 0).toFixed(2))),
             currency: VALID_CURRENCIES.has(String(e.currency)) ? String(e.currency) : 'CAD',
             ...(Number.isFinite(origCostRaw) && origCostRaw >= 0
@@ -1497,11 +1569,15 @@ async function startServer() {
               ? {
                   ...(e.litres !== undefined && e.litres !== null && Number.isFinite(Number(e.litres))
                     ? { litres: Math.max(0, Number(Number(e.litres).toFixed(3))) }
+                    : isDraft
+                    ? { litres: 0 }
                     : {}),
                   ...(e.pricePerLitre !== undefined &&
                   e.pricePerLitre !== null &&
                   Number.isFinite(Number(e.pricePerLitre))
                     ? { pricePerLitre: Math.max(0, Number(Number(e.pricePerLitre).toFixed(4))) }
+                    : isDraft
+                    ? { pricePerLitre: 0 }
                     : {}),
                   ...(Number.isFinite(discountRaw) && discountRaw > 0 && discountRaw <= 5
                     ? { pumpDiscountPerLitre: Number(discountRaw.toFixed(4)) }
@@ -1552,6 +1628,7 @@ async function startServer() {
                   ...(type === 'maintenance' && planIds.length > 0
                     ? { maintenancePlanIds: planIds }
                     : {}),
+                  ...(sanitizedLineItems ? { lineItems: sanitizedLineItems } : {}),
                 }),
             version: nextVersion,
             deletedAt: null,
@@ -3010,7 +3087,7 @@ async function startServer() {
         });
 
         const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash',
+          model: GEMINI_RECEIPT_MODEL,
           contents: {
             parts: [
               {
@@ -3020,7 +3097,7 @@ async function startServer() {
                 },
               },
               {
-                text: EXTRACTION_PROMPT,
+                text: RECEIPT_EXTRACTION_PROMPT,
               },
             ],
           },
@@ -3030,16 +3107,24 @@ async function startServer() {
               type: Type.OBJECT,
               properties: {
                 date: { type: Type.STRING, nullable: true },
+                time: { type: Type.STRING, nullable: true },
                 type: {
                   type: Type.STRING,
                   enum: ['fuel', 'maintenance', 'insurance', 'operating'],
                 },
                 subCategory: { type: Type.STRING, nullable: true },
                 odometer: { type: Type.NUMBER, nullable: true },
-                totalCost: { type: Type.NUMBER, nullable: true },
+                entryCurrency: { type: Type.STRING, enum: ['CAD', 'USD'], nullable: true },
                 currency: { type: Type.STRING, enum: ['CAD', 'USD'], nullable: true },
+                originalTotalCost: { type: Type.NUMBER, nullable: true },
+                totalCost: { type: Type.NUMBER, nullable: true },
+                originalVolume: { type: Type.NUMBER, nullable: true },
+                originalVolumeUnit: { type: Type.STRING, enum: ['L', 'gal'], nullable: true },
+                pricePerUnit: { type: Type.NUMBER, nullable: true },
                 litres: { type: Type.NUMBER, nullable: true },
                 pricePerLitre: { type: Type.NUMBER, nullable: true },
+                pumpDiscountPerLitre: { type: Type.NUMBER, nullable: true },
+                totalCostIncludesDiscount: { type: Type.BOOLEAN, nullable: true },
                 fuelGrade: {
                   type: Type.STRING,
                   enum: ['Regular', 'Mid', 'Premium', 'Diesel'],
@@ -3051,6 +3136,25 @@ async function startServer() {
                 nextDueOdometer: { type: Type.NUMBER, nullable: true },
                 nextDueDate: { type: Type.STRING, nullable: true },
                 warrantyExpires: { type: Type.STRING, nullable: true },
+                lineItems: {
+                  type: Type.ARRAY,
+                  nullable: true,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING },
+                      amount: { type: Type.NUMBER },
+                      subCategory: { type: Type.STRING, nullable: true },
+                    },
+                    required: ['label', 'amount'],
+                  },
+                },
+                needsReview: { type: Type.BOOLEAN, nullable: true },
+                warnings: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  nullable: true,
+                },
               },
               required: ['type'],
             },
@@ -3062,7 +3166,8 @@ async function startServer() {
           res.status(502).json({ error: 'Gemini returned an empty extraction response.' });
           return;
         }
-        const extracted = JSON.parse(rawText);
+        const parsed = JSON.parse(rawText);
+        const extracted = normalizeAndValidateScannedReceipt(parsed);
         res.json({ extracted });
       } catch (err) {
         res.status(502).json({

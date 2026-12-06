@@ -1,6 +1,11 @@
-import React from 'react';
-import { History, X } from 'lucide-react';
-import { APP_VERSION, CHANGELOG_RELEASES, type ChangeCategory } from '../data/changelog';
+import React, { useState } from 'react';
+import { ChevronDown, ChevronRight, Database, GitCommitHorizontal, History, X } from 'lucide-react';
+import {
+  APP_VERSION,
+  BUILD_INDEX_META,
+  CHANGELOG_RELEASES,
+  type ChangeCategory,
+} from '../data/changelog';
 import { AccessibleModal } from './ui/AccessibleModal';
 
 interface ChangelogModalProps {
@@ -15,6 +20,11 @@ const CATEGORY_COLOR: Record<ChangeCategory, string> = {
 };
 
 export const ChangelogModal: React.FC<ChangelogModalProps> = ({ open, onClose }) => {
+  const [showBuildIndex, setShowBuildIndex] = useState(false);
+
+  const hasAutoIndexData =
+    BUILD_INDEX_META.migrations.length > 0 || BUILD_INDEX_META.recentCommits.length > 0;
+
   return (
     <AccessibleModal
       open={open}
@@ -36,6 +46,8 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ open, onClose })
             <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
               Current release: v{APP_VERSION} · {CHANGELOG_RELEASES.length}{' '}
               {CHANGELOG_RELEASES.length === 1 ? 'release' : 'releases'}
+              {BUILD_INDEX_META.latestMigration ? ` · Schema #${BUILD_INDEX_META.latestMigration}` : ''}
+              {BUILD_INDEX_META.gitSha ? ` · ${BUILD_INDEX_META.gitSha}` : ''}
             </p>
           </div>
         </div>
@@ -90,12 +102,99 @@ export const ChangelogModal: React.FC<ChangelogModalProps> = ({ open, onClose })
             </ul>
           </article>
         ))}
+
+        {/* Auto-Indexed Schema & Build Log */}
+        {hasAutoIndexData && (
+          <section className="pt-5 pb-2">
+            <button
+              type="button"
+              onClick={() => setShowBuildIndex((prev) => !prev)}
+              aria-expanded={showBuildIndex}
+              className="w-full flex items-center justify-between gap-2 text-left py-1.5 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] transition-colors"
+            >
+              <span className="flex items-center gap-2">
+                {showBuildIndex ? (
+                  <ChevronDown className="w-4 h-4 text-[#C96F43] shrink-0" />
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-[#C96F43] shrink-0" />
+                )}
+                <span>
+                  Auto-Indexed Schema &amp; Build Log ({BUILD_INDEX_META.migrations.length} D1{' '}
+                  {BUILD_INDEX_META.migrations.length === 1 ? 'migration' : 'migrations'}
+                  {BUILD_INDEX_META.recentCommits.length > 0
+                    ? ` · ${BUILD_INDEX_META.recentCommits.length} recent commits`
+                    : ''}
+                  )
+                </span>
+              </span>
+              <span className="font-mono tabular-nums text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                Built {BUILD_INDEX_META.builtAt}
+              </span>
+            </button>
+
+            {showBuildIndex && (
+              <div className="mt-3 space-y-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#1E211F]/60 p-3.5">
+                {BUILD_INDEX_META.migrations.length > 0 && (
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#555B55] dark:text-[#9FA6A0] mb-2">
+                      <Database className="w-3.5 h-3.5 text-[#87968D]" />
+                      <span>Cloudflare D1 Migrations</span>
+                    </div>
+                    <ul className="space-y-1.5">
+                      {[...BUILD_INDEX_META.migrations].reverse().map((mig) => (
+                        <li
+                          key={mig.filename}
+                          className="grid grid-cols-[50px_1fr] gap-2 text-xs leading-snug"
+                        >
+                          <span className="font-mono font-semibold tabular-nums text-[#C96F43]">
+                            #{mig.id}
+                          </span>
+                          <span className="text-[#1A1D1A] dark:text-[#F2EFE9]">
+                            <span className="font-mono text-[11px] text-[#555B55] dark:text-[#9FA6A0] mr-1.5">
+                              {mig.filename}
+                            </span>
+                            {mig.description}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {BUILD_INDEX_META.recentCommits.length > 0 && (
+                  <div className="pt-3 border-t border-[#D4CEC2] dark:border-[#343A35]">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#555B55] dark:text-[#9FA6A0] mb-2">
+                      <GitCommitHorizontal className="w-3.5 h-3.5 text-[#C96F43]" />
+                      <span>Recent Build Commits</span>
+                    </div>
+                    <ul className="space-y-1.5">
+                      {BUILD_INDEX_META.recentCommits.map((commit) => (
+                        <li
+                          key={commit.sha}
+                          className="grid grid-cols-[62px_78px_1fr] gap-2 text-xs leading-snug"
+                        >
+                          <span className="font-mono text-[11px] text-[#C96F43]">{commit.sha}</span>
+                          <span className="font-mono tabular-nums text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                            {commit.date}
+                          </span>
+                          <span className="text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                            {commit.subject}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
       </div>
 
       {/* Footer */}
       <div className="px-4 sm:px-6 py-3.5 border-t border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 flex items-center justify-between gap-3 pb-safe">
         <span className="text-xs text-[#555B55] dark:text-[#9FA6A0] truncate">
-          RigStats · Offline-First Vehicle Cost Tracker
+          RigStats · Self-Indexed Release &amp; Schema History
         </span>
         <button
           type="button"

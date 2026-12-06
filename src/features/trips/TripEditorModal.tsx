@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, MapPin, Mountain, Plus, Truck, X } from 'lucide-react';
+import { Mountain, Truck, X } from 'lucide-react';
 import {
   TRIP_CATEGORY_META,
   getTrailerTypeLabel,
@@ -11,11 +11,11 @@ import {
   type TripWaypoint,
   type Vehicle,
 } from '../../types';
-import { formatNumber, getLatestOdometer } from '../../utils/calculations';
+import { getLatestOdometer } from '../../utils/calculations';
 import { getLocalDateString } from '../../utils/telemetry';
-import { KNOWN_LOCATIONS, resolveCityProvinceOffline } from '../../data/locationCatalog';
 import { IsoDateInput } from '../../components/IsoDateInput';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
+import { RouteWaypointsEditor } from './RouteWaypointsEditor';
 
 export const TRIP_CATEGORIES: TripCategory[] = ['road_trip', 'business', 'towing', 'personal'];
 
@@ -44,10 +44,13 @@ export function parseTripWaypoints(raw?: string): TripWaypoint[] {
 interface TripEditorModalProps {
   isOpen: boolean;
   editingTrip: Trip | null;
+  initialDraft?: Partial<TripDraft> | null;
+  pendingLinkStopCount?: number;
   activeVehicleId: string | null;
   motorizedVehicles: Vehicle[];
   trailers: Vehicle[];
   expenses: Expense[];
+  isOnline?: boolean;
   onClose: () => void;
   onSaveTrip: (draft: TripDraft, editingTripId: string | null) => Promise<void>;
 }
@@ -58,10 +61,13 @@ const inputClass =
 export const TripEditorModal: React.FC<TripEditorModalProps> = ({
   isOpen,
   editingTrip,
+  initialDraft = null,
+  pendingLinkStopCount = 0,
   activeVehicleId,
   motorizedVehicles,
   trailers,
   expenses,
+  isOnline = true,
   onClose,
   onSaveTrip,
 }) => {
@@ -79,9 +85,6 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
   const [tTrailerId, setTTrailerId] = useState('');
   const [tIsOffRoad, setTIsOffRoad] = useState(false);
   const [tWaypoints, setTWaypoints] = useState<TripWaypoint[]>([]);
-  const [wpInputName, setWpInputName] = useState('');
-  const [wpInputDate, setWpInputDate] = useState('');
-  const [wpInputOdo, setWpInputOdo] = useState('');
   const [tNotes, setTNotes] = useState<string>('');
   const [savingTrip, setSavingTrip] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -102,6 +105,22 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
       setTIsOffRoad(Boolean(editingTrip.isOffRoad));
       setTWaypoints(parseTripWaypoints(editingTrip.waypointsJson));
       setTNotes(editingTrip.notes || '');
+    } else if (initialDraft) {
+      setTName(initialDraft.name || '');
+      setTVehicleId(initialDraft.vehicleId || activeVehicleId || motorizedVehicles[0]?.id || '');
+      setTCategory(initialDraft.category || (initialDraft.towing ? 'towing' : 'road_trip'));
+      setTStatus(initialDraft.status || 'completed');
+      setTStartDate(initialDraft.startDate || getLocalDateString());
+      setTEndDate(initialDraft.endDate || '');
+      setTStartOdo(
+        initialDraft.startOdometer !== undefined ? String(initialDraft.startOdometer) : ''
+      );
+      setTEndOdo(initialDraft.endOdometer !== undefined ? String(initialDraft.endOdometer) : '');
+      setTTowing(Boolean(initialDraft.towing || initialDraft.trailerId || initialDraft.category === 'towing'));
+      setTTrailerId(initialDraft.trailerId || '');
+      setTIsOffRoad(Boolean(initialDraft.isOffRoad));
+      setTWaypoints(parseTripWaypoints(initialDraft.waypointsJson));
+      setTNotes(initialDraft.notes || '');
     } else {
       setTName('');
       setTVehicleId(activeVehicleId || motorizedVehicles[0]?.id || '');
@@ -117,54 +136,14 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
       setTWaypoints([]);
       setTNotes('');
     }
-    setWpInputName('');
-    setWpInputDate('');
-    setWpInputOdo('');
     setFormError(null);
-  }, [isOpen, editingTrip, activeVehicleId, motorizedVehicles]);
+  }, [isOpen, editingTrip, initialDraft, activeVehicleId, motorizedVehicles]);
 
   const latestVehicleOdo = useMemo(() => {
     const vehId = tVehicleId || activeVehicleId || motorizedVehicles[0]?.id || '';
     const veh = motorizedVehicles.find((v) => v.id === vehId);
     return getLatestOdometer(expenses, vehId, veh?.initialOdometer || 0);
   }, [tVehicleId, activeVehicleId, motorizedVehicles, expenses]);
-
-  const handleAddWaypoint = () => {
-    const trimmed = wpInputName.trim();
-    if (!trimmed) return;
-    const resolvedOffline = resolveCityProvinceOffline(trimmed);
-    const parsedOdo = wpInputOdo.trim() ? Math.round(Number(wpInputOdo)) : undefined;
-    const nextWp: TripWaypoint = {
-      id: `wp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: resolvedOffline ? resolvedOffline.label : trimmed.slice(0, 80),
-      lat: resolvedOffline?.latitude,
-      lng: resolvedOffline?.longitude,
-      date: wpInputDate.trim() || undefined,
-      odometer:
-        parsedOdo !== undefined && Number.isFinite(parsedOdo) && parsedOdo >= 0
-          ? parsedOdo
-          : undefined,
-    };
-    setTWaypoints((prev) => [...prev, nextWp]);
-    setWpInputName('');
-    setWpInputDate('');
-    setWpInputOdo('');
-  };
-
-  const moveWaypoint = (index: number, delta: -1 | 1) => {
-    setTWaypoints((prev) => {
-      const target = index + delta;
-      if (target < 0 || target >= prev.length) return prev;
-      const copy = [...prev];
-      const [item] = copy.splice(index, 1);
-      copy.splice(target, 0, item);
-      return copy;
-    });
-  };
-
-  const removeWaypoint = (id: string) => {
-    setTWaypoints((prev) => prev.filter((w) => w.id !== id));
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -254,7 +233,11 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
             {editingTrip ? 'Edit Trip Details' : 'Create New Trip'}
           </h2>
           <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
-            Active trips auto-attach to new fuel &amp; operating entries for that vehicle.
+            {pendingLinkStopCount > 0 && !editingTrip
+              ? `Saving will create this trip and automatically link ${pendingLinkStopCount} detected fuel stop${
+                  pendingLinkStopCount === 1 ? '' : 's'
+                }.`
+              : 'Active trips auto-attach to new fuel & operating entries for that vehicle.'}
           </p>
         </div>
         <button
@@ -509,132 +492,12 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
         </div>
 
         {/* Ordered Route Waypoints Editor */}
-        <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/50 p-3.5 space-y-3">
-          <div>
-            <p className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] flex items-center gap-1.5">
-              <MapPin className="w-3.5 h-3.5 text-[#C96F43]" />
-              Route Waypoints ({tWaypoints.length})
-            </p>
-            <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-              Add cities or stops in order to plot this route on the offline-ready maplet.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <div className="sm:col-span-5">
-              <input
-                type="text"
-                list="trip-waypoint-cities"
-                placeholder="City or stop (e.g. Banff, AB)"
-                value={wpInputName}
-                onChange={(e) => setWpInputName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddWaypoint();
-                  }
-                }}
-                className="w-full h-10 sm:h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
-              />
-            </div>
-            <div className="sm:col-span-3">
-              <IsoDateInput
-                compact
-                ariaLabel="Waypoint Date"
-                value={wpInputDate}
-                onChange={setWpInputDate}
-                className="w-full h-10 sm:h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2.5 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <input
-                type="number"
-                min="0"
-                placeholder="Odo km"
-                value={wpInputOdo}
-                onChange={(e) => setWpInputOdo(e.target.value)}
-                className="w-full h-10 sm:h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2.5 text-xs font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <button
-                type="button"
-                onClick={handleAddWaypoint}
-                className="w-full h-10 sm:h-9 rounded-lg bg-[#87968D] hover:bg-[#697870] text-white text-xs font-semibold inline-flex items-center justify-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Stop
-              </button>
-            </div>
-          </div>
-
-          <datalist id="trip-waypoint-cities">
-            {KNOWN_LOCATIONS.map((loc) => (
-              <option key={`${loc.city}-${loc.region}`} value={`${loc.city}, ${loc.region}`} />
-            ))}
-          </datalist>
-
-          {tWaypoints.length > 0 && (
-            <ol className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F]">
-              {tWaypoints.map((wp, idx) => (
-                <li
-                  key={wp.id}
-                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-5 h-5 rounded-full bg-[#C96F43]/15 text-[#C96F43] font-mono font-bold text-[10px] flex items-center justify-center shrink-0">
-                      {idx + 1}
-                    </span>
-                    <div className="min-w-0">
-                      <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate block">
-                        {wp.name}
-                      </span>
-                      <span className="text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0]">
-                        {[
-                          wp.date || null,
-                          typeof wp.odometer === 'number' ? `${formatNumber(wp.odometer)} km` : null,
-                          typeof wp.lat === 'number' && typeof wp.lng === 'number'
-                            ? `${wp.lat.toFixed(2)}, ${wp.lng.toFixed(2)}`
-                            : 'No GPS coords',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => moveWaypoint(idx, -1)}
-                      aria-label="Move waypoint up"
-                      className="min-h-[36px] min-w-[36px] sm:min-h-[28px] sm:min-w-[28px] flex items-center justify-center rounded hover:bg-[#EBE7DF] dark:hover:bg-[#242825] disabled:opacity-30"
-                    >
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === tWaypoints.length - 1}
-                      onClick={() => moveWaypoint(idx, 1)}
-                      aria-label="Move waypoint down"
-                      className="min-h-[36px] min-w-[36px] sm:min-h-[28px] sm:min-w-[28px] flex items-center justify-center rounded hover:bg-[#EBE7DF] dark:hover:bg-[#242825] disabled:opacity-30"
-                    >
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeWaypoint(wp.id)}
-                      aria-label="Remove waypoint"
-                      className="min-h-[36px] min-w-[36px] sm:min-h-[28px] sm:min-w-[28px] flex items-center justify-center rounded text-[#555B55] hover:text-[#C96F43]"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
+        <RouteWaypointsEditor
+          waypoints={tWaypoints}
+          onChange={setTWaypoints}
+          isOnline={isOnline}
+          variant="modal"
+        />
 
         {formError && (
           <div

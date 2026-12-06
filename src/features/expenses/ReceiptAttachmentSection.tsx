@@ -95,6 +95,7 @@ interface ReceiptAttachmentSectionProps {
   vehicleId: string;
   onCloseReview: () => void;
   onReviewSaved?: () => void;
+  onApplyToForm?: (extracted: ScannedReceiptData, file: PreparedReceiptFile | null) => void;
 }
 
 export const ReceiptAttachmentSection: React.FC<ReceiptAttachmentSectionProps> = ({
@@ -111,6 +112,7 @@ export const ReceiptAttachmentSection: React.FC<ReceiptAttachmentSectionProps> =
   vehicleId,
   onCloseReview,
   onReviewSaved,
+  onApplyToForm,
 }) => {
   const manualAttachInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -188,6 +190,7 @@ export const ReceiptAttachmentSection: React.FC<ReceiptAttachmentSectionProps> =
         defaultVehicleId={vehicleId}
         onClose={onCloseReview}
         onSaved={onReviewSaved}
+        onApplyToForm={onApplyToForm}
       />
     </>
   );

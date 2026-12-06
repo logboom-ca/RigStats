@@ -7,12 +7,16 @@ import {
   CalendarClock,
   Caravan,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   Edit3,
+  FileEdit,
   FileJson,
   FileText,
   Gauge,
+  ListTree,
   MapPin,
   Mountain,
   Paperclip,
@@ -125,12 +129,18 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
     onCancelDelete,
   }) => {
     const [showFlagDetails, setShowFlagDetails] = useState(false);
+    const [showLineItems, setShowLineItems] = useState(false);
     const hasAttachment =
       attachmentCount > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
     const effectivePpl =
       exp.type === 'fuel' && exp.pricePerLitre
         ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
         : undefined;
+    const isDraftFuel = exp.type === 'fuel' && exp.isDraft === true;
+    const lineItems =
+      exp.type !== 'fuel' && Array.isArray(exp.lineItems) && exp.lineItems.length > 0
+        ? exp.lineItems
+        : null;
     const hasErrorFlag = flags.some((f) => f.severity === 'error');
     const hasL100KmFlag = flags.some(
       (f) => f.code === 'l100km_low' || f.code === 'l100km_high'
@@ -141,12 +151,16 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
       <div
         role="row"
         aria-selected={isSelected}
-        className={`grid grid-cols-[44px_118px_168px_minmax(200px,1fr)_136px_118px_124px] xl:grid-cols-[44px_118px_168px_minmax(220px,1fr)_136px_118px_100px_124px] items-start border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors text-sm ${
+        className={`grid grid-cols-[44px_118px_168px_minmax(200px,1fr)_136px_118px_124px] xl:grid-cols-[44px_118px_168px_minmax(220px,1fr)_136px_118px_100px_124px] items-start border-b hover:bg-[#EBE7DF]/55 dark:hover:bg-[#1E211F]/65 transition-colors text-sm ${
+          isDraftFuel
+            ? 'border-dashed border-[#C96F43]/55 dark:border-[#C96F43]/50'
+            : 'border-[#D4CEC2]/70 dark:border-[#343A35]/70'
+        } ${
           isSelected
             ? 'bg-[#C96F43]/10 dark:bg-[#C96F43]/15'
             : hasErrorFlag
             ? 'bg-[#B8432E]/6 dark:bg-[#F07E68]/8'
-            : flags.length > 0
+            : flags.length > 0 || isDraftFuel
             ? 'bg-[#C96F43]/5'
             : ''
         }`}
@@ -207,25 +221,55 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
               </span>
             )}
           </div>
-          {flags.length > 0 && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowFlagDetails((prev) => !prev);
-              }}
-              aria-expanded={showFlagDetails}
-              title={tooltipText}
-              className={`mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold transition-colors ${
-                hasErrorFlag
-                  ? 'border-[#B8432E]/45 bg-[#B8432E]/12 text-[#B8432E] dark:border-[#F07E68]/45 dark:bg-[#F07E68]/15 dark:text-[#F07E68]'
-                  : 'border-[#C96F43]/45 bg-[#C96F43]/12 text-[#C96F43]'
-              }`}
-            >
-              <AlertTriangle className="w-3 h-3 shrink-0" />
-              Review{flags.length > 1 ? ` (${flags.length})` : ''}
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-1 mt-1">
+            {isDraftFuel && (
+              <span
+                title="Draft fuel receipt — add volume and cost to complete"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-dashed border-[#C96F43]/60 bg-[#C96F43]/10 text-[#C96F43] text-[10px] font-semibold"
+              >
+                <FileEdit className="w-2.5 h-2.5 shrink-0" />
+                Draft
+              </span>
+            )}
+            {lineItems && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowLineItems((prev) => !prev);
+                }}
+                aria-expanded={showLineItems}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#87968D]/45 bg-[#87968D]/12 text-[#4E5E55] dark:text-[#B5C4BB] text-[10px] font-semibold hover:bg-[#87968D]/20 transition-colors"
+              >
+                <ListTree className="w-2.5 h-2.5 shrink-0" />
+                {lineItems.length} {lineItems.length === 1 ? 'item' : 'items'}
+                {showLineItems ? (
+                  <ChevronUp className="w-2.5 h-2.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-2.5 h-2.5 shrink-0" />
+                )}
+              </button>
+            )}
+            {flags.length > 0 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowFlagDetails((prev) => !prev);
+                }}
+                aria-expanded={showFlagDetails}
+                title={tooltipText}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold transition-colors ${
+                  hasErrorFlag
+                    ? 'border-[#B8432E]/45 bg-[#B8432E]/12 text-[#B8432E] dark:border-[#F07E68]/45 dark:bg-[#F07E68]/15 dark:text-[#F07E68]'
+                    : 'border-[#C96F43]/45 bg-[#C96F43]/12 text-[#C96F43]'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                Review{flags.length > 1 ? ` (${flags.length})` : ''}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Details & Vendor */}
@@ -344,6 +388,15 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
                     Mark Missed Fill-Up
                   </button>
                 )}
+                {isDraftFuel && (
+                  <button
+                    type="button"
+                    onClick={() => onEdit(exp)}
+                    className="px-1.5 py-0.5 rounded border border-[#C96F43]/50 bg-[#C96F43]/10 text-[10px] font-semibold text-[#C96F43] hover:bg-[#C96F43]/20 transition-colors"
+                  >
+                    Complete Draft
+                  </button>
+                )}
                 {exp.odometerEstimated && (
                   <button
                     type="button"
@@ -355,6 +408,41 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
                 )}
               </div>
             </div>
+          )}
+          {lineItems && showLineItems && (
+            <ul className="mt-1.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#1E211F]/80 divide-y divide-[#D4CEC2]/60 dark:divide-[#343A35]/60 text-[11px]">
+              {lineItems.map((li) => {
+                const linkedPlan = li.maintenancePlanId
+                  ? planMap.get(li.maintenancePlanId)
+                  : undefined;
+                return (
+                  <li
+                    key={li.id}
+                    className="px-2.5 py-1.5 flex items-start justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        {li.label}
+                      </span>
+                      {(li.subCategory || linkedPlan) && (
+                        <span className="text-[#555B55] dark:text-[#9FA6A0]">
+                          {' '}
+                          · {linkedPlan ? linkedPlan.title : li.subCategory}
+                        </span>
+                      )}
+                      {li.notes && (
+                        <span className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                          {li.notes}
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] shrink-0">
+                      {formatCurrency(li.amount, 'CAD')}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
           )}
           {exp.type === 'maintenance' &&
             (exp.nextDueOdometer ||
@@ -539,12 +627,18 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
     onCancelDelete,
   }) => {
     const [showFlagDetails, setShowFlagDetails] = useState(false);
+    const [showLineItems, setShowLineItems] = useState(false);
     const hasAttachment =
       attachmentCount > 0 || Boolean(exp.receiptKey || exp.hasLocalReceipt);
     const effectivePpl =
       exp.type === 'fuel' && exp.pricePerLitre
         ? Math.max(0, exp.pricePerLitre - (exp.pumpDiscountPerLitre || 0))
         : undefined;
+    const isDraftFuel = exp.type === 'fuel' && exp.isDraft === true;
+    const lineItems =
+      exp.type !== 'fuel' && Array.isArray(exp.lineItems) && exp.lineItems.length > 0
+        ? exp.lineItems
+        : null;
     const hasErrorFlag = flags.some((f) => f.severity === 'error');
     const hasL100KmFlag = flags.some(
       (f) => f.code === 'l100km_low' || f.code === 'l100km_high'
@@ -554,11 +648,13 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
     return (
       <div
         className={`rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border p-4 space-y-2 h-full flex flex-col justify-between transition-colors ${
+          isDraftFuel ? 'border-dashed' : ''
+        } ${
           isSelected
             ? 'border-[#C96F43] bg-[#C96F43]/8 dark:bg-[#C96F43]/12'
             : hasErrorFlag
             ? 'border-[#B8432E]/60 dark:border-[#F07E68]/60'
-            : flags.length > 0
+            : flags.length > 0 || isDraftFuel
             ? 'border-[#C96F43]/60'
             : 'border-[#D4CEC2] dark:border-[#343A35]'
         }`}
@@ -587,14 +683,41 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
                     ? `${exp.brand} — ${exp.vendor}`
                     : exp.vendor || exp.brand || exp.subCategory || CATEGORY_META[exp.type].label}
                 </p>
-                <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                  <span style={{ color: CATEGORY_META[exp.type].color }} className="font-medium">
-                    {CATEGORY_META[exp.type].label}
-                  </span>
-                  {exp.towing ? ' · Towing' : ''}
-                  {exp.isOffRoad ? ' · Off-Road' : ''}
-                  {exp.missedFillUp ? ' · Missed' : ''}
-                </p>
+                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                  <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                    <span style={{ color: CATEGORY_META[exp.type].color }} className="font-medium">
+                      {CATEGORY_META[exp.type].label}
+                    </span>
+                    {exp.towing ? ' · Towing' : ''}
+                    {exp.isOffRoad ? ' · Off-Road' : ''}
+                    {exp.missedFillUp ? ' · Missed' : ''}
+                  </p>
+                  {isDraftFuel && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-dashed border-[#C96F43]/60 bg-[#C96F43]/10 text-[#C96F43] text-[10px] font-semibold">
+                      <FileEdit className="w-2.5 h-2.5 shrink-0" />
+                      Draft
+                    </span>
+                  )}
+                  {lineItems && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowLineItems((prev) => !prev);
+                      }}
+                      aria-expanded={showLineItems}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#87968D]/45 bg-[#87968D]/12 text-[#4E5E55] dark:text-[#B5C4BB] text-[10px] font-semibold"
+                    >
+                      <ListTree className="w-2.5 h-2.5 shrink-0" />
+                      {lineItems.length} {lineItems.length === 1 ? 'item' : 'items'}
+                      {showLineItems ? (
+                        <ChevronUp className="w-2.5 h-2.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-2.5 h-2.5 shrink-0" />
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
             <div className="text-right shrink-0">
@@ -647,8 +770,17 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
               ) : (
                 <p className="leading-snug">{flags.map((f) => f.reason).join(' · ')}</p>
               )}
-              {(hasL100KmFlag || exp.odometerEstimated) && (
+              {(hasL100KmFlag || exp.odometerEstimated || isDraftFuel) && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {isDraftFuel && (
+                    <button
+                      type="button"
+                      onClick={() => onEdit(exp)}
+                      className="min-h-[30px] px-2.5 rounded border border-current/50 bg-[#F7F5F0]/90 dark:bg-[#242825]/90 text-[11px] font-semibold"
+                    >
+                      Complete Draft
+                    </button>
+                  )}
                   {exp.type === 'fuel' && hasL100KmFlag && exp.isFullTank !== false && (
                     <button
                       type="button"
@@ -754,6 +886,39 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
 
           {exp.notes && (
             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">{exp.notes}</p>
+          )}
+
+          {lineItems && showLineItems && (
+            <ul className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#1E211F]/80 divide-y divide-[#D4CEC2]/60 dark:divide-[#343A35]/60 text-xs">
+              {lineItems.map((li) => {
+                const linkedPlan = li.maintenancePlanId
+                  ? planMap.get(li.maintenancePlanId)
+                  : undefined;
+                return (
+                  <li
+                    key={li.id}
+                    className="px-2.5 py-2 flex items-start justify-between gap-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">{li.label}</p>
+                      {(li.subCategory || linkedPlan) && (
+                        <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                          {linkedPlan ? linkedPlan.title : li.subCategory}
+                        </p>
+                      )}
+                      {li.notes && (
+                        <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+                          {li.notes}
+                        </p>
+                      )}
+                    </div>
+                    <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] shrink-0">
+                      {formatCurrency(li.amount, 'CAD')}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
           )}
 
           {exp.type === 'maintenance' &&
@@ -1024,6 +1189,10 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           .map((pid) => planMap.get(pid)?.title || '')
           .join(' ')
           .toLowerCase();
+        const lineItemsText = (e.lineItems || [])
+          .map((li) => `${li.label} ${li.subCategory || ''} ${li.notes || ''}`)
+          .join(' ')
+          .toLowerCase();
         const locLabel =
           typeof e.latitude === 'number' && typeof e.longitude === 'number'
             ? (resolveCoordinatesOffline(e.latitude, e.longitude)?.label || '').toLowerCase()
@@ -1032,6 +1201,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           tName.includes(q) ||
           trName.includes(q) ||
           planText.includes(q) ||
+          lineItemsText.includes(q) ||
           locLabel.includes(q) ||
           e.vendor.toLowerCase().includes(q) ||
           (e.brand || '').toLowerCase().includes(q) ||

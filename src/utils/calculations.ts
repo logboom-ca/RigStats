@@ -24,6 +24,7 @@ import {
   type MaintenancePlanItem,
   type MaintenancePlanItemStatus,
   type MonthlyCostPoint,
+  type SuggestedTrip,
   type SyncStatus,
   type TireEvent,
   type TireSet,
@@ -443,7 +444,16 @@ export function detectFuelAnomalies(
       }
 
       if (exp.type === 'fuel') {
-        if (!exp.litres || exp.litres <= 0) {
+        if (exp.isDraft === true) {
+          const reason = 'Draft receipt — add volume and cost to complete';
+          pushAnomaly(exp.id, {
+            code: 'draft_receipt',
+            severity: 'warning',
+            label: 'Draft',
+            reason,
+            detail: reason,
+          });
+        } else if (!exp.litres || exp.litres <= 0) {
           const reason = 'Fuel volume must be greater than 0 L to calculate fuel economy.';
           pushAnomaly(exp.id, {
             code: 'zero_volume',
@@ -518,7 +528,7 @@ export function detectFuelAnomalies(
       dateMs: number;
     }
     const pricedEntries: PricedFuelEntry[] = vExpenses
-      .filter((e) => e.type === 'fuel')
+      .filter((e) => e.type === 'fuel' && e.isDraft !== true)
       .sort(compareExpensesAsc)
       .map((exp) => {
         const netPpl =
@@ -601,22 +611,30 @@ export function detectFuelAnomalies(
     }
 
     // 4. Fuel Economy Outlier check (`l100km_low` / `l100km_high`)
+    // Include isDraft entries in the chronological chain so they break L/100km spans cleanly
     const fuelLogs = vExpenses
-      .filter((e) => e.type === 'fuel' && e.litres && e.litres > 0 && e.odometer > 0)
+      .filter(
+        (e) =>
+          e.type === 'fuel' &&
+          (e.isDraft === true || (Boolean(e.litres && e.litres > 0) && e.odometer > 0))
+      )
       .sort((a, b) => {
-        if (a.odometer !== b.odometer) return a.odometer - b.odometer;
+        if (a.odometer > 0 && b.odometer > 0 && a.odometer !== b.odometer) {
+          return a.odometer - b.odometer;
+        }
         const dateCmp = a.date.localeCompare(b.date);
         if (dateCmp !== 0) return dateCmp;
         return (a.time || '').localeCompare(b.time || '');
       });
 
+    const firstNonDraftFuel = fuelLogs.find((e) => e.isDraft !== true && e.odometer > 0);
     const hasExplicitBaseline =
       Boolean(vehicle?.initialOdometerDate) &&
       typeof vehicle?.initialOdometer === 'number' &&
       vehicle.initialOdometer >= 0 &&
-      fuelLogs.length > 0 &&
-      fuelLogs[0].date >= (vehicle?.initialOdometerDate || '') &&
-      fuelLogs[0].odometer > (vehicle?.initialOdometer ?? 0);
+      Boolean(firstNonDraftFuel) &&
+      firstNonDraftFuel!.date >= (vehicle?.initialOdometerDate || '') &&
+      firstNonDraftFuel!.odometer > (vehicle?.initialOdometer ?? 0);
 
     let lastFullOdometer: number | null = hasExplicitBaseline ? vehicle!.initialOdometer : null;
     let lastFullEstimated = false;
@@ -631,6 +649,15 @@ export function detectFuelAnomalies(
     const validIntervals: ValidInterval[] = [];
 
     for (const entry of fuelLogs) {
+      // Draft fuel entries break the chain and clear the anchor so both this row and the next fill-up skip L/100km
+      if (entry.isDraft === true) {
+        lastFullOdometer = null;
+        lastFullEstimated = false;
+        accumulatedLitres = 0;
+        accumulatedTowing = false;
+        continue;
+      }
+
       const isFull = entry.isFullTank !== false;
       const litres = entry.litres || 0;
 
@@ -763,7 +790,9 @@ export function calculateFuelEconomySeries(
 
   for (const exp of allExpenses) {
     if (exp.deletedAt) continue;
-    if (exp.type !== 'fuel' || !exp.litres || exp.litres <= 0 || exp.odometer <= 0) continue;
+    if (exp.type !== 'fuel') continue;
+    // Keep isDraft entries in the sequence so they break L/100km chains cleanly
+    if (exp.isDraft !== true && (!exp.litres || exp.litres <= 0 || exp.odometer <= 0)) continue;
     const list = fuelByVehicle.get(exp.vehicleId) || [];
     list.push(exp);
     fuelByVehicle.set(exp.vehicleId, list);
@@ -774,19 +803,22 @@ export function calculateFuelEconomySeries(
   for (const [vehicleId, fuelLogs] of fuelByVehicle.entries()) {
     const vehicle = vehicleMap.get(vehicleId);
     const sorted = [...fuelLogs].sort((a, b) => {
-      if (a.odometer !== b.odometer) return a.odometer - b.odometer;
+      if (a.odometer > 0 && b.odometer > 0 && a.odometer !== b.odometer) {
+        return a.odometer - b.odometer;
+      }
       const dateCmp = a.date.localeCompare(b.date);
       if (dateCmp !== 0) return dateCmp;
       return (a.time || '').localeCompare(b.time || '');
     });
 
+    const firstNonDraft = sorted.find((e) => e.isDraft !== true && e.odometer > 0);
     const hasExplicitBaseline =
       Boolean(vehicle?.initialOdometerDate) &&
       typeof vehicle?.initialOdometer === 'number' &&
       vehicle.initialOdometer >= 0 &&
-      sorted.length > 0 &&
-      sorted[0].date >= (vehicle?.initialOdometerDate || '') &&
-      sorted[0].odometer > (vehicle?.initialOdometer ?? 0);
+      Boolean(firstNonDraft) &&
+      firstNonDraft!.date >= (vehicle?.initialOdometerDate || '') &&
+      firstNonDraft!.odometer > (vehicle?.initialOdometer ?? 0);
 
     let lastFullOdometer: number | null = hasExplicitBaseline
       ? vehicle!.initialOdometer
@@ -798,6 +830,17 @@ export function calculateFuelEconomySeries(
     let accumulatedOffRoad = false;
 
     for (const entry of sorted) {
+      // Draft fuel-up: break chain completely so both this entry and the immediately following fill-up skip L/100km
+      if (entry.isDraft === true) {
+        lastFullOdometer = null;
+        lastFullEstimated = false;
+        accumulatedLitres = 0;
+        accumulatedPartials = false;
+        accumulatedTowing = false;
+        accumulatedOffRoad = false;
+        continue;
+      }
+
       const isFull = entry.isFullTank !== false;
       const litres = entry.litres || 0;
 
@@ -957,6 +1000,9 @@ export function calculateKpis(
 
   for (const exp of filteredExpenses) {
     if (exp.type === 'fuel') {
+      if (exp.isDraft === true) {
+        continue;
+      }
       fuelSpend += exp.totalCost;
       fillUpCount += 1;
       if (typeof exp.litres === 'number' && exp.litres > 0) {
@@ -1922,17 +1968,18 @@ export function estimateVehicleKmPerDay(
   return Number((km / days).toFixed(2));
 }
 
-function matchesMaintenancePlanItem(item: MaintenancePlanItem, exp: Expense): boolean {
-  // Explicit multi-select plan item link takes highest priority
-  if (Array.isArray(exp.maintenancePlanIds) && exp.maintenancePlanIds.includes(item.id)) {
-    return true;
-  }
-
+function matchesMaintenancePlanItemFallback(item: MaintenancePlanItem, exp: Expense): boolean {
   const keywords = item.matchKeywords
     .split(',')
     .map((k) => k.trim().toLowerCase())
     .filter((k) => k.length >= 2);
-  const haystack = `${exp.subCategory || ''} ${exp.notes || ''} ${exp.vendor || ''}`.toLowerCase();
+  const lineItemsText = Array.isArray(exp.lineItems)
+    ? exp.lineItems
+        .map((li) => `${li.label || ''} ${li.subCategory || ''} ${li.notes || ''}`)
+        .join(' ')
+    : '';
+  const haystack =
+    `${exp.subCategory || ''} ${exp.notes || ''} ${exp.vendor || ''} ${lineItemsText}`.toLowerCase();
 
   if (keywords.length > 0) {
     if (keywords.some((kw) => haystack.includes(kw))) {
@@ -1951,7 +1998,41 @@ function matchesMaintenancePlanItem(item: MaintenancePlanItem, exp: Expense): bo
     return false;
   }
 
+  // Fallback on title tokens when no explicit matchKeywords are defined
+  const titleLower = item.title.trim().toLowerCase();
+  if (titleLower.length >= 4 && haystack.includes(titleLower)) {
+    return true;
+  }
+
   return (exp.subCategory || '').toLowerCase() === (item.subCategory || '').toLowerCase();
+}
+
+function hasExplicitMaintenancePlanLink(item: MaintenancePlanItem, exp: Expense): boolean {
+  if (Array.isArray(exp.maintenancePlanIds) && exp.maintenancePlanIds.includes(item.id)) {
+    return true;
+  }
+  if (
+    Array.isArray(exp.lineItems) &&
+    exp.lineItems.some((li) => li.maintenancePlanId === item.id)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function matchesMaintenancePlanItem(
+  item: MaintenancePlanItem,
+  exp: Expense,
+  excludedFallbackIds?: ReadonlySet<string>
+): boolean {
+  // Explicit multi-select plan item link or split line-item link takes highest priority
+  if (hasExplicitMaintenancePlanLink(item, exp)) {
+    return true;
+  }
+  if (excludedFallbackIds?.has(exp.id)) {
+    return false;
+  }
+  return matchesMaintenancePlanItemFallback(item, exp);
 }
 
 function isTireRotationPlanItem(item: MaintenancePlanItem): boolean {
@@ -1973,13 +2054,14 @@ export function calculateVehicleMaintenancePlanStatuses(
   planItems: MaintenancePlanItem[],
   expenses: Expense[],
   tireEvents: TireEvent[] = [],
-  todayIso: string = new Date().toISOString().slice(0, 10)
+  todayIso: string = new Date().toISOString().slice(0, 10),
+  excludedFallbackByPlanId?: Record<string, string[]>
 ): MaintenancePlanItemStatus[] {
   const latestOdo = getLatestOdometer(expenses, vehicle.id, vehicle.initialOdometer, tireEvents);
   const kmPerDay = estimateVehicleKmPerDay(vehicle, expenses, tireEvents);
 
   const vehicleMaintExpenses = expenses
-    .filter((e) => e.vehicleId === vehicle.id && e.type === 'maintenance')
+    .filter((e) => e.vehicleId === vehicle.id && e.type === 'maintenance' && !e.deletedAt)
     .sort(compareExpensesAsc);
 
   const vehicleRotationEvents = tireEvents
@@ -1997,9 +2079,12 @@ export function calculateVehicleMaintenancePlanStatuses(
     );
 
   return itemsForVehicle.map((item) => {
+    const excludedSet = excludedFallbackByPlanId?.[item.id]
+      ? new Set(excludedFallbackByPlanId[item.id])
+      : undefined;
     let latestExp: Expense | null = null;
     for (const exp of vehicleMaintExpenses) {
-      if (matchesMaintenancePlanItem(item, exp)) {
+      if (matchesMaintenancePlanItem(item, exp, excludedSet)) {
         latestExp = exp;
       }
     }
@@ -3294,7 +3379,7 @@ export function calculateFuelPriceHistory(
 
   const fuelEntries = expenses
     .filter((exp) => {
-      if (exp.type !== 'fuel') return false;
+      if (exp.type !== 'fuel' || exp.isDraft === true) return false;
       if (fuelGrade !== 'all' && (exp.fuelGrade || 'Regular') !== fuelGrade) return false;
       if (start && exp.date < start) return false;
       if (end && exp.date > end) return false;
@@ -3722,5 +3807,498 @@ export function applyExpenseRowPatch(
 
   return next;
 }
+
+// ============================================================================
+// Dynamic Auto Trip Detection
+// ============================================================================
+
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+function formatSuggestedTripName(startDate: string, hasUsd: boolean): string {
+  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(startDate);
+  if (!match) return hasUsd ? 'US Road Trip' : 'Road Trip';
+  const year = match[1];
+  const monthIdx = Number(match[2]) - 1;
+  const mon = SHORT_MONTHS[monthIdx] || 'Road';
+  return hasUsd ? `${mon} ${year} US Road Trip` : `${mon} ${year} Road Trip`;
+}
+
+function computeNumericMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+export interface DetectSuggestedTripsOptions {
+  dismissedKeys?: Iterable<string>;
+  fallbackBaselineKmPerDay?: number;
+  maxClusterGapDays?: number;
+}
+
+export interface SuggestedTripsDetectionResult {
+  baselineKmPerDay: number;
+  suggestions: SuggestedTrip[];
+}
+
+/**
+ * Dynamically detects likely road trips from unlinked fuel history for a vehicle:
+ * - Step A: Computes vehicle baseline daily driving pace (median km/day over >= 5 real intervals, fallback 50 km/day).
+ * - Step B: Flags unlinked, non-overlapping fuel legs with high pace, rapid long legs, USD currency, towing, or off-road.
+ * - Step C: Clusters consecutive flagged legs within <= 4 days and retains trips >= 400 km or >= 2 fuel stops.
+ */
+export function detectSuggestedTripsWithMeta(
+  expenses: Expense[],
+  trips: Trip[],
+  vehicle: Pick<Vehicle, 'id'> | null | undefined,
+  options?: DetectSuggestedTripsOptions
+): SuggestedTripsDetectionResult {
+  const fallbackBaseline = options?.fallbackBaselineKmPerDay ?? 50;
+  const maxGapDays = options?.maxClusterGapDays ?? 4;
+  if (!vehicle?.id) {
+    return { baselineKmPerDay: fallbackBaseline, suggestions: [] };
+  }
+
+  const dismissedSet = new Set<string>(options?.dismissedKeys ?? []);
+
+  // Step A: Real, non-deleted fuel expenses with verified odometer > 0
+  const fuelEntries = expenses
+    .filter(
+      (e) =>
+        e.vehicleId === vehicle.id &&
+        e.type === 'fuel' &&
+        !e.deletedAt &&
+        e.isDraft !== true &&
+        typeof e.odometer === 'number' &&
+        e.odometer > 0 &&
+        !e.odometerEstimated &&
+        /^\d{4}-\d{2}-\d{2}$/.test(e.date)
+    )
+    .sort((a, b) => {
+      const dateCmp = a.date.localeCompare(b.date);
+      if (dateCmp !== 0) return dateCmp;
+      if (a.odometer !== b.odometer) return a.odometer - b.odometer;
+      return (a.time || '').localeCompare(b.time || '');
+    });
+
+  const paceSamples: number[] = [];
+  for (let i = 1; i < fuelEntries.length; i++) {
+    const prev = fuelEntries[i - 1];
+    const curr = fuelEntries[i];
+    if (curr.missedFillUp === true) continue;
+    const dist = curr.odometer - prev.odometer;
+    if (dist <= 0) continue;
+    const days = Math.max(1, daysBetweenIsoDates(prev.date, curr.date) ?? 1);
+    paceSamples.push(dist / days);
+  }
+
+  const baselineKmPerDay =
+    paceSamples.length >= 5
+      ? Math.max(1, Number(computeNumericMedian(paceSamples).toFixed(1)))
+      : fallbackBaseline;
+
+  // Existing non-deleted trip date ranges for this vehicle
+  const existingTripRanges = trips
+    .filter((t) => t.vehicleId === vehicle.id && !t.deletedAt && /^\d{4}-\d{2}-\d{2}$/.test(t.startDate))
+    .map((t) => ({
+      startDate: t.startDate,
+      endDate: t.endDate && /^\d{4}-\d{2}-\d{2}$/.test(t.endDate) ? t.endDate : t.startDate,
+    }));
+
+  const isInsideExistingTrip = (dateStr: string): boolean =>
+    existingTripRanges.some((r) => dateStr >= r.startDate && dateStr <= r.endDate);
+
+  // Step B: Flag unlinked, non-overlapping travel legs
+  interface FlaggedLeg {
+    expense: Expense;
+    prevOdometer: number | null;
+    distanceKm: number;
+    kmPerDay: number;
+    highPace: boolean;
+    longLeg: boolean;
+  }
+
+  const flaggedLegs: FlaggedLeg[] = [];
+  const highPaceThreshold = Math.max(baselineKmPerDay * 2.5, 150);
+
+  for (let i = 0; i < fuelEntries.length; i++) {
+    const curr = fuelEntries[i];
+    if (curr.tripId || isInsideExistingTrip(curr.date)) continue;
+
+    const prev = i > 0 ? fuelEntries[i - 1] : null;
+    const rawDist =
+      prev && !curr.missedFillUp && curr.odometer > prev.odometer
+        ? curr.odometer - prev.odometer
+        : 0;
+    const calendarDays = prev ? Math.max(1, daysBetweenIsoDates(prev.date, curr.date) ?? 1) : 1;
+    const kmPerDay = rawDist > 0 ? rawDist / calendarDays : 0;
+
+    const highPace = kmPerDay >= highPaceThreshold;
+    const longLeg = calendarDays <= 2 && rawDist >= 250;
+    const isUsd = curr.currency === 'USD';
+    const isTow = curr.towing === true;
+    const isOffRoad = curr.isOffRoad === true;
+
+    if (highPace || longLeg || isUsd || isTow || isOffRoad) {
+      flaggedLegs.push({
+        expense: curr,
+        prevOdometer: prev && prev.odometer < curr.odometer ? prev.odometer : null,
+        distanceKm: rawDist,
+        kmPerDay,
+        highPace,
+        longLeg,
+      });
+    }
+  }
+
+  // Step C: Cluster consecutive flagged legs within <= 4 days
+  const clusters: FlaggedLeg[][] = [];
+  for (const leg of flaggedLegs) {
+    const activeCluster = clusters[clusters.length - 1];
+    if (!activeCluster) {
+      clusters.push([leg]);
+      continue;
+    }
+    const prevLeg = activeCluster[activeCluster.length - 1];
+    const gapDays = daysBetweenIsoDates(prevLeg.expense.date, leg.expense.date);
+    if (gapDays !== null && gapDays >= 0 && gapDays <= maxGapDays) {
+      activeCluster.push(leg);
+    } else {
+      clusters.push([leg]);
+    }
+  }
+
+  const suggestions: SuggestedTrip[] = [];
+  for (const cluster of clusters) {
+    const first = cluster[0];
+    const last = cluster[cluster.length - 1];
+    const startDate = first.expense.date;
+    const endDate = last.expense.date;
+    const key = `${vehicle.id}:${startDate}:${endDate}`;
+    if (dismissedSet.has(key)) continue;
+
+    const startOdometer = first.prevOdometer ?? first.expense.odometer;
+    const endOdometer = last.expense.odometer;
+    const odoSpan =
+      startOdometer !== null && endOdometer !== null && endOdometer > startOdometer
+        ? endOdometer - startOdometer
+        : 0;
+    const legSum = cluster.reduce((sum, l) => sum + l.distanceKm, 0);
+    const distanceKm = Math.round(Math.max(odoSpan, legSum));
+    const fuelStopCount = cluster.length;
+
+    if (distanceKm < 400 && fuelStopCount < 2) continue;
+
+    const spanDays = Math.max(1, (daysBetweenIsoDates(startDate, endDate) ?? 0) + 1);
+    const avgKmPerDay = Number((distanceKm / spanDays).toFixed(1));
+    const totalFuelCost = Number(
+      cluster.reduce((sum, l) => sum + (Number.isFinite(l.expense.totalCost) ? l.expense.totalCost : 0), 0).toFixed(2)
+    );
+    const hasUsd = cluster.some((l) => l.expense.currency === 'USD');
+    const hasTowing = cluster.some((l) => l.expense.towing === true);
+    const hasOffRoad = cluster.some((l) => l.expense.isOffRoad === true);
+    const suggestedName = formatSuggestedTripName(startDate, hasUsd);
+
+    const reasons: string[] = [];
+    if (baselineKmPerDay > 0 && avgKmPerDay >= baselineKmPerDay * 1.5) {
+      reasons.push(
+        `${Math.round(avgKmPerDay)} km/day (${(avgKmPerDay / baselineKmPerDay).toFixed(1)}× normal)`
+      );
+    } else if (distanceKm >= 400) {
+      reasons.push(`${formatNumber(distanceKm)} km span`);
+    }
+    if (fuelStopCount >= 2) reasons.push(`${fuelStopCount} fuel stops`);
+    if (hasUsd) reasons.push('US fuel stops');
+    if (hasTowing) reasons.push('towing logged');
+    if (hasOffRoad) reasons.push('off-road logged');
+
+    suggestions.push({
+      key,
+      vehicleId: vehicle.id,
+      startDate,
+      endDate,
+      startOdometer,
+      endOdometer,
+      distanceKm,
+      days: spanDays,
+      avgKmPerDay,
+      baselineKmPerDay,
+      expenseIds: cluster.map((l) => l.expense.id),
+      fuelStopCount,
+      totalFuelCost,
+      hasUsd,
+      hasTowing,
+      hasOffRoad,
+      suggestedName,
+      reason: reasons.join(' · ') || 'High-distance travel cluster',
+    });
+  }
+
+  suggestions.sort((a, b) => b.startDate.localeCompare(a.startDate));
+  return { baselineKmPerDay, suggestions };
+}
+
+export function detectSuggestedTrips(
+  expenses: Expense[],
+  trips: Trip[],
+  vehicle: Pick<Vehicle, 'id'> | null | undefined,
+  options?: DetectSuggestedTripsOptions
+): SuggestedTrip[] {
+  return detectSuggestedTripsWithMeta(expenses, trips, vehicle, options).suggestions;
+}
+
+// ============================================================================
+// Maintenance Item Transaction History Helpers
+// ============================================================================
+
+export const MAINTENANCE_EXCLUDED_MATCHES_STORAGE_KEY =
+  'rigstats_maint_excluded_fallback_matches_v1';
+
+export interface MaintenanceItemMatchedTransaction {
+  expense: Expense;
+  matchKind: 'explicit' | 'fallback';
+}
+
+export function loadExcludedMaintenanceMatches(): Record<string, string[]> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(MAINTENANCE_EXCLUDED_MATCHES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: Record<string, string[]> = {};
+    for (const [planId, ids] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(ids)) {
+        result[planId] = ids.filter((id): id is string => typeof id === 'string' && id.length > 0);
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function saveExcludedMaintenanceMatches(map: Record<string, string[]>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(MAINTENANCE_EXCLUDED_MATCHES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getMaintenanceItemMatchedTransactions(
+  item: MaintenancePlanItem,
+  expenses: Expense[],
+  excludedFallbackIds?: ReadonlySet<string> | string[]
+): MaintenanceItemMatchedTransaction[] {
+  const excludedSet =
+    excludedFallbackIds instanceof Set
+      ? excludedFallbackIds
+      : Array.isArray(excludedFallbackIds)
+      ? new Set(excludedFallbackIds)
+      : undefined;
+
+  const matches: MaintenanceItemMatchedTransaction[] = [];
+  for (const exp of expenses) {
+    if (exp.deletedAt) continue;
+    if (exp.vehicleId !== item.vehicleId) continue;
+    if (exp.type !== 'maintenance') continue;
+
+    if (hasExplicitMaintenancePlanLink(item, exp)) {
+      matches.push({ expense: exp, matchKind: 'explicit' });
+    } else if (!excludedSet?.has(exp.id) && matchesMaintenancePlanItemFallback(item, exp)) {
+      matches.push({ expense: exp, matchKind: 'fallback' });
+    }
+  }
+
+  return matches.sort(
+    (a, b) =>
+      b.expense.date.localeCompare(a.expense.date) ||
+      (b.expense.odometer || 0) - (a.expense.odometer || 0)
+  );
+}
+
+/**
+ * Returns split line items on an expense that specifically correspond to a maintenance plan item
+ * (preferring explicit maintenancePlanId links, falling back to keyword/title matches on line labels).
+ */
+export function getMatchedLineItemsForMaintenanceItem(
+  expense: Expense,
+  item: MaintenancePlanItem | null
+): { lineItems: NonNullable<Expense['lineItems']>; matchedAmount: number } | null {
+  if (!item || !Array.isArray(expense.lineItems) || expense.lineItems.length === 0) {
+    return null;
+  }
+  const explicit = expense.lineItems.filter((li) => li.maintenancePlanId === item.id);
+  if (explicit.length > 0) {
+    const matchedAmount = Number(
+      explicit.reduce((sum, li) => sum + (Number.isFinite(li.amount) ? li.amount : 0), 0).toFixed(2)
+    );
+    return { lineItems: explicit, matchedAmount };
+  }
+
+  const keywords = item.matchKeywords
+    .split(',')
+    .map((k) => k.trim().toLowerCase())
+    .filter((k) => k.length >= 2);
+  const titleLower = item.title.trim().toLowerCase();
+
+  const keywordMatched = expense.lineItems.filter((li) => {
+    const text = `${li.label || ''} ${li.subCategory || ''} ${li.notes || ''}`.toLowerCase();
+    if (keywords.length > 0 && keywords.some((kw) => text.includes(kw))) return true;
+    if (titleLower.length >= 4 && text.includes(titleLower)) return true;
+    return false;
+  });
+
+  if (keywordMatched.length > 0 && keywordMatched.length < expense.lineItems.length) {
+    const matchedAmount = Number(
+      keywordMatched
+        .reduce((sum, li) => sum + (Number.isFinite(li.amount) ? li.amount : 0), 0)
+        .toFixed(2)
+    );
+    return { lineItems: keywordMatched, matchedAmount };
+  }
+  return null;
+}
+
+/**
+ * Formats calendar elapsed time between two ISO dates (YYYY-MM-DD), e.g.,
+ * "9 months, 12 days ago", "1 year, 2 months ago", "14 days ago", or "Today".
+ */
+export function formatElapsedSinceIsoDate(
+  fromIso: string,
+  todayIso: string = new Date().toISOString().slice(0, 10)
+): string {
+  const fromMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromIso);
+  const toMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso);
+  if (!fromMatch || !toMatch) return '';
+
+  const fromDate = new Date(
+    Date.UTC(Number(fromMatch[1]), Number(fromMatch[2]) - 1, Number(fromMatch[3]))
+  );
+  const toDate = new Date(
+    Date.UTC(Number(toMatch[1]), Number(toMatch[2]) - 1, Number(toMatch[3]))
+  );
+  const diffDays = Math.round((toDate.getTime() - fromDate.getTime()) / 86_400_000);
+  if (diffDays === 0) return 'Today';
+  if (diffDays < 0) {
+    const abs = Math.abs(diffDays);
+    return `In ${abs} ${abs === 1 ? 'day' : 'days'}`;
+  }
+
+  let years = toDate.getUTCFullYear() - fromDate.getUTCFullYear();
+  let months = toDate.getUTCMonth() - fromDate.getUTCMonth();
+  let days = toDate.getUTCDate() - fromDate.getUTCDate();
+
+  if (days < 0) {
+    months -= 1;
+    const prevMonthLastDay = new Date(
+      Date.UTC(toDate.getUTCFullYear(), toDate.getUTCMonth(), 0)
+    ).getUTCDate();
+    days += prevMonthLastDay;
+  }
+  if (months < 0) {
+    years -= 1;
+    months += 12;
+  }
+
+  const parts: string[] = [];
+  if (years > 0) parts.push(`${years} ${years === 1 ? 'year' : 'years'}`);
+  if (months > 0) parts.push(`${months} ${months === 1 ? 'month' : 'months'}`);
+  if (days > 0 && years === 0) parts.push(`${days} ${days === 1 ? 'day' : 'days'}`);
+
+  if (parts.length === 0) return 'Today';
+  return `${parts.join(', ')} ago`;
+}
+
+// ============================================================================
+// Quick-Fill Accessory / Consumable Chip Note Helpers
+// ============================================================================
+
+export function isQuickFillPresetSelected(notes: string, preset: string): boolean {
+  const lowerPreset = preset.trim().toLowerCase();
+  if (!lowerPreset) return false;
+  const segments = notes
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (segments.includes(lowerPreset)) return true;
+  return notes.toLowerCase().includes(lowerPreset);
+}
+
+/**
+ * Toggles a quick-fill preset chip cleanly in/out of `notes` without disturbing
+ * custom text typed manually by the user.
+ */
+export function toggleQuickFillPresetInNotes(notes: string, preset: string): string {
+  const cleanPreset = preset.trim();
+  if (!cleanPreset) return notes;
+  const lowerPreset = cleanPreset.toLowerCase();
+
+  const segments = notes
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const exactIdx = segments.findIndex((s) => s.toLowerCase() === lowerPreset);
+  if (exactIdx !== -1) {
+    const remaining = segments.filter((_, idx) => idx !== exactIdx);
+    return remaining.join(', ');
+  }
+
+  // Fallback: if preset appears inline inside a segment, strip only the matched substring cleanly
+  if (notes.toLowerCase().includes(lowerPreset)) {
+    const escaped = cleanPreset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stripped = notes
+      .replace(new RegExp(`(?:,\\s*)?${escaped}(?:\\s*,)?`, 'ig'), (match, offset, full) => {
+        const startsComma = /^\s*,/.test(match);
+        const endsComma = /,\s*$/.test(match);
+        const before = full.slice(0, offset).trim();
+        const after = full.slice(offset + match.length).trim();
+        if (startsComma && endsComma && before && after) return ', ';
+        return '';
+      })
+      .replace(/\s*,\s*,\s*/g, ', ')
+      .replace(/^\s*,\s*|\s*,\s*$/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    return stripped;
+  }
+
+  if (segments.length === 0) return cleanPreset;
+  return [...segments, cleanPreset].join(', ');
+}
+
+/**
+ * Removes all selected quick-fill presets from `notes` while preserving any
+ * custom text manually typed by the user.
+ */
+export function clearQuickFillPresetsFromNotes(
+  notes: string,
+  presets: readonly string[]
+): string {
+  let next = notes;
+  for (const preset of presets) {
+    if (isQuickFillPresetSelected(next, preset)) {
+      next = toggleQuickFillPresetInNotes(next, preset);
+    }
+  }
+  return next;
+}
+
 
 

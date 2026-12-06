@@ -5,6 +5,12 @@ import {
   validateUploadFile,
   withApiErrorHandling,
 } from './_auth';
+import {
+  GEMINI_RECEIPT_MODEL,
+  normalizeAndValidateScannedReceipt,
+  RECEIPT_EXTRACTION_PROMPT,
+  RECEIPT_REST_RESPONSE_SCHEMA,
+} from './_receiptScan';
 import type { PagesContext } from './_types';
 
 const ENDPOINT = '/api/scan-receipt';
@@ -20,28 +26,6 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   }
   return btoa(chunks.join(''));
 }
-
-const EXTRACTION_PROMPT = `You are a vehicle expense receipt and dealership invoice parser for RigStats.
-Analyze the attached receipt photo or PDF document (fuel receipt, mechanic/dealership service invoice, tire shop bill, insurance renewal, registration, parking/toll receipt, or parts bill) and extract structured JSON fields.
-
-Rules:
-- date: Transaction date in YYYY-MM-DD format if visible, else null.
-- type: One of "fuel", "maintenance", "insurance", or "operating".
-- subCategory: For maintenance use one of ["Oil Change","Tires","Brakes","Scheduled Service","Consumables","Repairs","Parts/DIY","Inspection","Other"] (use "Consumables" for wiper blades, washer fluid, bulbs, air/cabin filters, key fob batteries, or DEF). For insurance use "Insurance". For operating use one of ["Registration/Licensing","Parking/Tolls","Car Wash","Accessories/Upgrades","Other"] (use "Accessories/Upgrades" for floor mats, truck canopies, running boards, tonneau covers, roof racks, mud flaps, hitches, or dash cams). For fuel set null.
-- odometer: Integer odometer reading in km if printed on the receipt/work order (if printed in miles, note that in notes), else null.
-- totalCost: Final total amount paid as a decimal number (including taxes), else null.
-- currency: "CAD" or "USD" if detectable from address/taxes (GST/PST/HST -> CAD), else "CAD".
-- litres: Fuel volume in litres as a decimal number (if gallons, convert to litres using 3.78541 and note in notes), else null.
-- pricePerLitre: Fuel price per litre in dollars (e.g. 1.659, converting cents/L like 165.9 to 1.659), else null.
-- fuelGrade: One of "Regular", "Mid", "Premium", "Diesel" if fuel receipt, else null.
-- vendor: Store, gas station, dealership, or insurer name (concise, max 100 chars), else "".
-- brand: Fuel chain or brand name if applicable (e.g. Chevron, Shell, Costco, Toyota), else null.
-- notes: Concise plain-text summary (max 450 chars). For multi-line mechanic or dealership PDFs, summarize the major services/parts performed (e.g. "0W-20 synthetic oil change, tire rotation, cabin air filter, multi-point inspection").
-- nextDueOdometer: For maintenance receipts only, integer next service due odometer in km if printed on the invoice/sticker, else null.
-- nextDueDate: For maintenance receipts only, next service due date in YYYY-MM-DD format if printed, else null.
-- warrantyExpires: For maintenance receipts only, parts/labor warranty expiration date in YYYY-MM-DD format if explicitly stated (or calculable from warranty period + invoice date), else null.
-
-Return valid JSON only matching the requested schema. Do not invent values not present on the document.`;
 
 export const onRequestPost = withApiErrorHandling(
   ENDPOINT,
@@ -130,8 +114,7 @@ export const onRequestPost = withApiErrorHandling(
 
     const base64Data = arrayBufferToBase64(await file.arrayBuffer());
 
-    const geminiEndpoint =
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_RECEIPT_MODEL}:generateContent`;
 
     const geminiPayload = {
       contents: [
@@ -144,41 +127,14 @@ export const onRequestPost = withApiErrorHandling(
               },
             },
             {
-              text: EXTRACTION_PROMPT,
+              text: RECEIPT_EXTRACTION_PROMPT,
             },
           ],
         },
       ],
       generationConfig: {
         responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'OBJECT',
-          properties: {
-            date: { type: 'STRING', nullable: true },
-            type: {
-              type: 'STRING',
-              enum: ['fuel', 'maintenance', 'insurance', 'operating'],
-            },
-            subCategory: { type: 'STRING', nullable: true },
-            odometer: { type: 'NUMBER', nullable: true },
-            totalCost: { type: 'NUMBER', nullable: true },
-            currency: { type: 'STRING', enum: ['CAD', 'USD'], nullable: true },
-            litres: { type: 'NUMBER', nullable: true },
-            pricePerLitre: { type: 'NUMBER', nullable: true },
-            fuelGrade: {
-              type: 'STRING',
-              enum: ['Regular', 'Mid', 'Premium', 'Diesel'],
-              nullable: true,
-            },
-            vendor: { type: 'STRING', nullable: true },
-            brand: { type: 'STRING', nullable: true },
-            notes: { type: 'STRING', nullable: true },
-            nextDueOdometer: { type: 'NUMBER', nullable: true },
-            nextDueDate: { type: 'STRING', nullable: true },
-            warrantyExpires: { type: 'STRING', nullable: true },
-          },
-          required: ['type'],
-        },
+        responseSchema: RECEIPT_REST_RESPONSE_SCHEMA,
       },
     };
 
@@ -246,7 +202,8 @@ export const onRequestPost = withApiErrorHandling(
     }
 
     try {
-      const extracted = JSON.parse(rawText);
+      const parsed = JSON.parse(rawText);
+      const extracted = normalizeAndValidateScannedReceipt(parsed);
       return jsonResponse({ extracted });
     } catch {
       return jsonResponse(

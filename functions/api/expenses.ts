@@ -24,6 +24,7 @@ interface ExpenseJoinRow {
   subCategory: string | null;
   odometer: number;
   odometerEstimated?: number | null;
+  isDraft?: number | null;
   totalCost: number;
   currency: string | null;
   originalTotalCost: number | null;
@@ -37,6 +38,7 @@ interface ExpenseJoinRow {
   nextDueDate: string | null;
   warrantyExpires: string | null;
   maintenancePlanIds: string | null;
+  lineItemsJson?: string | null;
   notes: string;
   submittedBy: string;
   version: number;
@@ -76,9 +78,74 @@ function parsePlanIdsJson(raw: string | null): string[] | undefined {
   }
 }
 
+interface SanitizedLineItem {
+  id: string;
+  label: string;
+  subCategory?: string;
+  amount: number;
+  maintenancePlanId?: string;
+  notes?: string;
+}
+
+function sanitizeLineItems(raw: unknown, type: string): SanitizedLineItem[] | undefined {
+  if (type === 'fuel') return undefined;
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(parsed)) return undefined;
+
+  const out: SanitizedLineItem[] = [];
+  for (let i = 0; i < Math.min(parsed.length, 50); i += 1) {
+    const item = parsed[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 120) : '';
+    if (!label) continue;
+    const amountRaw = Number(obj.amount);
+    const amount =
+      Number.isFinite(amountRaw) && amountRaw >= 0
+        ? Math.min(10_000_000, Number(amountRaw.toFixed(2)))
+        : 0;
+    const id =
+      typeof obj.id === 'string' && obj.id.trim().length > 0
+        ? obj.id.trim().slice(0, 80)
+        : `li-${i + 1}`;
+    const subCategory =
+      typeof obj.subCategory === 'string' && obj.subCategory.trim()
+        ? obj.subCategory.trim().slice(0, 60)
+        : undefined;
+    const maintenancePlanId =
+      type === 'maintenance' && isValidId(obj.maintenancePlanId)
+        ? obj.maintenancePlanId
+        : undefined;
+    const notes =
+      typeof obj.notes === 'string' && obj.notes.trim()
+        ? obj.notes.trim().slice(0, 250)
+        : undefined;
+
+    out.push({
+      id,
+      label,
+      amount,
+      ...(subCategory ? { subCategory } : {}),
+      ...(maintenancePlanId ? { maintenancePlanId } : {}),
+      ...(notes ? { notes } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function mapExpenseRow(row: ExpenseJoinRow) {
   const type = VALID_TYPES.has(row.type) ? row.type : 'operating';
   const planIds = parsePlanIdsJson(row.maintenancePlanIds);
+  const lineItems = sanitizeLineItems(row.lineItemsJson ?? null, type);
   return {
     id: row.id,
     householdId: row.householdId,
@@ -89,6 +156,7 @@ function mapExpenseRow(row: ExpenseJoinRow) {
     type,
     odometer: Number(row.odometer) || 0,
     ...(Number(row.odometerEstimated ?? 0) === 1 ? { odometerEstimated: true } : {}),
+    ...(type === 'fuel' && Number(row.isDraft ?? 0) === 1 ? { isDraft: true } : {}),
     totalCost: Number(row.totalCost) || 0,
     currency: row.currency && VALID_CURRENCIES.has(row.currency) ? row.currency : 'CAD',
     ...(row.originalTotalCost !== null &&
@@ -159,6 +227,7 @@ function mapExpenseRow(row: ExpenseJoinRow) {
             ? { warrantyExpires: row.warrantyExpires }
             : {}),
           ...(type === 'maintenance' && planIds ? { maintenancePlanIds: planIds } : {}),
+          ...(lineItems ? { lineItems } : {}),
         }),
     version: Math.max(1, Math.round(Number(row.version) || 1)),
     createdAt: row.createdAt,
@@ -365,6 +434,8 @@ export const onRequestPost = withApiErrorHandling(
       const odometer = Math.max(0, Math.round(Number(e.odometer) || 0));
       const rawEstimated = e.odometerEstimated ?? 0;
       const odometerEstimated: 0 | 1 = rawEstimated === true || rawEstimated === 1 ? 1 : 0;
+      const rawDraft = e.isDraft ?? 0;
+      const isDraft: 0 | 1 = type === 'fuel' && (rawDraft === true || rawDraft === 1) ? 1 : 0;
       const totalCost = Math.max(0, Number((Number(e.totalCost) || 0).toFixed(2)));
       const currency = VALID_CURRENCIES.has(String(e.currency)) ? String(e.currency) : 'CAD';
 
@@ -444,9 +515,20 @@ export const onRequestPost = withApiErrorHandling(
           ? e.warrantyExpires.trim()
           : null;
 
-      const rawPlanIds = Array.isArray(e.maintenancePlanIds)
-        ? e.maintenancePlanIds.filter(isValidId).slice(0, 40)
-        : [];
+      const sanitizedLineItems = sanitizeLineItems(e.lineItems ?? e.lineItemsJson, type);
+      const lineItemsJson = sanitizedLineItems ? JSON.stringify(sanitizedLineItems) : null;
+
+      const rawPlanIdsSet = new Set<string>(
+        Array.isArray(e.maintenancePlanIds) ? e.maintenancePlanIds.filter(isValidId) : []
+      );
+      if (type === 'maintenance' && sanitizedLineItems) {
+        for (const li of sanitizedLineItems) {
+          if (li.maintenancePlanId && isValidId(li.maintenancePlanId)) {
+            rawPlanIdsSet.add(li.maintenancePlanId);
+          }
+        }
+      }
+      const rawPlanIds = Array.from(rawPlanIdsSet).slice(0, 40);
       const maintenancePlanIds =
         type === 'maintenance' && rawPlanIds.length > 0 ? JSON.stringify(rawPlanIds) : null;
 
@@ -462,11 +544,11 @@ export const onRequestPost = withApiErrorHandling(
           db.prepare(
             `INSERT INTO expenses (
               id, householdId, vehicleId, tripId, date, time, type, subCategory,
-              odometer, odometerEstimated, totalCost, currency, originalTotalCost, exchangeRateToCad,
+              odometer, odometerEstimated, isDraft, totalCost, currency, originalTotalCost, exchangeRateToCad,
               vendor, brand, latitude, longitude, coverageMonths,
-              nextDueOdometer, nextDueDate, warrantyExpires, maintenancePlanIds,
+              nextDueOdometer, nextDueDate, warrantyExpires, maintenancePlanIds, lineItemsJson,
               notes, submittedBy, version, deletedAt, createdAt, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               vehicleId = excluded.vehicleId,
               tripId = excluded.tripId,
@@ -476,6 +558,7 @@ export const onRequestPost = withApiErrorHandling(
               subCategory = excluded.subCategory,
               odometer = excluded.odometer,
               odometerEstimated = excluded.odometerEstimated,
+              isDraft = excluded.isDraft,
               totalCost = excluded.totalCost,
               currency = excluded.currency,
               originalTotalCost = excluded.originalTotalCost,
@@ -489,6 +572,7 @@ export const onRequestPost = withApiErrorHandling(
               nextDueDate = excluded.nextDueDate,
               warrantyExpires = excluded.warrantyExpires,
               maintenancePlanIds = excluded.maintenancePlanIds,
+              lineItemsJson = excluded.lineItemsJson,
               notes = excluded.notes,
               submittedBy = excluded.submittedBy,
               version = excluded.version,
@@ -506,6 +590,7 @@ export const onRequestPost = withApiErrorHandling(
           subCategory ?? null,
           odometer,
           odometerEstimated ?? 0,
+          isDraft ?? 0,
           totalCost,
           currency,
           originalTotalCost ?? null,
@@ -519,6 +604,7 @@ export const onRequestPost = withApiErrorHandling(
           nextDueDate ?? null,
           warrantyExpires ?? null,
           maintenancePlanIds ?? null,
+          lineItemsJson ?? null,
           notes,
           submittedBy,
           nextVersion,

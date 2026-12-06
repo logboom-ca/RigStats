@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -24,11 +25,13 @@ import {
   FUEL_GRADES,
   INSURANCE_OPERATING_SUBCATEGORIES,
   MAINTENANCE_SUBCATEGORIES,
+  US_GALLON_TO_LITRES,
   type CurrencyCode,
   type ExpenseDraft,
   type ExpenseType,
   type FuelGrade,
   type ScannedReceiptData,
+  type VolumeUnit,
 } from '../types';
 
 interface ReceiptReviewDrawerProps {
@@ -40,6 +43,7 @@ interface ReceiptReviewDrawerProps {
   defaultVehicleId?: string;
   onClose: () => void;
   onSaved?: () => void;
+  onApplyToForm?: (extracted: ScannedReceiptData, file: PreparedReceiptFile | null) => void;
 }
 
 type FuelCalcField = 'litres' | 'pricePerLitre' | 'totalCost';
@@ -53,6 +57,7 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   defaultVehicleId,
   onClose,
   onSaved,
+  onApplyToForm,
 }) => {
   const { motorizedVehicles: vehicles, activeVehicleId, trips, driverDisplayName, addExpense } =
     useApp();
@@ -70,8 +75,11 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   const [odometer, setOdometer] = useState<string>('');
   const [totalCost, setTotalCost] = useState<string>('');
   const [currency, setCurrency] = useState<CurrencyCode>('CAD');
+  const [exchangeRateToCad, setExchangeRateToCad] = useState<string>('1.38');
+  const [volumeUnit, setVolumeUnit] = useState<VolumeUnit>('L');
   const [litres, setLitres] = useState<string>('');
   const [pricePerLitre, setPricePerLitre] = useState<string>('');
+  const [pumpDiscountPerLitre, setPumpDiscountPerLitre] = useState<string>('');
   const [fuelGrade, setFuelGrade] = useState<FuelGrade>('Regular');
   const [isFullTank, setIsFullTank] = useState<boolean>(true);
   const [towing, setTowing] = useState<boolean>(false);
@@ -97,28 +105,42 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
       defaultVehicleId || activeVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
     const vehObj = vehicles.find((v) => v.id === fallbackVehicle);
     const nextType: ExpenseType = extracted?.type || 'fuel';
+    const nextUnit: VolumeUnit = extracted?.originalVolumeUnit === 'gal' ? 'gal' : 'L';
+    const nextCurrency: CurrencyCode = extracted?.entryCurrency || extracted?.currency || 'CAD';
+    const nativeTotal =
+      extracted?.originalTotalCost !== undefined && extracted.originalTotalCost !== null
+        ? extracted.originalTotalCost
+        : extracted?.totalCost;
+    const nativeVol =
+      extracted?.originalVolume !== undefined && extracted.originalVolume !== null
+        ? extracted.originalVolume
+        : extracted?.litres;
+    const nativePrice =
+      extracted?.pricePerUnit !== undefined && extracted.pricePerUnit !== null
+        ? extracted.pricePerUnit
+        : extracted?.pricePerLitre;
 
     setVehicleId(fallbackVehicle);
     setType(nextType);
     setDate(extracted?.date || getLocalDateString());
-    setTime(getLocalTimeString());
+    // Never invent time on an AI scan when not printed on the receipt
+    setTime(scanMode === 'ai' ? extracted?.time || '' : getLocalTimeString());
     setOdometer(
       extracted?.odometer !== undefined && extracted.odometer !== null
-        ? String(extracted.odometer)
+        ? String(Math.round(extracted.odometer))
         : ''
     );
-    setTotalCost(
-      extracted?.totalCost !== undefined && extracted.totalCost !== null
-        ? extracted.totalCost.toFixed(2)
-        : ''
-    );
-    setCurrency(extracted?.currency || 'CAD');
-    setLitres(
-      extracted?.litres !== undefined && extracted.litres !== null ? String(extracted.litres) : ''
-    );
-    setPricePerLitre(
-      extracted?.pricePerLitre !== undefined && extracted.pricePerLitre !== null
-        ? String(extracted.pricePerLitre)
+    setTotalCost(nativeTotal !== undefined && nativeTotal !== null ? nativeTotal.toFixed(2) : '');
+    setCurrency(nextCurrency);
+    setExchangeRateToCad('1.38');
+    setVolumeUnit(nextUnit);
+    setLitres(nativeVol !== undefined && nativeVol !== null ? String(nativeVol) : '');
+    setPricePerLitre(nativePrice !== undefined && nativePrice !== null ? String(nativePrice) : '');
+    setPumpDiscountPerLitre(
+      extracted?.pumpDiscountPerLitre !== undefined &&
+        extracted.pumpDiscountPerLitre !== null &&
+        extracted.pumpDiscountPerLitre > 0
+        ? String(extracted.pumpDiscountPerLitre)
         : ''
     );
     setFuelGrade(extracted?.fuelGrade || vehObj?.fuelType || 'Regular');
@@ -158,7 +180,7 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
       (t) => t.vehicleId === fallbackVehicle && t.status === 'active'
     );
     setTripId(nextType === 'fuel' || nextType === 'operating' ? activeTrip?.id || '' : '');
-  }, [open, extracted, preparedFile, defaultVehicleId, activeVehicles, vehicles, trips]);
+  }, [open, extracted, preparedFile, scanMode, defaultVehicleId, activeVehicleId, activeVehicles, vehicles, trips]);
 
   // Escape key closes review without saving
   useEffect(() => {
@@ -174,6 +196,31 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
     () => trips.filter((t) => t.vehicleId === vehicleId),
     [trips, vehicleId]
   );
+
+  const selectedVehicle = useMemo(
+    () => vehicles.find((v) => v.id === vehicleId) || null,
+    [vehicles, vehicleId]
+  );
+
+  const reviewWarnings = useMemo(() => {
+    const list: string[] = Array.isArray(extracted?.warnings) ? [...extracted.warnings] : [];
+    const parsedVol = parseFloat(litres);
+    if (type === 'fuel' && Number.isFinite(parsedVol) && parsedVol > 0) {
+      const canonicalL = volumeUnit === 'gal' ? parsedVol * US_GALLON_TO_LITRES : parsedVol;
+      const cap = selectedVehicle?.fuelTankCapacityLitres;
+      if (typeof cap === 'number' && cap > 0 && canonicalL > cap * 1.05) {
+        const capMsg = `Fuel volume (${canonicalL.toFixed(1)} L) exceeds ${
+          selectedVehicle?.name || 'vehicle'
+        } tank capacity (${cap} L) by >5% — verify volume and L vs. US gal.`;
+        if (!list.some((w) => w.toLowerCase().includes('tank capacity'))) {
+          list.push(capMsg);
+        }
+      }
+    }
+    return list;
+  }, [extracted?.warnings, litres, type, volumeUnit, selectedVehicle]);
+
+  const showAmberReviewBanner = Boolean(extracted?.needsReview || reviewWarnings.length > 0);
 
   if (!open) return null;
 
@@ -248,11 +295,22 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
       return;
     }
 
-    const parsedCost = parseFloat(totalCost);
-    if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+    const parsedInputCost = parseFloat(totalCost);
+    if (!Number.isFinite(parsedInputCost) || parsedInputCost < 0) {
       setErrorMsg(`Enter a valid total cost (${currency}).`);
       return;
     }
+
+    const parsedFx = currency === 'USD' ? parseFloat(exchangeRateToCad) : 1;
+    if (currency === 'USD' && (!Number.isFinite(parsedFx) || parsedFx <= 0)) {
+      setErrorMsg('Enter a valid USD → CAD exchange rate (e.g. 1.38).');
+      return;
+    }
+
+    const canonicalCostCad =
+      currency === 'USD'
+        ? Number((parsedInputCost * parsedFx).toFixed(2))
+        : Number(parsedInputCost.toFixed(2));
 
     const parsedOdo = odometer.trim() ? parseFloat(odometer) : 0;
     if (!Number.isFinite(parsedOdo) || parsedOdo < 0) {
@@ -260,11 +318,23 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
       return;
     }
 
-    const parsedLitres = parseFloat(litres);
-    const parsedPrice = parseFloat(pricePerLitre);
+    const parsedRawVol = parseFloat(litres);
+    const canonicalLitres =
+      Number.isFinite(parsedRawVol) && parsedRawVol > 0
+        ? volumeUnit === 'gal'
+          ? Number((parsedRawVol * US_GALLON_TO_LITRES).toFixed(3))
+          : Number(parsedRawVol.toFixed(3))
+        : NaN;
+    const parsedRawPrice = parseFloat(pricePerLitre);
+    const parsedDiscount = pumpDiscountPerLitre.trim() ? parseFloat(pumpDiscountPerLitre) : 0;
+    const validDiscount =
+      Number.isFinite(parsedDiscount) && parsedDiscount > 0
+        ? Number(parsedDiscount.toFixed(4))
+        : undefined;
+
     if (type === 'fuel') {
-      if (!Number.isFinite(parsedLitres) || parsedLitres <= 0) {
-        setErrorMsg('Enter fuel volume in litres (L).');
+      if (!Number.isFinite(canonicalLitres) || canonicalLitres <= 0) {
+        setErrorMsg(`Enter fuel volume in ${volumeUnit === 'gal' ? 'US gallons' : 'litres'}.`);
         return;
       }
       if (parsedOdo <= 0) {
@@ -272,6 +342,18 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
         return;
       }
     }
+
+    const canonicalPriceCad =
+      Number.isFinite(canonicalLitres) && canonicalLitres > 0
+        ? Number.isFinite(parsedRawPrice) && parsedRawPrice > 0
+          ? Number(
+              (
+                (parsedRawPrice * (currency === 'USD' ? parsedFx : 1)) /
+                (volumeUnit === 'gal' ? US_GALLON_TO_LITRES : 1)
+              ).toFixed(4)
+            )
+          : Number((canonicalCostCad / canonicalLitres + (validDiscount || 0)).toFixed(4))
+        : undefined;
 
     let parsedNextDueOdo: number | undefined;
     if (type === 'maintenance' && nextDueOdometer.trim() !== '') {
@@ -292,8 +374,14 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
       ...(time.trim() && /^[0-2][0-9]:[0-5][0-9]$/.test(time.trim()) ? { time: time.trim() } : {}),
       type,
       odometer: Math.round(parsedOdo),
-      totalCost: Number(parsedCost.toFixed(2)),
+      totalCost: canonicalCostCad,
       currency,
+      ...(currency === 'USD'
+        ? {
+            originalTotalCost: Number(parsedInputCost.toFixed(2)),
+            exchangeRateToCad: Number(parsedFx.toFixed(4)),
+          }
+        : {}),
       vendor: vendor.trim(),
       ...(brand.trim() ? { brand: brand.trim().slice(0, 60) } : {}),
       notes: notes.trim(),
@@ -301,18 +389,33 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
       ...((type === 'fuel' || type === 'operating') && tripId ? { tripId } : {}),
       ...(type === 'fuel'
         ? {
-            litres: Number.isFinite(parsedLitres) ? Number(parsedLitres.toFixed(3)) : undefined,
-            pricePerLitre: Number.isFinite(parsedPrice)
-              ? Number(parsedPrice.toFixed(4))
-              : Number.isFinite(parsedLitres) && parsedLitres > 0
-              ? Number((parsedCost / parsedLitres).toFixed(3))
-              : undefined,
+            litres: Number.isFinite(canonicalLitres) ? canonicalLitres : undefined,
+            ...(volumeUnit === 'gal' && Number.isFinite(parsedRawVol)
+              ? { originalVolume: Number(parsedRawVol.toFixed(3)) }
+              : {}),
+            originalVolumeUnit: volumeUnit,
+            pricePerLitre: canonicalPriceCad,
+            ...(validDiscount !== undefined ? { pumpDiscountPerLitre: validDiscount } : {}),
             isFullTank,
             fuelGrade,
             towing,
           }
         : {
             subCategory,
+            ...((type === 'maintenance' || type === 'operating') &&
+            Array.isArray(extracted?.lineItems) &&
+            extracted.lineItems.length >= 2
+              ? {
+                  lineItems: extracted.lineItems.map((li, idx) => ({
+                    id: `scan-${Date.now()}-${idx}`,
+                    label: li.label,
+                    amount: Number(
+                      (li.amount * (currency === 'USD' ? parsedFx : 1)).toFixed(2)
+                    ),
+                    ...(li.subCategory ? { subCategory: li.subCategory } : {}),
+                  })),
+                }
+              : {}),
             ...(type === 'maintenance' && parsedNextDueOdo !== undefined
               ? { nextDueOdometer: parsedNextDueOdo }
               : {}),
@@ -392,6 +495,34 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
 
         {/* Scrollable Form Body */}
         <form onSubmit={handleApproveAndSave} className="flex-1 overflow-y-auto p-5 space-y-4">
+          {showAmberReviewBanner && (
+            <div
+              role="status"
+              className="rounded-lg border border-amber-500/60 bg-amber-500/12 px-3.5 py-3 text-xs text-amber-950 dark:text-amber-200 space-y-1.5"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <p className="font-semibold">
+                    Verify scanned fields before saving
+                  </p>
+                  {reviewWarnings.length > 0 ? (
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                      {reviewWarnings.map((warn, idx) => (
+                        <li key={idx}>{warn}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[11px]">
+                      Some receipt digits or units were unclear — double-check volume, unit price,
+                      currency, and total cost before saving.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {scanNotice && (
             <div className="rounded-lg border border-[#87968D]/60 bg-[#87968D]/10 px-3.5 py-2.5 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]">
               {scanNotice}
@@ -548,15 +679,33 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
             <div className="space-y-3">
               <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
                 <div className="sm:col-span-4">
-                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                    Litres (L)
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                      Volume ({volumeUnit})
+                    </label>
+                    <div className="inline-flex rounded bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+                      {(['L', 'gal'] as VolumeUnit[]).map((u) => (
+                        <button
+                          key={u}
+                          type="button"
+                          onClick={() => setVolumeUnit(u)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                            volumeUnit === u
+                              ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                              : 'text-[#555B55] dark:text-[#9FA6A0]'
+                          }`}
+                        >
+                          {u}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <input
                     type="number"
                     inputMode="decimal"
                     step="0.001"
                     min="0"
-                    placeholder="74.500"
+                    placeholder={volumeUnit === 'gal' ? '18.500' : '74.500'}
                     value={litres}
                     onChange={(e) => handleFuelNumberChange('litres', e.target.value)}
                     className={`${inputClass} font-mono tabular-nums`}
@@ -564,14 +713,14 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
                 </div>
                 <div className="sm:col-span-3">
                   <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                    Price / L
+                    Price / {volumeUnit}
                   </label>
                   <input
                     type="number"
                     inputMode="decimal"
                     step="0.001"
                     min="0"
-                    placeholder="1.789"
+                    placeholder={volumeUnit === 'gal' ? '3.899' : '1.789'}
                     value={pricePerLitre}
                     onChange={(e) => handleFuelNumberChange('pricePerLitre', e.target.value)}
                     className={`${inputClass} font-mono tabular-nums`}
@@ -580,7 +729,7 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
                 <div className="col-span-2 sm:col-span-5">
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-                      Total Cost
+                      Total Cost ({currency})
                     </label>
                     <div className="inline-flex rounded bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
                       {CURRENCY_CODES.map((code) => (
@@ -612,6 +761,42 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
                   />
                 </div>
               </div>
+
+              {(currency === 'USD' || pumpDiscountPerLitre) && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                      Pump / Loyalty Discount ($/L)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.001"
+                      min="0"
+                      placeholder="0.030"
+                      value={pumpDiscountPerLitre}
+                      onChange={(e) => setPumpDiscountPerLitre(e.target.value)}
+                      className={`${inputClass} font-mono tabular-nums`}
+                    />
+                  </div>
+                  {currency === 'USD' && (
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                        USD → CAD Rate
+                      </label>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        step="0.0001"
+                        min="0.1"
+                        value={exchangeRateToCad}
+                        onChange={(e) => setExchangeRateToCad(e.target.value)}
+                        className={`${inputClass} font-mono tabular-nums`}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
@@ -792,6 +977,44 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
                   )}
                 </div>
               )}
+
+              {(type === 'maintenance' || type === 'operating') &&
+                Array.isArray(extracted?.lineItems) &&
+                extracted.lineItems.length >= 2 && (
+                  <div className="rounded-lg border border-[#87968D]/40 bg-[#87968D]/10 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                        Detected Split Line Items ({extracted.lineItems.length})
+                      </span>
+                      {onApplyToForm && (
+                        <span className="text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                          Use “Fill Main Form” to edit or link plans
+                        </span>
+                      )}
+                    </div>
+                    <ul className="divide-y divide-[#D4CEC2]/60 dark:divide-[#343A35]/60 text-xs">
+                      {extracted.lineItems.map((li, idx) => (
+                        <li
+                          key={`${li.label}-${idx}`}
+                          className="py-1 flex items-center justify-between gap-2"
+                        >
+                          <span className="text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                            {li.label}
+                            {li.subCategory ? (
+                              <span className="text-[#555B55] dark:text-[#9FA6A0]">
+                                {' '}
+                                · {li.subCategory}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] shrink-0">
+                            ${li.amount.toFixed(2)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
             </div>
           )}
 
@@ -872,7 +1095,7 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
           )}
 
           {/* Sticky Footer Actions */}
-          <div className="flex items-center gap-3 pt-2 pb-4">
+          <div className="flex flex-wrap items-center gap-2.5 pt-2 pb-4">
             <button
               type="button"
               disabled={saving}
@@ -881,6 +1104,62 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
             >
               Cancel
             </button>
+            {onApplyToForm && extracted && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => {
+                  const parsedVol = parseFloat(litres);
+                  const parsedPrice = parseFloat(pricePerLitre);
+                  const parsedTotal = parseFloat(totalCost);
+                  const parsedOdo = parseFloat(odometer);
+                  const parsedDisc = parseFloat(pumpDiscountPerLitre);
+                  onApplyToForm(
+                    {
+                      ...extracted,
+                      date: date || null,
+                      time: time || null,
+                      type,
+                      subCategory: type === 'fuel' ? null : subCategory,
+                      odometer: Number.isFinite(parsedOdo) && parsedOdo > 0 ? Math.round(parsedOdo) : null,
+                      currency,
+                      entryCurrency: currency,
+                      originalTotalCost: Number.isFinite(parsedTotal) ? parsedTotal : null,
+                      totalCost: Number.isFinite(parsedTotal) ? parsedTotal : null,
+                      originalVolume: type === 'fuel' && Number.isFinite(parsedVol) ? parsedVol : null,
+                      originalVolumeUnit: type === 'fuel' ? volumeUnit : null,
+                      pricePerUnit: type === 'fuel' && Number.isFinite(parsedPrice) ? parsedPrice : null,
+                      litres:
+                        type === 'fuel' && Number.isFinite(parsedVol)
+                          ? volumeUnit === 'gal'
+                            ? Number((parsedVol * US_GALLON_TO_LITRES).toFixed(3))
+                            : parsedVol
+                          : null,
+                      pumpDiscountPerLitre:
+                        type === 'fuel' && Number.isFinite(parsedDisc) && parsedDisc > 0
+                          ? parsedDisc
+                          : null,
+                      fuelGrade: type === 'fuel' ? fuelGrade : null,
+                      vendor: vendor || null,
+                      brand: brand || null,
+                      notes: notes || null,
+                      nextDueOdometer:
+                        type === 'maintenance' && nextDueOdometer.trim()
+                          ? Math.round(Number(nextDueOdometer))
+                          : null,
+                      nextDueDate: type === 'maintenance' ? nextDueDate || null : null,
+                      warrantyExpires: type === 'maintenance' ? warrantyExpires || null : null,
+                      warnings: reviewWarnings,
+                      needsReview: showAmberReviewBanner,
+                    },
+                    keepAttachment ? preparedFile : null
+                  );
+                }}
+                className="min-h-[46px] px-3.5 rounded-lg border border-[#C96F43]/60 bg-[#C96F43]/10 hover:bg-[#C96F43]/20 text-xs sm:text-sm font-semibold text-[#C96F43] transition-colors"
+              >
+                Fill Main Form
+              </button>
+            )}
             <button
               type="submit"
               disabled={saving || vehicles.length === 0}

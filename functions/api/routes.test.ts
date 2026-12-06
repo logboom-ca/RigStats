@@ -13,7 +13,10 @@ import {
   onRequestPost as checklistsPost,
 } from './checklists';
 import { onRequestPost as vehiclesPost } from './vehicles';
-import { onRequestPost as expensesPost } from './expenses';
+import {
+  onRequestGet as expensesGet,
+  onRequestPost as expensesPost,
+} from './expenses';
 import { onRequestGet as receiptsGet } from './receipts';
 import { onRequestPost as scanReceiptPost } from './scan-receipt';
 import { onRequestPost as authVerifyPost } from './auth/verify';
@@ -36,6 +39,8 @@ function createMockD1(config: MockD1Config = {}): D1Database {
   const vehicleIds = new Set(config.vehicleIds ?? ['veh-1']);
   const templates = [...(config.templates ?? [])];
   const runs = [...(config.runs ?? [])];
+  const expenses: Record<string, unknown>[] = [];
+  const fuelDetails = new Map<string, Record<string, unknown>>();
   const boundCalls = config.boundCalls ?? [];
 
   const createStatement = (sql: string, boundArgs: unknown[] = []): D1PreparedStatement => {
@@ -99,6 +104,10 @@ function createMockD1(config: MockD1Config = {}): D1Database {
           const found = runs.find((r) => r.id === boundArgs[0]);
           return (found ?? null) as T | null;
         }
+        if (sql.includes('FROM expenses WHERE id = ?')) {
+          const found = expenses.find((e) => e.id === boundArgs[0]);
+          return (found ?? null) as T | null;
+        }
         return null;
       },
       all: async <T = Record<string, unknown>>() => {
@@ -144,6 +153,18 @@ function createMockD1(config: MockD1Config = {}): D1Database {
         if (sql.includes('FROM checklist_runs')) {
           return {
             results: runs.filter((r) => r.householdId === householdId) as T[],
+            success: true,
+          };
+        }
+        if (sql.includes('FROM expenses')) {
+          const joined = expenses
+            .filter((e) => e.householdId === householdId)
+            .map((e) => {
+              const fd = fuelDetails.get(String(e.id));
+              return fd ? { ...e, ...fd } : e;
+            });
+          return {
+            results: joined as T[],
             success: true,
           };
         }
@@ -212,6 +233,59 @@ function createMockD1(config: MockD1Config = {}): D1Database {
               r.version = Number(r.version || 1) + 1;
             }
           }
+        } else if (sql.includes('INSERT INTO expenses')) {
+          const rec: Record<string, unknown> = {
+            id: boundArgs[0],
+            householdId: boundArgs[1],
+            vehicleId: boundArgs[2],
+            tripId: boundArgs[3],
+            date: boundArgs[4],
+            time: boundArgs[5],
+            type: boundArgs[6],
+            subCategory: boundArgs[7],
+            odometer: boundArgs[8],
+            odometerEstimated: boundArgs[9],
+            isDraft: boundArgs[10],
+            totalCost: boundArgs[11],
+            currency: boundArgs[12],
+            originalTotalCost: boundArgs[13],
+            exchangeRateToCad: boundArgs[14],
+            vendor: boundArgs[15],
+            brand: boundArgs[16],
+            latitude: boundArgs[17],
+            longitude: boundArgs[18],
+            coverageMonths: boundArgs[19],
+            nextDueOdometer: boundArgs[20],
+            nextDueDate: boundArgs[21],
+            warrantyExpires: boundArgs[22],
+            maintenancePlanIds: boundArgs[23],
+            lineItemsJson: boundArgs[24],
+            notes: boundArgs[25],
+            submittedBy: boundArgs[26],
+            version: boundArgs[27],
+            deletedAt: null,
+            createdAt: boundArgs[28],
+            updatedAt: boundArgs[29],
+          };
+          const idx = expenses.findIndex((e) => e.id === rec.id);
+          if (idx >= 0) expenses[idx] = rec;
+          else expenses.push(rec);
+        } else if (sql.includes('INSERT INTO fuel_details')) {
+          fuelDetails.set(String(boundArgs[0]), {
+            fdTrailerId: boundArgs[1],
+            fdLitres: boundArgs[2],
+            fdPricePerLitre: boundArgs[3],
+            fdPumpDiscountPerLitre: boundArgs[4],
+            fdOriginalVolume: boundArgs[5],
+            fdOriginalVolumeUnit: boundArgs[6],
+            fdFuelGrade: boundArgs[7],
+            fdIsFullTank: boundArgs[8],
+            fdMissedFillUp: boundArgs[9],
+            fdTowing: boundArgs[10],
+            fdIsOffRoad: boundArgs[11],
+          });
+        } else if (sql.includes('DELETE FROM fuel_details')) {
+          fuelDetails.delete(String(boundArgs[0]));
         }
         return { success: true };
       },
@@ -649,5 +723,122 @@ describe('Cross-route missing bindings & malformed payload hardening', () => {
     );
     expect(expensesRes.status).toBe(400);
     expect(((await expensesRes.json()) as Record<string, unknown>).code).toBe('INVALID_JSON');
+  });
+
+  it('persists isDraft fuel entries (with 0 litres/price/cost) and split lineItems with maintenancePlanId merging on /api/expenses', async () => {
+    const pinHash = await sha256Hex('DraftSplitPin2026');
+    const boundCalls: { sql: string; args: unknown[] }[] = [];
+    const db = createMockD1({
+      pinHash,
+      vehicleIds: ['veh-1'],
+      boundCalls,
+    });
+
+    const postRes = await expensesPost(
+      makeCtx(
+        new Request('https://rigstats.pages.dev/api/expenses', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Household-Pin': 'DraftSplitPin2026',
+          },
+          body: JSON.stringify({
+            records: [
+              {
+                id: 'exp-draft-fuel-1',
+                vehicleId: 'veh-1',
+                date: '2026-07-01',
+                type: 'fuel',
+                odometer: 15200,
+                isDraft: true,
+                litres: 0,
+                pricePerLitre: 0,
+                totalCost: 0,
+                isFullTank: true,
+                vendor: 'Shell Highway 1',
+                notes: 'Receipt in glovebox',
+                submittedBy: 'Driver',
+                version: 1,
+              },
+              {
+                id: 'exp-split-maint-1',
+                vehicleId: 'veh-1',
+                date: '2026-07-02',
+                type: 'maintenance',
+                subCategory: 'Scheduled Service',
+                odometer: 15300,
+                totalCost: 310,
+                vendor: 'Toyota Service',
+                notes: 'Annual service',
+                submittedBy: 'Driver',
+                lineItems: [
+                  {
+                    id: 'li-oil',
+                    label: 'Oil & Filter Change',
+                    subCategory: 'Oil Change',
+                    amount: 145,
+                    maintenancePlanId: 'plan-oil-1',
+                  },
+                  {
+                    id: 'li-cabin',
+                    label: 'Cabin Air Filter',
+                    subCategory: 'Consumables',
+                    amount: 55,
+                    maintenancePlanId: 'plan-cabin-1',
+                  },
+                ],
+                version: 1,
+              },
+            ],
+          }),
+        }),
+        { DB: db }
+      )
+    );
+    expect(postRes.status).toBe(200);
+    const postBody = (await postRes.json()) as { syncedIds: string[] };
+    expect(postBody.syncedIds).toEqual(['exp-draft-fuel-1', 'exp-split-maint-1']);
+
+    // Verify all D1 bind args are valid primitives (no undefined/boolean)
+    for (const call of boundCalls) {
+      for (const arg of call.args) {
+        expect(arg).not.toBeUndefined();
+        expect(typeof arg).not.toBe('boolean');
+      }
+    }
+
+    const getRes = await expensesGet(
+      makeCtx(
+        new Request('https://rigstats.pages.dev/api/expenses', {
+          method: 'GET',
+          headers: { 'X-Household-Pin': 'DraftSplitPin2026' },
+        }),
+        { DB: db }
+      )
+    );
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as {
+      records: Array<{
+        id: string;
+        isDraft?: boolean;
+        litres?: number;
+        totalCost: number;
+        maintenancePlanIds?: string[];
+        lineItems?: Array<{ id: string; label: string; amount: number; maintenancePlanId?: string }>;
+      }>;
+    };
+
+    const draftRec = getBody.records.find((r) => r.id === 'exp-draft-fuel-1');
+    expect(draftRec?.isDraft).toBe(true);
+    expect(draftRec?.totalCost).toBe(0);
+    expect(draftRec?.litres).toBe(0);
+
+    const splitRec = getBody.records.find((r) => r.id === 'exp-split-maint-1');
+    expect(splitRec?.isDraft).toBeUndefined();
+    expect(splitRec?.lineItems).toHaveLength(2);
+    expect(splitRec?.lineItems?.[0].label).toBe('Oil & Filter Change');
+    expect(splitRec?.maintenancePlanIds).toEqual(
+      expect.arrayContaining(['plan-oil-1', 'plan-cabin-1'])
+    );
   });
 });

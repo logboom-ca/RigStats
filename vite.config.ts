@@ -1,12 +1,91 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+function collectBuildIndexMeta(rootDir: string) {
+  let packageVersion = '0.0.0';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(rootDir, 'package.json'), 'utf8'));
+    if (typeof pkg.version === 'string') packageVersion = pkg.version;
+  } catch {
+    // ignore
+  }
+
+  const migrations: Array<{ id: string; filename: string; description: string }> = [];
+  try {
+    const migrationsDir = path.resolve(rootDir, 'migrations');
+    if (fs.existsSync(migrationsDir)) {
+      const files = fs
+        .readdirSync(migrationsDir)
+        .filter((f) => /^\d+_.*\.sql$/i.test(f))
+        .sort();
+      for (const filename of files) {
+        const id = filename.split('_')[0] || filename;
+        let description = filename.replace(/^\d+_/, '').replace(/\.sql$/i, '').replace(/_/g, ' ');
+        try {
+          const firstLine = fs
+            .readFileSync(path.resolve(migrationsDir, filename), 'utf8')
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find((line) => line.startsWith('--'));
+          if (firstLine) {
+            const cleaned = firstLine.replace(/^--+\s*/, '').trim();
+            if (cleaned.length > 0) description = cleaned;
+          }
+        } catch {
+          // keep filename fallback
+        }
+        migrations.push({ id, filename, description });
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  let gitSha: string | null = null;
+  const recentCommits: Array<{ sha: string; date: string; subject: string }> = [];
+  try {
+    const raw = execFileSync(
+      'git',
+      ['log', '-n', '15', '--date=short', '--pretty=format:%h\t%ad\t%s'],
+      { cwd: rootDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500 },
+    ).trim();
+    if (raw) {
+      for (const line of raw.split(/\r?\n/)) {
+        const [sha, date, ...subjectParts] = line.split('\t');
+        const subject = subjectParts.join('\t').trim();
+        if (sha && subject) {
+          recentCommits.push({ sha: sha.trim(), date: (date || '').trim(), subject });
+        }
+      }
+      if (recentCommits.length > 0) {
+        gitSha = recentCommits[0].sha;
+      }
+    }
+  } catch {
+    // Git metadata is optional outside git checkouts
+  }
+
   return {
+    builtAt: new Date().toISOString().slice(0, 10),
+    packageVersion,
+    latestMigration: migrations.length > 0 ? migrations[migrations.length - 1].id : null,
+    migrations,
+    gitSha,
+    recentCommits,
+  };
+}
+
+export default defineConfig(() => {
+  const buildIndexMeta = collectBuildIndexMeta(import.meta.dirname);
+  return {
+    define: {
+      __RIGSTATS_BUILD_META__: JSON.stringify(buildIndexMeta),
+    },
     plugins: [
       react(),
       tailwindcss(),

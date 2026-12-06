@@ -58,6 +58,45 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
         />
       )}
 
+      {/* Amber Receipt Scan Review Banner */}
+      {(state.scanNeedsReview || state.scanReviewWarnings.length > 0 || state.scanHasTankOverflow) && (
+        <div
+          role="status"
+          className="rounded-lg border border-amber-500/60 bg-amber-500/12 px-3.5 py-3 text-xs text-amber-950 dark:text-amber-200 space-y-1.5"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0">
+                <p className="font-semibold">
+                  Review scanned receipt fields before saving
+                </p>
+                {state.scanReviewWarnings.length > 0 ? (
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                    {state.scanReviewWarnings.map((warning, idx) => (
+                      <li key={idx}>{warning}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-[11px]">
+                    Double-check extracted volume, unit price, currency, odometer, and total cost
+                    before saving.
+                  </p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={state.dismissScanReviewBanner}
+              aria-label="Dismiss receipt scan review banner"
+              className="min-h-[28px] min-w-[28px] flex items-center justify-center rounded-md text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Active Vehicle Context (Locked to Global Vehicle for New Entries; Editable on Existing) */}
       <div>
         <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
@@ -310,6 +349,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
           setIsFullTank={state.setIsFullTank}
           missedFillUp={state.missedFillUp}
           setMissedFillUp={state.setMissedFillUp}
+          isDraft={state.isDraft}
+          setIsDraft={state.setIsDraft}
           towing={state.towing}
           setTowing={state.setTowing}
           isOffRoad={state.isOffRoad}
@@ -349,6 +390,14 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
           setWarrantyExpires={state.setWarrantyExpires}
           coverageMonths={state.coverageMonths}
           setCoverageMonths={state.setCoverageMonths}
+          splitEnabled={state.splitEnabled}
+          onToggleSplit={state.handleToggleSplit}
+          lineItems={state.lineItems}
+          onAddLineItem={state.handleAddLineItem}
+          onUpdateLineItem={state.handleUpdateLineItem}
+          onRemoveLineItem={state.handleRemoveLineItem}
+          autoSumTotal={state.lineItemsAutoSumTotal}
+          onSyncTotalToSum={state.handleSyncTotalToLineItemsSum}
         />
       )}
 
@@ -897,6 +946,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
         vehicleId={state.vehicleId}
         onCloseReview={state.closeReviewDrawer}
         onReviewSaved={onSuccess}
+        onApplyToForm={state.applyScannedReceiptToForm}
       />
 
       {state.errorMsg && (
@@ -927,9 +977,13 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
           {state.submitting
             ? 'Saving…'
             : initialExpense
-            ? 'Save Changes'
+            ? state.type === 'fuel' && state.isDraft
+              ? 'Save Draft Changes'
+              : 'Save Changes'
             : state.type === 'fuel'
-            ? 'Log Fuel Entry'
+            ? state.isDraft
+              ? 'Save Fuel Draft'
+              : 'Log Fuel Entry'
             : 'Save Expense'}
         </button>
       </div>

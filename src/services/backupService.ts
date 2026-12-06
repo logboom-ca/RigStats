@@ -359,6 +359,26 @@ export function parseAndNormalizeHouseholdBackup(
       const isOffRoad = Boolean(e.isOffRoad ?? fd?.isOffRoad);
       const trailerId = e.trailerId ?? fd?.trailerId;
 
+      const expType: Expense['type'] =
+        e.type === 'maintenance' || e.type === 'insurance' || e.type === 'operating'
+          ? e.type
+          : 'fuel';
+      const rawLineItems =
+        expType !== 'fuel' && Array.isArray(e.lineItems)
+          ? e.lineItems
+              .filter((li) => li && typeof li.label === 'string' && li.label.trim().length > 0)
+              .map((li, idx) => ({
+                id: li.id || `li-${idx + 1}`,
+                label: li.label.trim().slice(0, 120),
+                amount: Number.isFinite(Number(li.amount)) ? Math.max(0, Number(Number(li.amount).toFixed(2))) : 0,
+                ...(li.subCategory?.trim() ? { subCategory: li.subCategory.trim().slice(0, 60) } : {}),
+                ...(expType === 'maintenance' && li.maintenancePlanId?.trim()
+                  ? { maintenancePlanId: li.maintenancePlanId.trim() }
+                  : {}),
+                ...(li.notes?.trim() ? { notes: li.notes.trim().slice(0, 250) } : {}),
+              }))
+          : [];
+
       return {
         id: e.id || makeId(),
         householdId: targetHouseholdId,
@@ -366,14 +386,14 @@ export function parseAndNormalizeHouseholdBackup(
         tripId: e.tripId,
         date: e.date!,
         time: e.time,
-        type:
-          e.type === 'maintenance' || e.type === 'insurance' || e.type === 'operating'
-            ? e.type
-            : 'fuel',
+        type: expType,
         subCategory: e.subCategory,
         odometer: Number(e.odometer) || 0,
         ...(e.odometerEstimated === true || (e.odometerEstimated as unknown) === 1
           ? { odometerEstimated: true }
+          : {}),
+        ...(expType === 'fuel' && (e.isDraft === true || (e.isDraft as unknown) === 1)
+          ? { isDraft: true }
           : {}),
         totalCost: Number(e.totalCost) || 0,
         currency: e.currency === 'USD' ? 'USD' : 'CAD',
@@ -390,6 +410,7 @@ export function parseAndNormalizeHouseholdBackup(
         nextDueDate: e.nextDueDate,
         warrantyExpires: e.warrantyExpires,
         maintenancePlanIds: Array.isArray(e.maintenancePlanIds) ? e.maintenancePlanIds : undefined,
+        ...(rawLineItems.length > 0 ? { lineItems: rawLineItems } : {}),
         litres,
         pricePerLitre,
         pumpDiscountPerLitre,

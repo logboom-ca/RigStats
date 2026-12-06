@@ -232,9 +232,11 @@ function sanitizeExpenseDraft(draft: ExpenseDraft): ExpenseDraft {
   const clean: ExpenseDraft = { ...draft };
   if (clean.type !== 'maintenance') {
     delete clean.nextDueOdometer;
-    delete clean.nextDueDate;
     delete clean.warrantyExpires;
     delete clean.maintenancePlanIds;
+    if (clean.type === 'fuel') {
+      delete clean.nextDueDate;
+    }
   } else {
     if (
       typeof clean.nextDueOdometer !== 'number' ||
@@ -264,7 +266,60 @@ function sanitizeExpenseDraft(draft: ExpenseDraft): ExpenseDraft {
     delete clean.towing;
     delete clean.isOffRoad;
     delete clean.trailerId;
+    delete clean.isDraft;
+
+    if (Array.isArray(clean.lineItems)) {
+      const cleanedItems = clean.lineItems
+        .slice(0, 50)
+        .map((li, idx) => {
+          const label = String(li.label || '').trim().slice(0, 120);
+          if (!label) return null;
+          const amountRaw = Number(li.amount);
+          const amount =
+            Number.isFinite(amountRaw) && amountRaw >= 0
+              ? Number(amountRaw.toFixed(2))
+              : 0;
+          const subCategory = li.subCategory?.trim().slice(0, 60) || undefined;
+          const maintenancePlanId =
+            clean.type === 'maintenance' && li.maintenancePlanId?.trim()
+              ? li.maintenancePlanId.trim()
+              : undefined;
+          const notes = li.notes?.trim().slice(0, 250) || undefined;
+          return {
+            id: li.id?.trim() || `li-${idx + 1}`,
+            label,
+            amount,
+            ...(subCategory ? { subCategory } : {}),
+            ...(maintenancePlanId ? { maintenancePlanId } : {}),
+            ...(notes ? { notes } : {}),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+
+      if (cleanedItems.length > 0) {
+        clean.lineItems = cleanedItems;
+        if (clean.type === 'maintenance') {
+          const mergedPlanIds = new Set<string>(clean.maintenancePlanIds || []);
+          for (const li of cleanedItems) {
+            if (li.maintenancePlanId) mergedPlanIds.add(li.maintenancePlanId);
+          }
+          if (mergedPlanIds.size > 0) {
+            clean.maintenancePlanIds = Array.from(mergedPlanIds);
+          }
+        }
+      } else {
+        delete clean.lineItems;
+      }
+    } else {
+      delete clean.lineItems;
+    }
   } else {
+    delete clean.lineItems;
+    if (clean.isDraft) {
+      clean.isDraft = true;
+    } else {
+      delete clean.isDraft;
+    }
     if (!clean.towing) {
       delete clean.trailerId;
     }
@@ -1116,8 +1171,16 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
           delete next.towing;
           delete next.isOffRoad;
           delete next.trailerId;
-        } else if (!cleanDraft.towing) {
-          delete next.trailerId;
+          delete next.isDraft;
+          if (!cleanDraft.lineItems || cleanDraft.lineItems.length === 0) {
+            delete next.lineItems;
+          }
+        } else {
+          delete next.lineItems;
+          if (!cleanDraft.isDraft) delete next.isDraft;
+          if (!cleanDraft.towing) {
+            delete next.trailerId;
+          }
         }
         if (cleanDraft.currency === 'CAD') {
           delete next.originalTotalCost;

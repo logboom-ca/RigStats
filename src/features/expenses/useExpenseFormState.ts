@@ -34,12 +34,14 @@ import {
   type CurrencyCode,
   type Expense,
   type ExpenseDraft,
+  type ExpenseLineItem,
   type ExpenseType,
   type FuelAnomaly,
   type FuelGrade,
   type ScannedReceiptData,
   type VolumeUnit,
 } from '../../types';
+import type { LineItemDraftRow } from './SplitLineItemsSection';
 
 export interface ExpenseFormProps {
   initialExpense?: Expense | null;
@@ -48,6 +50,7 @@ export interface ExpenseFormProps {
   defaultSubCategory?: string;
   defaultNotes?: string;
   preselectedIssueIds?: string[];
+  preselectedPlanIds?: string[];
   compact?: boolean;
   onSuccess?: () => void;
   onCancel?: () => void;
@@ -63,6 +66,7 @@ export function useExpenseFormState({
   defaultSubCategory,
   defaultNotes,
   preselectedIssueIds,
+  preselectedPlanIds,
   onSuccess,
 }: ExpenseFormProps) {
   const {
@@ -84,7 +88,7 @@ export function useExpenseFormState({
     getEntityAttachments,
   } = useRecords();
   const { mode, profile, isOnline, driverDisplayName } = useSync();
-  const { autoCaptureGps } = useUiPreferences();
+  const { autoCaptureGps, pushToast } = useUiPreferences();
 
   const activeVehicles = useMemo(
     () => vehicles.filter((v) => v.isActive !== false),
@@ -155,6 +159,9 @@ export function useExpenseFormState({
     initialExpense?.isFullTank !== undefined ? initialExpense.isFullTank : true
   );
   const [missedFillUp, setMissedFillUp] = useState<boolean>(Boolean(initialExpense?.missedFillUp));
+  const [isDraft, setIsDraft] = useState<boolean>(
+    Boolean(initialExpense?.type === 'fuel' && initialExpense?.isDraft)
+  );
   const [fuelGrade, setFuelGrade] = useState<FuelGrade>(
     initialExpense?.fuelGrade ||
       vehicles.find((v) => v.id === initialVehId)?.fuelType ||
@@ -173,9 +180,51 @@ export function useExpenseFormState({
         : 'Parking/Tolls')
   );
   const [selectedPlanIds, setSelectedPlanIds] = useState<string[]>(
-    initialExpense?.maintenancePlanIds || []
+    initialExpense?.maintenancePlanIds || preselectedPlanIds || []
   );
   const [selectedIssueIds, setSelectedIssueIds] = useState<string[]>(preselectedIssueIds || []);
+  const [splitEnabled, setSplitEnabled] = useState<boolean>(
+    Boolean(
+      initialExpense &&
+        initialExpense.type !== 'fuel' &&
+        initialExpense.lineItems &&
+        initialExpense.lineItems.length > 0
+    )
+  );
+  const [lineItems, setLineItems] = useState<LineItemDraftRow[]>(() => {
+    if (
+      initialExpense &&
+      initialExpense.type !== 'fuel' &&
+      initialExpense.lineItems &&
+      initialExpense.lineItems.length > 0
+    ) {
+      return initialExpense.lineItems.map((li, idx) => ({
+        id: li.id || `li-${idx + 1}`,
+        label: li.label || '',
+        subCategory: li.subCategory || initialExpense.subCategory || 'Other',
+        amount: Number.isFinite(li.amount) ? li.amount.toFixed(2) : '',
+        maintenancePlanId: li.maintenancePlanId || '',
+        notes: li.notes || '',
+      }));
+    }
+    return [];
+  });
+  const [lineItemsAutoSumTotal, setLineItemsAutoSumTotal] = useState<boolean>(() => {
+    if (
+      initialExpense &&
+      initialExpense.type !== 'fuel' &&
+      initialExpense.lineItems &&
+      initialExpense.lineItems.length > 0
+    ) {
+      const sum = initialExpense.lineItems.reduce((acc, li) => acc + (li.amount || 0), 0);
+      const baseCost =
+        initialExpense.currency === 'USD' && typeof initialExpense.originalTotalCost === 'number'
+          ? initialExpense.originalTotalCost
+          : initialExpense.totalCost;
+      return Math.abs(sum - baseCost) <= 0.01;
+    }
+    return true;
+  });
   const [coverageMonths, setCoverageMonths] = useState<string>(
     initialExpense?.coverageMonths ? String(initialExpense.coverageMonths) : ''
   );
@@ -248,6 +297,9 @@ export function useExpenseFormState({
   // Receipt AI Scan & Offline Attachment state
   const [scanningReceipt, setScanningReceipt] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [scanReviewWarnings, setScanReviewWarnings] = useState<string[]>([]);
+  const [scanNeedsReview, setScanNeedsReview] = useState(false);
+  const [scanHasTankOverflow, setScanHasTankOverflow] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewFile, setReviewFile] = useState<PreparedReceiptFile | null>(null);
   const [reviewExtracted, setReviewExtracted] = useState<ScannedReceiptData | null>(null);
@@ -277,6 +329,173 @@ export function useExpenseFormState({
     setReviewExtracted(null);
     setReviewNotice(null);
   }, []);
+
+  const dismissScanReviewBanner = useCallback(() => {
+    setScanReviewWarnings([]);
+    setScanNeedsReview(false);
+    setScanHasTankOverflow(false);
+  }, []);
+
+  const applyScannedReceiptToForm = useCallback(
+    (extracted: ScannedReceiptData, attachedFile: PreparedReceiptFile | null) => {
+      const nextType: ExpenseType = extracted.type || 'fuel';
+      setType(nextType);
+      if (extracted.date) setDate(extracted.date);
+      if (extracted.time) setTime(extracted.time);
+      if (extracted.odometer !== undefined && extracted.odometer !== null) {
+        setOdometer(String(Math.round(extracted.odometer)));
+        setOdometerEstimated(false);
+        setOdometerEstimateHint(null);
+      }
+
+      const nextCurrency: CurrencyCode = extracted.entryCurrency || extracted.currency || 'CAD';
+      setCurrency(nextCurrency);
+
+      const rawTotal =
+        extracted.originalTotalCost !== undefined && extracted.originalTotalCost !== null
+          ? extracted.originalTotalCost
+          : extracted.totalCost;
+      if (rawTotal !== undefined && rawTotal !== null) {
+        setTotalCost(rawTotal.toFixed(2));
+      }
+
+      const warningsList: string[] = Array.isArray(extracted.warnings) ? [...extracted.warnings] : [];
+      let tankOverflow = false;
+
+      if (nextType === 'fuel') {
+        const unit: VolumeUnit = extracted.originalVolumeUnit === 'gal' ? 'gal' : 'L';
+        setVolumeUnit(unit);
+        const nativeVol =
+          extracted.originalVolume !== undefined && extracted.originalVolume !== null
+            ? extracted.originalVolume
+            : extracted.litres;
+        if (nativeVol !== undefined && nativeVol !== null) {
+          setLitres(String(nativeVol));
+        }
+
+        const nativePrice =
+          extracted.pricePerUnit !== undefined && extracted.pricePerUnit !== null
+            ? extracted.pricePerUnit
+            : extracted.pricePerLitre;
+        if (nativePrice !== undefined && nativePrice !== null) {
+          setPricePerLitre(String(nativePrice));
+        }
+
+        if (
+          extracted.pumpDiscountPerLitre !== undefined &&
+          extracted.pumpDiscountPerLitre !== null &&
+          extracted.pumpDiscountPerLitre > 0
+        ) {
+          setPumpDiscountPerLitre(String(extracted.pumpDiscountPerLitre));
+          setShowPumpDiscount(true);
+        }
+
+        if (extracted.fuelGrade) setFuelGrade(extracted.fuelGrade);
+
+        if (
+          nativeVol !== undefined &&
+          nativeVol !== null &&
+          nativeVol > 0 &&
+          rawTotal !== undefined &&
+          rawTotal !== null &&
+          rawTotal > 0
+        ) {
+          setIsDraft(false);
+        }
+
+        const canonicalScannedLitres =
+          extracted.litres !== undefined && extracted.litres !== null
+            ? extracted.litres
+            : nativeVol !== undefined && nativeVol !== null
+            ? unit === 'gal'
+              ? nativeVol * US_GALLON_TO_LITRES
+              : nativeVol
+            : null;
+        const activeVeh = allFleetVehicles.find((v) => v.id === vehicleId);
+        const cap = activeVeh?.fuelTankCapacityLitres;
+        if (
+          canonicalScannedLitres !== null &&
+          typeof cap === 'number' &&
+          cap > 0 &&
+          canonicalScannedLitres > cap * 1.05
+        ) {
+          tankOverflow = true;
+          const capWarning = `Scanned fuel volume (${canonicalScannedLitres.toFixed(
+            1
+          )} L) exceeds ${activeVeh?.name || 'vehicle'} tank capacity (${cap} L) by >5% — verify volume and L vs. gal unit.`;
+          if (!warningsList.some((w) => w.toLowerCase().includes('tank capacity'))) {
+            warningsList.push(capWarning);
+          }
+        }
+      } else {
+        setIsDraft(false);
+        const resolvedSub =
+          extracted.subCategory ||
+          (nextType === 'maintenance'
+            ? 'Scheduled Service'
+            : nextType === 'insurance'
+            ? 'Insurance'
+            : 'Other');
+        setSubCategory(resolvedSub);
+
+        if (nextType === 'maintenance') {
+          if (extracted.nextDueOdometer) {
+            setNextDueOdometer(String(Math.round(extracted.nextDueOdometer)));
+            setShowIntervalSection(true);
+          }
+          if (extracted.nextDueDate) {
+            setNextDueDate(extracted.nextDueDate);
+            setShowIntervalSection(true);
+          }
+          if (extracted.warrantyExpires) {
+            setWarrantyExpires(extracted.warrantyExpires);
+            setShowIntervalSection(true);
+          }
+        }
+
+        if (
+          (nextType === 'maintenance' || nextType === 'operating') &&
+          Array.isArray(extracted.lineItems) &&
+          extracted.lineItems.length >= 2
+        ) {
+          setSplitEnabled(true);
+          setLineItems(
+            extracted.lineItems.map((li, idx) => ({
+              id: `li-scan-${Date.now()}-${idx + 1}`,
+              label: li.label,
+              subCategory: li.subCategory || resolvedSub,
+              amount: Number.isFinite(li.amount) ? li.amount.toFixed(2) : '',
+              maintenancePlanId: '',
+              notes: '',
+            }))
+          );
+          if (rawTotal !== undefined && rawTotal !== null && rawTotal > 0) {
+            setLineItemsAutoSumTotal(false);
+          }
+        }
+      }
+
+      if (extracted.vendor) setVendor(extracted.vendor);
+      if (extracted.brand) setBrand(extracted.brand);
+      if (extracted.notes) setNotes(extracted.notes);
+
+      // Preserve preselectedPlanIds (never wipe linked maintenance schedule items)
+      if (attachedFile) {
+        setManualAttachments((prev) => [...prev, attachedFile]);
+      }
+
+      setScanReviewWarnings(warningsList);
+      setScanNeedsReview(Boolean(extracted.needsReview) || warningsList.length > 0 || tankOverflow);
+      setScanHasTankOverflow(tankOverflow);
+
+      // Close drawer without revoking attachedFile.previewUrl since it was transferred to manualAttachments
+      setReviewOpen(false);
+      setReviewFile(null);
+      setReviewExtracted(null);
+      setReviewNotice(null);
+    },
+    [allFleetVehicles, vehicleId]
+  );
 
   const canAiScan =
     mode === 'synced' && Boolean(profile.householdId || profile.householdPin) && isOnline;
@@ -686,6 +905,12 @@ export function useExpenseFormState({
   const handleTypeChange = useCallback(
     (nextType: ExpenseType) => {
       setType(nextType);
+      if (nextType !== 'fuel') {
+        setIsDraft(false);
+      }
+      if (nextType === 'fuel' || nextType === 'insurance') {
+        setSplitEnabled(false);
+      }
       if (nextType === 'maintenance') {
         if (!MAINTENANCE_SUBCATEGORIES.includes(subCategory as never)) {
           setSubCategory('Oil Change');
@@ -703,6 +928,107 @@ export function useExpenseFormState({
       }
     },
     [subCategory, coverageMonths]
+  );
+
+  const createEmptyLineItemRow = useCallback(
+    (defaultSub?: string): LineItemDraftRow => ({
+      id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label: '',
+      subCategory:
+        defaultSub ||
+        (type === 'maintenance'
+          ? subCategory || 'Scheduled Service'
+          : subCategory || 'Accessories/Upgrades'),
+      amount: '',
+      maintenancePlanId: '',
+      notes: '',
+    }),
+    [type, subCategory]
+  );
+
+  const recomputeAutoSumFromRows = useCallback(
+    (rows: LineItemDraftRow[], shouldAutoSum: boolean) => {
+      if (!shouldAutoSum) return;
+      const sum = rows.reduce((acc, r) => {
+        const n = parseFloat(r.amount);
+        return acc + (Number.isFinite(n) && n >= 0 ? n : 0);
+      }, 0);
+      setTotalCost(sum > 0 ? sum.toFixed(2) : '');
+    },
+    []
+  );
+
+  const handleToggleSplit = useCallback(
+    (enabled: boolean) => {
+      setSplitEnabled(enabled);
+      if (enabled) {
+        if (lineItems.length === 0) {
+          const parsedExistingTotal = parseFloat(totalCost);
+          const hasExistingTotal = Number.isFinite(parsedExistingTotal) && parsedExistingTotal > 0;
+          const initialRows: LineItemDraftRow[] = [
+            {
+              ...createEmptyLineItemRow(),
+              label: notes.trim().slice(0, 120),
+              amount: hasExistingTotal ? parsedExistingTotal.toFixed(2) : '',
+            },
+            createEmptyLineItemRow(),
+          ];
+          setLineItems(initialRows);
+          setLineItemsAutoSumTotal(!hasExistingTotal);
+        }
+      }
+    },
+    [lineItems.length, totalCost, notes, createEmptyLineItemRow]
+  );
+
+  const handleAddLineItem = useCallback(() => {
+    setLineItems((prev) => [...prev, createEmptyLineItemRow()]);
+  }, [createEmptyLineItemRow]);
+
+  const handleUpdateLineItem = useCallback(
+    (id: string, patch: Partial<LineItemDraftRow>) => {
+      setLineItems((prev) => {
+        const next = prev.map((row) => (row.id === id ? { ...row, ...patch } : row));
+        if (patch.amount !== undefined) {
+          recomputeAutoSumFromRows(next, lineItemsAutoSumTotal);
+        }
+        return next;
+      });
+      if (patch.maintenancePlanId) {
+        const planId = patch.maintenancePlanId;
+        setSelectedPlanIds((prev) => (prev.includes(planId) ? prev : [...prev, planId]));
+      }
+    },
+    [lineItemsAutoSumTotal, recomputeAutoSumFromRows]
+  );
+
+  const handleRemoveLineItem = useCallback(
+    (id: string) => {
+      setLineItems((prev) => {
+        const next = prev.filter((row) => row.id !== id);
+        recomputeAutoSumFromRows(next, lineItemsAutoSumTotal);
+        if (next.length === 0) {
+          setSplitEnabled(false);
+        }
+        return next;
+      });
+    },
+    [lineItemsAutoSumTotal, recomputeAutoSumFromRows]
+  );
+
+  const handleSyncTotalToLineItemsSum = useCallback(() => {
+    setLineItemsAutoSumTotal(true);
+    recomputeAutoSumFromRows(lineItems, true);
+  }, [lineItems, recomputeAutoSumFromRows]);
+
+  const handleNonFuelTotalCostChange = useCallback(
+    (value: string) => {
+      setTotalCost(value);
+      if (splitEnabled) {
+        setLineItemsAutoSumTotal(false);
+      }
+    },
+    [splitEnabled]
   );
 
   const latestOdoHint = useMemo(() => {
@@ -794,6 +1120,7 @@ export function useExpenseFormState({
       type: 'fuel',
       odometer: Number.isFinite(parsedOdo) && parsedOdo > 0 ? Math.round(parsedOdo) : 0,
       ...(odometerEstimated ? { odometerEstimated: true } : {}),
+      ...(isDraft ? { isDraft: true } : {}),
       totalCost: canonicalCostCad,
       currency,
       litres: canonicalLitres > 0 ? canonicalLitres : undefined,
@@ -820,6 +1147,7 @@ export function useExpenseFormState({
 
     return rawFlags.filter((flag) => {
       if (flag.code === 'odometer_estimated') return false;
+      if (flag.code === 'draft_receipt') return false;
       if (flag.code === 'zero_volume' && litres.trim() === '') return false;
       if (flag.code === 'odometer_regression' && odometer.trim() === '') return false;
       if (
@@ -836,6 +1164,7 @@ export function useExpenseFormState({
     vehicleId,
     odometer,
     odometerEstimated,
+    isDraft,
     litres,
     volumeUnit,
     totalCost,
@@ -887,8 +1216,24 @@ export function useExpenseFormState({
       setLitres(next.litres);
       setPricePerLitre(next.pricePerLitre);
       setTotalCost(next.totalCost);
+
+      // Automatically uncheck Draft once both volume (> 0) and total cost (> 0) are entered
+      const nextVol = parseFloat(next.litres);
+      const nextTot = parseFloat(next.totalCost);
+      if (isDraft && Number.isFinite(nextVol) && nextVol > 0 && Number.isFinite(nextTot) && nextTot > 0) {
+        setIsDraft(false);
+      }
     },
-    [litres, pricePerLitre, totalCost, pumpDiscountPerLitre, volumeUnit, currency, exchangeRateToCad]
+    [
+      litres,
+      pricePerLitre,
+      totalCost,
+      pumpDiscountPerLitre,
+      volumeUnit,
+      currency,
+      exchangeRateToCad,
+      isDraft,
+    ]
   );
 
   const handlePumpDiscountChange = useCallback(
@@ -930,7 +1275,9 @@ export function useExpenseFormState({
       return;
     }
 
-    const parsedInputCost = parseFloat(totalCost);
+    const isFuelDraft = type === 'fuel' && isDraft;
+    const rawTotalTrim = totalCost.trim();
+    const parsedInputCost = rawTotalTrim === '' && isFuelDraft ? 0 : parseFloat(rawTotalTrim);
     if (!Number.isFinite(parsedInputCost) || parsedInputCost < 0) {
       setErrorMsg(`Enter a valid total cost (${currency}).`);
       return;
@@ -953,15 +1300,17 @@ export function useExpenseFormState({
       return;
     }
 
-    const parsedRawVolume = parseFloat(litres);
+    const parsedRawVolume = litres.trim() === '' && isFuelDraft ? 0 : parseFloat(litres);
     const canonicalLitres =
       Number.isFinite(parsedRawVolume) && parsedRawVolume > 0
         ? volumeUnit === 'gal'
           ? Number((parsedRawVolume * US_GALLON_TO_LITRES).toFixed(3))
           : Number(parsedRawVolume.toFixed(3))
+        : isFuelDraft
+        ? 0
         : NaN;
 
-    if (type === 'fuel') {
+    if (type === 'fuel' && !isFuelDraft) {
       if (!Number.isFinite(canonicalLitres) || canonicalLitres <= 0) {
         setErrorMsg(`Enter fuel volume in ${volumeUnit === 'gal' ? 'US gallons' : 'litres'}.`);
         return;
@@ -1033,6 +1382,53 @@ export function useExpenseFormState({
     const trimmedNextDueDate = type !== 'fuel' ? nextDueDate.trim() : '';
     const trimmedWarrantyExpires = type === 'maintenance' ? warrantyExpires.trim() : '';
 
+    let cleanLineItems: ExpenseLineItem[] | undefined;
+    if (splitEnabled && (type === 'maintenance' || type === 'operating')) {
+      const built: ExpenseLineItem[] = [];
+      for (const row of lineItems) {
+        const trimmedLabel = row.label.trim();
+        const trimmedAmt = row.amount.trim();
+        const trimmedNotes = row.notes.trim();
+        if (!trimmedLabel && !trimmedAmt && !trimmedNotes && !row.maintenancePlanId) {
+          continue;
+        }
+        if (!trimmedLabel) {
+          setErrorMsg('Enter a description for each split line item (or remove blank rows).');
+          return;
+        }
+        const parsedAmt = trimmedAmt === '' ? 0 : parseFloat(trimmedAmt);
+        if (!Number.isFinite(parsedAmt) || parsedAmt < 0) {
+          setErrorMsg(`Enter a valid amount for line item "${trimmedLabel}".`);
+          return;
+        }
+        const canonicalAmt =
+          currency === 'USD'
+            ? Number((parsedAmt * parsedFx).toFixed(2))
+            : Number(parsedAmt.toFixed(2));
+        built.push({
+          id: row.id,
+          label: trimmedLabel.slice(0, 120),
+          amount: canonicalAmt,
+          ...(row.subCategory ? { subCategory: row.subCategory } : {}),
+          ...(type === 'maintenance' && row.maintenancePlanId
+            ? { maintenancePlanId: row.maintenancePlanId }
+            : {}),
+          ...(trimmedNotes ? { notes: trimmedNotes.slice(0, 250) } : {}),
+        });
+      }
+      if (built.length > 0) {
+        cleanLineItems = built;
+      }
+    }
+
+    const mergedPlanIds = new Set<string>(type === 'maintenance' ? selectedPlanIds : []);
+    if (type === 'maintenance' && cleanLineItems) {
+      for (const li of cleanLineItems) {
+        if (li.maintenancePlanId) mergedPlanIds.add(li.maintenancePlanId);
+      }
+    }
+    const finalPlanIds = Array.from(mergedPlanIds);
+
     const draft: ExpenseDraft = {
       vehicleId,
       date,
@@ -1040,6 +1436,7 @@ export function useExpenseFormState({
       type,
       odometer: Math.round(parsedOdo),
       ...(odometerEstimated ? { odometerEstimated: true } : {}),
+      ...(isFuelDraft ? { isDraft: true } : {}),
       totalCost: canonicalCostCad,
       currency,
       ...(currency === 'USD'
@@ -1057,12 +1454,12 @@ export function useExpenseFormState({
       ...((type === 'fuel' || type === 'operating') && tripId ? { tripId } : {}),
       ...(type === 'fuel'
         ? {
-            litres: Number.isFinite(canonicalLitres) ? canonicalLitres : undefined,
-            ...(volumeUnit === 'gal' && Number.isFinite(parsedRawVolume)
+            litres: Number.isFinite(canonicalLitres) ? canonicalLitres : 0,
+            ...(volumeUnit === 'gal' && Number.isFinite(parsedRawVolume) && parsedRawVolume > 0
               ? { originalVolume: Number(parsedRawVolume.toFixed(3)) }
               : {}),
             originalVolumeUnit: volumeUnit,
-            pricePerLitre: canonicalPricePerLitreCad,
+            pricePerLitre: isFuelDraft ? canonicalPricePerLitreCad ?? 0 : canonicalPricePerLitreCad,
             ...(validDiscount !== undefined ? { pumpDiscountPerLitre: validDiscount } : {}),
             isFullTank,
             missedFillUp,
@@ -1073,9 +1470,10 @@ export function useExpenseFormState({
           }
         : {
             subCategory,
-            ...(type === 'maintenance' && selectedPlanIds.length > 0
-              ? { maintenancePlanIds: selectedPlanIds }
+            ...(type === 'maintenance' && finalPlanIds.length > 0
+              ? { maintenancePlanIds: finalPlanIds }
               : {}),
+            ...(cleanLineItems ? { lineItems: cleanLineItems } : {}),
             ...((type === 'insurance' || type === 'operating') &&
             Number.isFinite(parsedMonths) &&
             parsedMonths >= 1
@@ -1090,6 +1488,42 @@ export function useExpenseFormState({
               : {}),
           }),
     };
+
+    // Check whether saving this completed fuel entry sits right before a Missed Fill-Up entry (< 600 km)
+    let showMissedNeighborHint = false;
+    if (type === 'fuel' && !isFuelDraft && Math.round(parsedOdo) > 0) {
+      const savedOdo = Math.round(parsedOdo);
+      const savedKey = `${date}T${trimmedTime || '00:00'}`;
+      const followingFuel = expenses
+        .filter(
+          (item) =>
+            item.vehicleId === vehicleId &&
+            item.type === 'fuel' &&
+            !item.deletedAt &&
+            item.id !== initialExpense?.id &&
+            !item.isDraft
+        )
+        .sort((a, b) => {
+          const dCmp = a.date.localeCompare(b.date);
+          if (dCmp !== 0) return dCmp;
+          const tCmp = (a.time || '00:00').localeCompare(b.time || '00:00');
+          if (tCmp !== 0) return tCmp;
+          return a.odometer - b.odometer;
+        })
+        .find((item) => {
+          const itemKey = `${item.date}T${item.time || '00:00'}`;
+          return itemKey > savedKey || (itemKey === savedKey && item.odometer > savedOdo);
+        });
+
+      if (
+        followingFuel &&
+        followingFuel.missedFillUp === true &&
+        followingFuel.odometer > savedOdo &&
+        followingFuel.odometer - savedOdo < 600
+      ) {
+        showMissedNeighborHint = true;
+      }
+    }
 
     try {
       setSubmitting(true);
@@ -1128,8 +1562,15 @@ export function useExpenseFormState({
         setIsOffRoad(false);
         setIsFullTank(true);
         setMissedFillUp(false);
+        setIsDraft(false);
         setSelectedPlanIds([]);
         setSelectedIssueIds([]);
+        setSplitEnabled(false);
+        setLineItems([]);
+        setLineItemsAutoSumTotal(true);
+        setScanReviewWarnings([]);
+        setScanNeedsReview(false);
+        setScanHasTankOverflow(false);
         setNextDueOdometer('');
         setNextDueDate('');
         setWarrantyExpires('');
@@ -1155,6 +1596,12 @@ export function useExpenseFormState({
           setGpsAccuracy(null);
           setGpsState('idle');
         }
+      }
+      if (showMissedNeighborHint) {
+        pushToast(
+          'The next fill-up is marked Missed Fill-Up. Uncheck it if this entry closed the gap.',
+          'info'
+        );
       }
       onSuccess?.();
     } catch (err) {
@@ -1205,7 +1652,7 @@ export function useExpenseFormState({
     exchangeRateToCad,
     setExchangeRateToCad,
     totalCost,
-    setTotalCost,
+    setTotalCost: handleNonFuelTotalCostChange,
     volumeUnit,
     setVolumeUnit,
     litres,
@@ -1219,6 +1666,8 @@ export function useExpenseFormState({
     setIsFullTank,
     missedFillUp,
     setMissedFillUp,
+    isDraft,
+    setIsDraft,
     fuelGrade,
     setFuelGrade,
     towing,
@@ -1235,6 +1684,14 @@ export function useExpenseFormState({
     openIssuesForVehicle,
     selectedIssueIds,
     setSelectedIssueIds,
+    splitEnabled,
+    handleToggleSplit,
+    lineItems,
+    handleAddLineItem,
+    handleUpdateLineItem,
+    handleRemoveLineItem,
+    lineItemsAutoSumTotal,
+    handleSyncTotalToLineItemsSum,
     coverageMonths,
     setCoverageMonths,
     nextDueOdometer,
@@ -1296,6 +1753,11 @@ export function useExpenseFormState({
     canAiScan,
     scanningReceipt,
     scanError,
+    scanReviewWarnings,
+    scanNeedsReview,
+    scanHasTankOverflow,
+    dismissScanReviewBanner,
+    applyScannedReceiptToForm,
     reviewOpen,
     reviewFile,
     reviewExtracted,

@@ -14,6 +14,7 @@ export interface QuickAddDefaults {
   subCategory?: string;
   defaultNotes?: string;
   preselectedIssueIds?: string[];
+  preselectedPlanIds?: string[];
 }
 
 interface QuickAddDrawerProps {
@@ -33,7 +34,9 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
     ? editingExpense.id
     : `quick-new-${defaults?.vehicleId || 'any'}-${defaults?.type || 'fuel'}-${
         defaults?.subCategory || 'none'
-      }-${defaults?.preselectedIssueIds?.join(',') || 'no-issues'}`;
+      }-${defaults?.preselectedIssueIds?.join(',') || 'no-issues'}-${
+        defaults?.preselectedPlanIds?.join(',') || 'no-plans'
+      }`;
 
   return (
     <AccessibleModal
@@ -53,6 +56,8 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
               ? 'Edit Expense'
               : defaults?.preselectedIssueIds && defaults.preselectedIssueIds.length > 0
               ? 'Log Issue Repair'
+              : defaults?.preselectedPlanIds && defaults.preselectedPlanIds.length > 0
+              ? 'Log Maintenance Replacement'
               : defaults?.subCategory === 'Accessories/Upgrades'
               ? 'Log Accessory / Upgrade'
               : defaults?.subCategory === 'Consumables'
@@ -64,6 +69,8 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
               ? 'Update figures and recalculate analytics automatically.'
               : defaults?.preselectedIssueIds && defaults.preselectedIssueIds.length > 0
               ? 'Save this repair expense to automatically close and link the selected issue.'
+              : defaults?.preselectedPlanIds && defaults.preselectedPlanIds.length > 0
+              ? 'Save this maintenance record to update the linked schedule item.'
               : 'Log fuel, service, accessories, or consumables without leaving your current view.'}
           </p>
         </div>
@@ -87,6 +94,7 @@ export const QuickAddDrawer: React.FC<QuickAddDrawerProps> = ({
             defaultSubCategory={defaults?.subCategory}
             defaultNotes={defaults?.defaultNotes}
             preselectedIssueIds={defaults?.preselectedIssueIds}
+            preselectedPlanIds={defaults?.preselectedPlanIds}
             compact
             onSuccess={onClose}
             onCancel={onClose}

@@ -1,11 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarRange, Caravan, Check, Mountain, Plus, Route } from 'lucide-react';
+import {
+  CalendarRange,
+  Caravan,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Mountain,
+  Plus,
+  RotateCcw,
+  Route,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { useFleet } from '../context/FleetContext';
 import { useRecords } from '../context/RecordsContext';
 import { useSync } from '../context/SyncContext';
 import {
   calculateTripStats,
   compareExpensesAsc,
+  detectSuggestedTripsWithMeta,
   exportTripReportToCsv,
   findDateRangeCandidateExpenses,
   formatCurrency,
@@ -16,6 +29,7 @@ import { getLocalDateString } from '../utils/telemetry';
 import {
   TRIP_CATEGORY_META,
   type Expense,
+  type SuggestedTrip,
   type Trip,
   type TripCategory,
   type TripDraft,
@@ -31,6 +45,29 @@ import { TripStopsList } from '../features/trips/TripStopsList';
 
 interface TripsViewProps {
   onEditExpense: (expense: Expense) => void;
+}
+
+const DISMISSED_SUGGESTED_TRIPS_KEY = 'rigstats_dismissed_suggested_trips_v1';
+
+function loadDismissedSuggestedTrips(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_SUGGESTED_TRIPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDismissedSuggestedTrips(keys: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DISMISSED_SUGGESTED_TRIPS_KEY, JSON.stringify(keys));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
@@ -51,9 +88,17 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   const [categoryFilter, setCategoryFilter] = useState<TripCategory | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<TripStatus | 'all'>('all');
 
+  // Detected road trip suggestions state
+  const [suggestionsExpanded, setSuggestionsExpanded] = useState(true);
+  const [dismissedSuggestionKeys, setDismissedSuggestionKeys] = useState<string[]>(() =>
+    loadDismissedSuggestedTrips()
+  );
+
   // Create / Edit Trip Modal State
   const [tripModalOpen, setTripModalOpen] = useState(false);
   const [editingTrip, setEditingTrip] = useState<Trip | null>(null);
+  const [prefillDraft, setPrefillDraft] = useState<Partial<TripDraft> | null>(null);
+  const [pendingLinkExpenseIds, setPendingLinkExpenseIds] = useState<string[]>([]);
 
   // Date-range backfill panel state
   const [showAssignPanel, setShowAssignPanel] = useState(false);
@@ -124,19 +169,87 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
     [selectedTripExpenses]
   );
 
+  const detectionVehicle = useMemo(
+    () =>
+      activeVehicle ||
+      (activeVehicleId ? motorizedVehicles.find((v) => v.id === activeVehicleId) : null) ||
+      motorizedVehicles[0] ||
+      null,
+    [activeVehicle, activeVehicleId, motorizedVehicles]
+  );
+
+  const detectedTripResult = useMemo(
+    () =>
+      detectSuggestedTripsWithMeta(expenses, trips, detectionVehicle, {
+        dismissedKeys: dismissedSuggestionKeys,
+      }),
+    [expenses, trips, detectionVehicle, dismissedSuggestionKeys]
+  );
+
+  const dismissedForActiveVehicleCount = useMemo(() => {
+    if (!detectionVehicle) return 0;
+    const prefix = `${detectionVehicle.id}:`;
+    return dismissedSuggestionKeys.filter((k) => k.startsWith(prefix)).length;
+  }, [detectionVehicle, dismissedSuggestionKeys]);
+
+  const handleDismissSuggestion = (key: string) => {
+    setDismissedSuggestionKeys((prev) => {
+      if (prev.includes(key)) return prev;
+      const next = [...prev, key];
+      saveDismissedSuggestedTrips(next);
+      return next;
+    });
+  };
+
+  const handleResetDismissedSuggestions = () => {
+    if (!detectionVehicle) return;
+    const prefix = `${detectionVehicle.id}:`;
+    setDismissedSuggestionKeys((prev) => {
+      const next = prev.filter((k) => !k.startsWith(prefix));
+      saveDismissedSuggestedTrips(next);
+      return next;
+    });
+    setSuggestionsExpanded(true);
+  };
+
+  const openCreateFromSuggestion = (suggestion: SuggestedTrip) => {
+    setEditingTrip(null);
+    setPrefillDraft({
+      vehicleId: suggestion.vehicleId,
+      name: suggestion.suggestedName,
+      category: suggestion.hasTowing ? 'towing' : 'road_trip',
+      status: 'completed',
+      startDate: suggestion.startDate,
+      endDate: suggestion.endDate,
+      startOdometer: suggestion.startOdometer ?? undefined,
+      endOdometer: suggestion.endOdometer ?? undefined,
+      towing: suggestion.hasTowing,
+      isOffRoad: suggestion.hasOffRoad,
+      notes: '',
+    });
+    setPendingLinkExpenseIds(suggestion.expenseIds);
+    setTripModalOpen(true);
+  };
+
   const openCreateForm = () => {
     setEditingTrip(null);
+    setPrefillDraft(null);
+    setPendingLinkExpenseIds([]);
     setTripModalOpen(true);
   };
 
   const openEditForm = (trip: Trip) => {
     setEditingTrip(trip);
+    setPrefillDraft(null);
+    setPendingLinkExpenseIds([]);
     setTripModalOpen(true);
   };
 
   const closeTripForm = () => {
     setTripModalOpen(false);
     setEditingTrip(null);
+    setPrefillDraft(null);
+    setPendingLinkExpenseIds([]);
   };
 
   const openDateRangeAssign = (trip: Trip) => {
@@ -180,9 +293,18 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
       return;
     }
 
+    const idsToLink = [...pendingLinkExpenseIds];
     const newId = await addTrip(draft);
+    if (idsToLink.length > 0) {
+      await assignExpensesToTrip(idsToLink, newId);
+    }
     closeTripForm();
     setSelectedTripId(newId);
+
+    if (idsToLink.length > 0) {
+      setShowAssignPanel(false);
+      return;
+    }
 
     const endForScan = draft.endDate || getLocalDateString();
     const matches = findDateRangeCandidateExpenses(
@@ -241,10 +363,13 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
     <TripEditorModal
       isOpen={tripModalOpen}
       editingTrip={editingTrip}
+      initialDraft={prefillDraft}
+      pendingLinkStopCount={pendingLinkExpenseIds.length}
       activeVehicleId={activeVehicleId}
       motorizedVehicles={motorizedVehicles}
       trailers={trailers}
       expenses={expenses}
+      isOnline={isOnline}
       onClose={closeTripForm}
       onSaveTrip={handleSaveTrip}
     />
@@ -264,6 +389,12 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
           trailer={trailer}
           waypoints={selectedTripWaypoints}
           fuelStops={selectedTripFuelStops}
+          isOnline={isOnline}
+          onUpdateWaypoints={async (nextWaypoints) => {
+            await editTrip(selectedTrip.id, {
+              waypointsJson: nextWaypoints.length > 0 ? JSON.stringify(nextWaypoints) : undefined,
+            });
+          }}
           onBack={() => {
             setSelectedTripId(null);
             setShowAssignPanel(false);
@@ -328,6 +459,188 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
           New Trip
         </button>
       </div>
+
+      {/* Collapsible Detected Road Trips Queue */}
+      {detectedTripResult.suggestions.length > 0 ? (
+        <section
+          aria-label="Detected road trips"
+          className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#C96F43]/40 overflow-hidden"
+        >
+          <button
+            type="button"
+            onClick={() => setSuggestionsExpanded((prev) => !prev)}
+            aria-expanded={suggestionsExpanded}
+            className="w-full px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-[#EBE7DF]/50 dark:hover:bg-[#1E211F]/60 transition-colors"
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-[#C96F43] shrink-0" />
+              <h2 className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                Detected Road Trips
+              </h2>
+              <span className="px-2 py-0.5 rounded-md bg-[#C96F43]/15 text-[#C96F43] font-mono text-[11px] font-bold tabular-nums">
+                {detectedTripResult.suggestions.length}
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                Baseline: ~{Math.round(detectedTripResult.baselineKmPerDay)} km/day
+              </span>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              {suggestionsExpanded ? 'Hide' : 'Show'}
+              {suggestionsExpanded ? (
+                <ChevronUp className="w-4 h-4" />
+              ) : (
+                <ChevronDown className="w-4 h-4" />
+              )}
+            </span>
+          </button>
+
+          {suggestionsExpanded && (
+            <div className="px-4 sm:px-5 pb-4 pt-1 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 pt-2">
+                {detectedTripResult.suggestions.map((sug) => {
+                  const paceMultiplier =
+                    sug.baselineKmPerDay > 0
+                      ? (sug.avgKmPerDay / sug.baselineKmPerDay).toFixed(1)
+                      : null;
+                  return (
+                    <div
+                      key={sug.key}
+                      className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] p-3.5 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="text-sm font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                              {sug.suggestedName}
+                            </h3>
+                            <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                              {sug.startDate} → {sug.endDate} ({sug.days}{' '}
+                              {sug.days === 1 ? 'day' : 'days'})
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDismissSuggestion(sug.key)}
+                            aria-label={`Dismiss ${sug.suggestedName}`}
+                            title="Dismiss suggestion"
+                            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#EBE7DF] dark:hover:bg-[#242825] shrink-0"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
+                          <div>
+                            <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                              Distance
+                            </span>
+                            <span className="font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                              {formatNumber(sug.distanceKm)} km
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                              Pace vs. Normal
+                            </span>
+                            <span className="font-semibold text-[#C96F43]">
+                              {Math.round(sug.avgKmPerDay)} km/d
+                              {paceMultiplier ? ` · ${paceMultiplier}×` : ''}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                              Fuel Stops
+                            </span>
+                            <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                              {sug.fuelStopCount} stop{sug.fuelStopCount === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="block font-sans text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                              Fuel Spend
+                            </span>
+                            <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                              {formatCurrency(sug.totalFuelCost)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {(sug.hasUsd || sug.hasTowing || sug.hasOffRoad) && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            {sug.hasUsd && (
+                              <span className="px-2 py-0.5 rounded bg-[#4B6B7A]/15 text-[#4B6B7A] dark:text-[#96B8C8] text-[10px] font-semibold">
+                                USD
+                              </span>
+                            )}
+                            {sug.hasTowing && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#C96F43]/15 text-[#C96F43] text-[10px] font-semibold">
+                                <Caravan className="w-3 h-3" />
+                                Towing
+                              </span>
+                            )}
+                            {sug.hasOffRoad && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#87968D]/20 text-[#4E5E55] dark:text-[#B5C4BB] text-[10px] font-semibold">
+                                <Mountain className="w-3 h-3" />
+                                Off-Road
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-2 border-t border-[#D4CEC2]/60 dark:border-[#343A35]/60">
+                        <button
+                          type="button"
+                          onClick={() => openCreateFromSuggestion(sug)}
+                          className="flex-1 min-h-[36px] px-3 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                        >
+                          Create Trip &amp; Link Stops
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDismissSuggestion(sug.key)}
+                          className="min-h-[36px] px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {dismissedForActiveVehicleCount > 0 && (
+                <div className="flex items-center justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={handleResetDismissedSuggestions}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] underline underline-offset-2"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset dismissed suggestions ({dismissedForActiveVehicleCount})
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      ) : dismissedForActiveVehicleCount > 0 ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-[#D4CEC2]/70 dark:border-[#343A35]/70 bg-[#F7F5F0]/70 dark:bg-[#242825]/60 px-3.5 py-2 text-xs text-[#555B55] dark:text-[#9FA6A0]">
+          <span>
+            {dismissedForActiveVehicleCount} detected road trip suggestion
+            {dismissedForActiveVehicleCount === 1 ? '' : 's'} dismissed for{' '}
+            {detectionVehicle?.name || 'this vehicle'}.
+          </span>
+          <button
+            type="button"
+            onClick={handleResetDismissedSuggestions}
+            className="inline-flex items-center gap-1 font-semibold text-[#C96F43] hover:underline whitespace-nowrap"
+          >
+            <RotateCcw className="w-3 h-3" />
+            Reset dismissed suggestions
+          </button>
+        </div>
+      ) : null}
 
       {/* Filter Toolbar */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">

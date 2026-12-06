@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Edit3,
+  History,
   Pencil,
   RotateCcw,
   Search,
@@ -18,6 +19,7 @@ import {
   MAINTENANCE_TRIGGER_MODES,
   resolveMaintenanceTriggerMode,
   type CurrencyCode,
+  type Expense,
   type ExpenseDraft,
   type MaintenancePlanItem,
   type MaintenancePlanItemDraft,
@@ -32,10 +34,15 @@ import {
   isPresetRecommendedForVehicle,
   suggestPresetForVehicle,
 } from '../../data/maintenancePresets';
-import { addMonthsToIsoDate, formatNumber } from '../../utils/calculations';
+import {
+  addMonthsToIsoDate,
+  formatNumber,
+  getMaintenanceItemMatchedTransactions,
+} from '../../utils/calculations';
 import { IsoDateInput } from '../../components/IsoDateInput';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import type { PlanSummaryCounts } from './VehicleCostSummaryCards';
+import { MaintenanceItemHistoryDrawer } from './MaintenanceItemHistoryDrawer';
 
 type PlanStatusFilter = 'all' | 'attention' | 'ok';
 
@@ -55,6 +62,8 @@ interface MaintenanceScheduleTableProps {
   driverDisplayName: string;
   vehiclePlanItems: MaintenancePlanItem[];
   planStatuses: MaintenancePlanItemStatus[];
+  vehicleMaintenanceHistory: Expense[];
+  excludedFallbackByPlanId: Record<string, string[]>;
   summaryCounts: PlanSummaryCounts;
   activePresetId: string | null;
   presetModalOpen: boolean;
@@ -62,6 +71,13 @@ interface MaintenanceScheduleTableProps {
   onClosePresetModal: () => void;
   addItemRequestSeq: number;
   onAddExpense: (expense: ExpenseDraft) => Promise<string | void>;
+  onEditExpense?: (expense: Expense) => void;
+  onUnlinkMaintenanceTransaction: (
+    planItemId: string,
+    expense: Expense,
+    matchKind: 'explicit' | 'fallback'
+  ) => Promise<void> | void;
+  onLogReplacement?: (item: MaintenancePlanItem) => void;
   onAddMaintenancePlanItem: (item: MaintenancePlanItemDraft) => Promise<string | void>;
   onEditMaintenancePlanItem: (
     id: string,
@@ -82,6 +98,8 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
   driverDisplayName,
   vehiclePlanItems,
   planStatuses,
+  vehicleMaintenanceHistory,
+  excludedFallbackByPlanId,
   summaryCounts,
   activePresetId,
   presetModalOpen,
@@ -89,6 +107,9 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
   onClosePresetModal,
   addItemRequestSeq,
   onAddExpense,
+  onEditExpense,
+  onUnlinkMaintenanceTransaction,
+  onLogReplacement,
   onAddMaintenancePlanItem,
   onEditMaintenancePlanItem,
   onRemoveMaintenancePlanItem,
@@ -110,6 +131,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MaintenancePlanItem | null>(null);
   const [logServiceTarget, setLogServiceTarget] = useState<MaintenancePlanItemStatus | null>(null);
+  const [historyTargetItemId, setHistoryTargetItemId] = useState<string | null>(null);
 
   // Inline Plan Override Editor State
   const [editPlanMode, setEditPlanMode] = useState(false);
@@ -170,6 +192,29 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
     });
   }, [planStatuses, showDisabled, statusFilter, searchQuery]);
 
+  const matchedTransactionsByPlanId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getMaintenanceItemMatchedTransactions>>();
+    for (const ps of planStatuses) {
+      map.set(
+        ps.item.id,
+        getMaintenanceItemMatchedTransactions(
+          ps.item,
+          vehicleMaintenanceHistory,
+          excludedFallbackByPlanId[ps.item.id]
+        )
+      );
+    }
+    return map;
+  }, [planStatuses, vehicleMaintenanceHistory, excludedFallbackByPlanId]);
+
+  const activeHistoryStatus = useMemo(
+    () =>
+      historyTargetItemId
+        ? planStatuses.find((ps) => ps.item.id === historyTargetItemId) || null
+        : null,
+    [historyTargetItemId, planStatuses]
+  );
+
   // Reset inline edit mode & selection when switching vehicles
   useEffect(() => {
     setEditPlanMode(false);
@@ -177,6 +222,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
     setBulkPlanError('');
     setSelectedPlanIds(new Set());
     setConfirmBulkDelete(false);
+    setHistoryTargetItemId(null);
   }, [selectedVehicle.id]);
 
   // Open Add Interval modal when triggered from ReportExportPanel
@@ -671,6 +717,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
             : undefined,
         nextDueDate: nextDueDateVal,
         warrantyExpires: warrantyVal,
+        maintenancePlanIds: [logServiceTarget.item.id],
       });
 
       await onEditMaintenancePlanItem(logServiceTarget.item.id, {
@@ -1150,9 +1197,21 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                           className="print:hidden mt-1 rounded border-[#D4CEC2] accent-[#C96F43] shrink-0"
                         />
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                            {ps.item.title}
-                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setHistoryTargetItemId(ps.item.id)}
+                            className="text-left group inline-flex items-center gap-1.5 text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] transition-colors"
+                          >
+                            <span className="group-hover:underline underline-offset-2">
+                              {ps.item.title}
+                            </span>
+                            {(matchedTransactionsByPlanId.get(ps.item.id)?.length || 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-[#E3DED4] dark:bg-[#1E211F] text-[#555B55] dark:text-[#9FA6A0]">
+                                <History className="w-2.5 h-2.5" />
+                                {matchedTransactionsByPlanId.get(ps.item.id)?.length}
+                              </span>
+                            )}
+                          </button>
                           <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
                             {ps.item.subCategory}
                             {ps.triggerMode !== 'time_only' && ps.item.intervalKm && (
@@ -1508,9 +1567,24 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                           />
                         </td>
                         <td className="py-3.5 pr-3 align-top max-w-[260px]">
-                          <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                            {ps.item.title}
-                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setHistoryTargetItemId(ps.item.id)}
+                            className="text-left group inline-flex items-center gap-1.5 font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] transition-colors"
+                          >
+                            <span className="group-hover:underline underline-offset-2">
+                              {ps.item.title}
+                            </span>
+                            {(matchedTransactionsByPlanId.get(ps.item.id)?.length || 0) > 0 && (
+                              <span
+                                title="View service history"
+                                className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded bg-[#E3DED4] dark:bg-[#1E211F] text-[#555B55] dark:text-[#9FA6A0] group-hover:text-[#C96F43]"
+                              >
+                                <History className="w-2.5 h-2.5" />
+                                {matchedTransactionsByPlanId.get(ps.item.id)?.length}
+                              </span>
+                            )}
+                          </button>
                           <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5 line-clamp-1">
                             {ps.item.subCategory}
                             {ps.item.notes ? ` · ${ps.item.notes}` : ''}
@@ -2277,6 +2351,30 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
           </>
         )}
       </AccessibleModal>
+
+      {/* DRAWER: Maintenance Item Transaction History */}
+      <MaintenanceItemHistoryDrawer
+        open={Boolean(activeHistoryStatus)}
+        status={activeHistoryStatus}
+        matchedTransactions={
+          activeHistoryStatus
+            ? matchedTransactionsByPlanId.get(activeHistoryStatus.item.id) || []
+            : []
+        }
+        latestOdometer={latestOdometer}
+        todayIso={todayIso}
+        onClose={() => setHistoryTargetItemId(null)}
+        onEditExpense={onEditExpense}
+        onUnlinkTransaction={onUnlinkMaintenanceTransaction}
+        onLogReplacement={(item) => {
+          if (onLogReplacement) {
+            onLogReplacement(item);
+          } else {
+            const ps = planStatuses.find((s) => s.item.id === item.id);
+            if (ps) openLogServiceModal(ps);
+          }
+        }}
+      />
     </>
   );
 };

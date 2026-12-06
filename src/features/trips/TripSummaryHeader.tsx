@@ -20,6 +20,7 @@ import {
 } from '../../types';
 import { formatCurrency, formatNumber } from '../../utils/calculations';
 import { TripRouteMaplet } from '../../components/TripRouteMaplet';
+import { RouteWaypointsEditor } from './RouteWaypointsEditor';
 
 interface TripSummaryHeaderProps {
   trip: Trip;
@@ -28,6 +29,8 @@ interface TripSummaryHeaderProps {
   trailer?: Vehicle;
   waypoints: TripWaypoint[];
   fuelStops: Expense[];
+  isOnline?: boolean;
+  onUpdateWaypoints?: (nextWaypoints: TripWaypoint[]) => Promise<void> | void;
   onBack: () => void;
   onOpenAssignPanel: () => void;
   onToggleStatus: () => void;
@@ -43,6 +46,8 @@ export const TripSummaryHeader: React.FC<TripSummaryHeaderProps> = ({
   trailer,
   waypoints,
   fuelStops,
+  isOnline = true,
+  onUpdateWaypoints,
   onBack,
   onOpenAssignPanel,
   onToggleStatus,
@@ -264,6 +269,16 @@ export const TripSummaryHeader: React.FC<TripSummaryHeaderProps> = ({
 
       {/* Interactive / Offline-Capable Route Maplet */}
       <TripRouteMaplet waypoints={waypoints} fuelStops={fuelStops} />
+
+      {/* Inline Route Waypoints Editor & GPS Lookup */}
+      {onUpdateWaypoints && (
+        <RouteWaypointsEditor
+          waypoints={waypoints}
+          onChange={onUpdateWaypoints}
+          isOnline={isOnline}
+          variant="card"
+        />
+      )}
 
       {/* Towing vs. Unloaded Economy & Trip Pace */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
