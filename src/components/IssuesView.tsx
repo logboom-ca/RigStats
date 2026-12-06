@@ -120,13 +120,48 @@ export const IssuesView: React.FC<IssuesViewProps> = ({
     () => initialVehicleId || activeVehicleId || vehicles[0]?.id || 'all'
   );
 
-  // Sync when sticky header active vehicle or explicit initialVehicleId changes
+  const prevInitialVehicleIdRef = useRef<string | null | undefined>(initialVehicleId);
+  const prevActiveVehicleIdRef = useRef<string>(activeVehicleId);
+
+  // Only re-sync selectedAssetId when initialVehicleId or sticky header activeVehicleId
+  // actually changes — never reset the user's trailer or All Fleet filter when vehicles
+  // refresh from IndexedDB or background sync completes.
   useEffect(() => {
-    const target = initialVehicleId || activeVehicleId;
-    if (target && vehicles.some((v) => v.id === target)) {
-      setSelectedAssetId(target);
+    const initialChanged = prevInitialVehicleIdRef.current !== initialVehicleId;
+    const activeChanged = prevActiveVehicleIdRef.current !== activeVehicleId;
+    prevInitialVehicleIdRef.current = initialVehicleId;
+    prevActiveVehicleIdRef.current = activeVehicleId;
+
+    if (initialChanged && initialVehicleId && vehicles.some((v) => v.id === initialVehicleId)) {
+      setSelectedAssetId(initialVehicleId);
+      return;
     }
-  }, [initialVehicleId, activeVehicleId, vehicles]);
+
+    if (
+      !embedded &&
+      activeChanged &&
+      activeVehicleId &&
+      vehicles.some((v) => v.id === activeVehicleId)
+    ) {
+      setSelectedAssetId(activeVehicleId);
+      return;
+    }
+
+    // Preserve current selection whenever it is 'all' or still exists in vehicles (including trailers)
+    if (selectedAssetId === 'all' || vehicles.some((v) => v.id === selectedAssetId)) {
+      return;
+    }
+
+    // Fallback only on initial cold hydration or if the selected asset was deleted
+    if (vehicles.length > 0) {
+      const target = initialVehicleId || activeVehicleId;
+      if (target && vehicles.some((v) => v.id === target)) {
+        setSelectedAssetId(target);
+      } else {
+        setSelectedAssetId(vehicles[0].id);
+      }
+    }
+  }, [initialVehicleId, activeVehicleId, vehicles, embedded, selectedAssetId]);
 
   const [statusFilter, setStatusFilter] = useState<StatusViewFilter>('open');
   const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('all');
@@ -344,7 +379,8 @@ export const IssuesView: React.FC<IssuesViewProps> = ({
     e.preventDefault();
     setFormError(null);
 
-    if (!formVehicleId) {
+    const targetVehicleId = formVehicleId || editingIssue?.vehicleId || '';
+    if (!targetVehicleId) {
       setFormError('Select a vehicle or trailer for this issue.');
       return;
     }
@@ -385,7 +421,7 @@ export const IssuesView: React.FC<IssuesViewProps> = ({
       : undefined;
 
     const draft: VehicleIssueDraft = {
-      vehicleId: formVehicleId,
+      vehicleId: targetVehicleId,
       tripId: formTripId || undefined,
       title: formTitle.trim(),
       category: formCategory,
@@ -412,6 +448,7 @@ export const IssuesView: React.FC<IssuesViewProps> = ({
       } else {
         await addVehicleIssue(draft, formFiles.length > 0 ? formFiles : null);
       }
+      setSelectedAssetId((prev) => (prev === 'all' ? 'all' : targetVehicleId));
       setModalOpen(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not save issue.');

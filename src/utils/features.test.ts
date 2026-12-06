@@ -15,6 +15,7 @@ import {
   toggleQuickFillPresetInNotes,
 } from './calculations';
 import { buildNominatimSearchUrl, searchWaypointLocation } from './geocoding';
+import { areVehicleListsEqual, resolveActiveVehicle } from '../context/FleetContext';
 import {
   ACCESSORY_ITEM_PRESETS,
   US_GALLON_TO_LITRES,
@@ -619,4 +620,34 @@ describe('Feature 7: Split Line Items & Multi-Item Receipt Scanner', () => {
     expect(fuelScan.lineItems).toBeNull();
   });
 });
+
+describe('Trailer Selection Preservation Across Hydration & Sync', () => {
+  it('preserves a selected trailer asset in resolveActiveVehicle and detects unchanged vehicle lists', () => {
+    const truck = makeVehicle({ id: 'veh-4runner', name: '2012 Toyota 4Runner', vehicleType: 'vehicle' });
+    const trailer = makeVehicle({
+      id: 'veh-escape-17b',
+      name: '2009 Escape 17B',
+      vehicleType: 'trailer',
+      trailerType: 'travel',
+    });
+    const vehicles = [truck, trailer];
+    const motorized = [truck];
+
+    // If a trailer is currently selected and still exists in vehicles, do not fall back to motorized[0]
+    expect(resolveActiveVehicle(vehicles, motorized, trailer.id)?.id).toBe(trailer.id);
+    // If a motorized vehicle is selected, preserve it
+    expect(resolveActiveVehicle(vehicles, motorized, truck.id)?.id).toBe(truck.id);
+    // If the selected ID no longer exists (deleted), fall back to the first active motorized vehicle
+    expect(resolveActiveVehicle(vehicles, motorized, 'deleted-id')?.id).toBe(truck.id);
+
+    // Identical snapshots from refreshFromIndexedDb / background sync compare equal to avoid churn
+    const clonedVehicles = vehicles.map((v) => ({ ...v }));
+    expect(areVehicleListsEqual(vehicles, clonedVehicles)).toBe(true);
+
+    // Real vehicle mutations are detected immediately
+    const mutatedVehicles = [truck, { ...trailer, name: '2009 Escape 17B Updated', updatedAt: '2026-07-01T00:00:00.000Z' }];
+    expect(areVehicleListsEqual(vehicles, mutatedVehicles)).toBe(false);
+  });
+});
+
 

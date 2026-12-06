@@ -66,6 +66,51 @@ function saveStoredActiveVehicleId(id: string): void {
 
 const FleetContext = createContext<FleetContextValue | null>(null);
 
+export function areVehicleListsEqual(prev: Vehicle[], next: Vehicle[]): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.updatedAt !== b.updatedAt ||
+      a.version !== b.version ||
+      a.syncStatus !== b.syncStatus ||
+      a.name !== b.name ||
+      a.vehicleType !== b.vehicleType ||
+      a.trailerType !== b.trailerType ||
+      a.isActive !== b.isActive ||
+      a.color !== b.color ||
+      a.initialOdometer !== b.initialOdometer ||
+      a.notes !== b.notes ||
+      a.specsJson !== b.specsJson
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function resolveActiveVehicle(
+  vehicles: Vehicle[],
+  motorizedVehicles: Vehicle[],
+  selectedVehicleId: string
+): Vehicle | null {
+  if (vehicles.length === 0) return null;
+  if (selectedVehicleId) {
+    const exactMatch = vehicles.find((v) => v.id === selectedVehicleId);
+    if (exactMatch) return exactMatch;
+  }
+  return (
+    motorizedVehicles.find((v) => v.isActive) ||
+    motorizedVehicles[0] ||
+    vehicles.find((v) => v.isActive) ||
+    vehicles[0] ||
+    null
+  );
+}
+
 export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const bridge = useSyncBridge();
   const { pushToast } = useUiPreferences();
@@ -83,6 +128,9 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Register synchronously via effect/ref so SyncProvider can always hydrate & inspect vehicles
   bridge.registerFleetHandler({
     applyVehicles: (nextVehicles) => {
+      if (areVehicleListsEqual(vehiclesRef.current, nextVehicles)) {
+        return;
+      }
       vehiclesRef.current = nextVehicles;
       setVehicles(nextVehicles);
     },
@@ -99,21 +147,20 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [vehicles]
   );
 
-  const activeVehicle = useMemo(() => {
-    if (motorizedVehicles.length === 0) return null;
-    const found = motorizedVehicles.find((v) => v.id === activeVehicleIdState);
-    if (found) return found;
-    return motorizedVehicles.find((v) => v.isActive) || motorizedVehicles[0];
-  }, [motorizedVehicles, activeVehicleIdState]);
+  const activeVehicle = useMemo(
+    () => resolveActiveVehicle(vehicles, motorizedVehicles, activeVehicleIdState),
+    [vehicles, motorizedVehicles, activeVehicleIdState]
+  );
 
   const activeVehicleId = activeVehicle?.id || '';
 
   useEffect(() => {
+    if (vehicles.length === 0) return;
     if (activeVehicle && activeVehicle.id !== activeVehicleIdState) {
       setActiveVehicleIdState(activeVehicle.id);
       saveStoredActiveVehicleId(activeVehicle.id);
     }
-  }, [activeVehicle, activeVehicleIdState]);
+  }, [vehicles.length, activeVehicle, activeVehicleIdState]);
 
   const requestVehicleSwitch = useCallback(
     (vehicleId: string) => {

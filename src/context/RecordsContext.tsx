@@ -2603,6 +2603,10 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const merged: VehicleIssue = {
         ...existing,
         ...draft,
+        vehicleId:
+          typeof draft.vehicleId === 'string' && draft.vehicleId.trim()
+            ? draft.vehicleId.trim()
+            : existing.vehicleId,
         updatedAt: now,
         syncStatus: mode === 'demo' ? 'synced' : 'pending',
       };
