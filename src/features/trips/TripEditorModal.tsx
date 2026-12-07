@@ -17,28 +17,12 @@ import { IsoDateInput } from '../../components/IsoDateInput';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
 import { RouteWaypointsEditor } from './RouteWaypointsEditor';
 
+import { parseTripWaypoints as parseSharedTripWaypoints } from '../../domain/shared';
+
 export const TRIP_CATEGORIES: TripCategory[] = ['road_trip', 'business', 'towing', 'personal'];
 
 export function parseTripWaypoints(raw?: string): TripWaypoint[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((w): w is Partial<TripWaypoint> => Boolean(w && typeof w === 'object'))
-      .map((w, idx) => ({
-        id: typeof w.id === 'string' && w.id ? w.id : `wp-${idx}`,
-        name: typeof w.name === 'string' ? w.name : '',
-        lat: typeof w.lat === 'number' && Number.isFinite(w.lat) ? w.lat : undefined,
-        lng: typeof w.lng === 'number' && Number.isFinite(w.lng) ? w.lng : undefined,
-        date: typeof w.date === 'string' && w.date ? w.date : undefined,
-        odometer:
-          typeof w.odometer === 'number' && Number.isFinite(w.odometer) ? w.odometer : undefined,
-      }))
-      .filter((w) => Boolean(w.name));
-  } catch {
-    return [];
-  }
+  return parseSharedTripWaypoints(raw).filter((w) => Boolean(w.name.trim()));
 }
 
 interface TripEditorModalProps {

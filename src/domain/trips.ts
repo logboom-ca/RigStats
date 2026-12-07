@@ -1,4 +1,5 @@
 import type {
+  CurrencyCode,
   Expense,
   FuelEconomyPoint,
   SuggestedTrip,
@@ -6,6 +7,7 @@ import type {
   TrailerMileageSummary,
   Trip,
   TripSummaryStats,
+  TripWaypoint,
   Vehicle,
   VehicleMileageBreakdown,
 } from '../types';
@@ -1164,4 +1166,457 @@ export function buildTripGpxXml(options: BuildTripGpxOptions): string {
   lines.push('</gpx>');
   return lines.join('\n');
 }
+
+// ============================================================================
+// Unified Spliced Trip Timeline & Drag-Drop Reordering (Zero Schema Changes)
+// ============================================================================
+
+export interface UnifiedTripTimelineEntry {
+  /** Stable stop ID matching map pins: `wp:<waypoint.id>` or `fuel:<expense.id>` */
+  id: string;
+  /** Raw backing ID (`waypoint.id` or `expense.id`) */
+  entityId: string;
+  kind: 'waypoint' | 'fuel';
+  name: string;
+  date?: string;
+  time?: string;
+  lat?: number;
+  lng?: number;
+  odometer?: number;
+  litres?: number;
+  totalCost?: number;
+  currency?: CurrencyCode;
+  notes?: string;
+  /** Original index inside `waypoints` (for waypoints) or sorted fuel list (for fuel stops) */
+  sourceIndex: number;
+  waypoint?: TripWaypoint;
+  expense?: Expense;
+}
+
+const VALID_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function normalizeTime24(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  return VALID_TIME_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function getFuelStopDisplayName(exp: Expense): string {
+  const brand = exp.brand?.trim() || '';
+  const vendor = exp.vendor?.trim() || '';
+  if (brand && vendor && brand.toLowerCase() !== vendor.toLowerCase()) {
+    return `${brand} — ${vendor}`;
+  }
+  return vendor || brand || 'Fuel Stop';
+}
+
+function buildWaypointTimelineEntry(
+  wp: TripWaypoint,
+  sourceIndex: number
+): UnifiedTripTimelineEntry {
+  const hasCoords = isValidRouteCoord({ lat: wp.lat, lng: wp.lng });
+  return {
+    id: `wp:${wp.id}`,
+    entityId: wp.id,
+    kind: 'waypoint',
+    name: wp.name,
+    ...(wp.date ? { date: wp.date } : {}),
+    ...(normalizeTime24(wp.time) ? { time: normalizeTime24(wp.time) } : {}),
+    ...(hasCoords ? { lat: wp.lat, lng: wp.lng } : {}),
+    ...(typeof wp.odometer === 'number' && Number.isFinite(wp.odometer)
+      ? { odometer: wp.odometer }
+      : {}),
+    ...(wp.notes ? { notes: wp.notes } : {}),
+    sourceIndex,
+    waypoint: wp,
+  };
+}
+
+function buildFuelTimelineEntry(
+  exp: Expense,
+  sourceIndex: number
+): UnifiedTripTimelineEntry {
+  const hasCoords = isValidRouteCoord({ lat: exp.latitude, lng: exp.longitude });
+  return {
+    id: `fuel:${exp.id}`,
+    entityId: exp.id,
+    kind: 'fuel',
+    name: getFuelStopDisplayName(exp),
+    date: exp.date,
+    ...(normalizeTime24(exp.time) ? { time: normalizeTime24(exp.time) } : {}),
+    ...(hasCoords ? { lat: exp.latitude, lng: exp.longitude } : {}),
+    ...(exp.odometer > 0 ? { odometer: exp.odometer } : {}),
+    ...(typeof exp.litres === 'number' && Number.isFinite(exp.litres) ? { litres: exp.litres } : {}),
+    totalCost: exp.totalCost,
+    currency: exp.currency || 'CAD',
+    ...(exp.notes ? { notes: exp.notes } : {}),
+    sourceIndex,
+    expense: exp,
+  };
+}
+
+/**
+ * Splices waypoints and linked fuel stops into a single chronologically ordered
+ * Unified Trip Timeline.
+ *
+ * Rules:
+ * 1. Fixed fuel stops are sorted by `(date, time || '12:00', odometer, id)`.
+ * 2. Unanchored dated waypoints sort by `(date, effectiveTime, arrayOrder)`, where
+ *    explicit `time` splices directly, and dated-but-timeless waypoints default to
+ *    `'00:00'` for the first waypoint (departure) and `'23:59'` otherwise (arrival/camp).
+ * 3. Undated unanchored waypoints preserve their relative order cleanly.
+ * 4. Anchored waypoints (`anchorExpenseId` matching a linked fuel stop) splice directly
+ *    `'before'` or `'after'` that target fuel stop in relative waypoint array order,
+ *    falling back gracefully to chronological order if that fuel stop is later unassigned.
+ */
+export function buildUnifiedTripTimeline(
+  _trip: Pick<Trip, 'id' | 'startDate' | 'endDate'> | null | undefined,
+  waypoints: TripWaypoint[],
+  linkedFuelStops: Expense[]
+): UnifiedTripTimelineEntry[] {
+  // 1. Sort fixed fuel stops chronologically
+  const sortedFuel = [...linkedFuelStops]
+    .filter((exp) => exp.type === 'fuel')
+    .sort((a, b) => {
+      const dateCmp = (a.date || '').localeCompare(b.date || '');
+      if (dateCmp !== 0) return dateCmp;
+      const timeCmp = (normalizeTime24(a.time) || '12:00').localeCompare(
+        normalizeTime24(b.time) || '12:00'
+      );
+      if (timeCmp !== 0) return timeCmp;
+      const odoCmp = (a.odometer || 0) - (b.odometer || 0);
+      if (odoCmp !== 0) return odoCmp;
+      return a.id.localeCompare(b.id);
+    });
+
+  const linkedFuelIdSet = new Set(sortedFuel.map((f) => f.id));
+
+  // 2. Partition waypoints into validly anchored vs unanchored
+  const anchoredBeforeMap = new Map<string, Array<{ wp: TripWaypoint; arrayOrder: number }>>();
+  const anchoredAfterMap = new Map<string, Array<{ wp: TripWaypoint; arrayOrder: number }>>();
+  const datedUnanchored: Array<{ wp: TripWaypoint; arrayOrder: number; effectiveTime: string }> = [];
+  const undatedUnanchored: Array<{ wp: TripWaypoint; arrayOrder: number }> = [];
+
+  waypoints.forEach((wp, arrayOrder) => {
+    const anchorId = wp.anchorExpenseId?.trim();
+    const anchorPos = wp.anchorPosition;
+    if (anchorId && linkedFuelIdSet.has(anchorId) && (anchorPos === 'before' || anchorPos === 'after')) {
+      const bucketMap = anchorPos === 'before' ? anchoredBeforeMap : anchoredAfterMap;
+      const existing = bucketMap.get(anchorId) || [];
+      existing.push({ wp, arrayOrder });
+      bucketMap.set(anchorId, existing);
+      return;
+    }
+
+    const trimmedDate = wp.date?.trim();
+    if (trimmedDate) {
+      const explicitTime = normalizeTime24(wp.time);
+      const effectiveTime = explicitTime ?? (arrayOrder === 0 ? '00:00' : '23:59');
+      datedUnanchored.push({ wp, arrayOrder, effectiveTime });
+    } else {
+      undatedUnanchored.push({ wp, arrayOrder });
+    }
+  });
+
+  // 3. Merge fuel stops and dated unanchored waypoints chronologically
+  type BaseSortableItem =
+    | {
+        kind: 'fuel';
+        date: string;
+        effectiveTime: string;
+        order: number;
+        exp: Expense;
+      }
+    | {
+        kind: 'waypoint';
+        date: string;
+        effectiveTime: string;
+        order: number;
+        wp: TripWaypoint;
+      };
+
+  const baseDated: BaseSortableItem[] = [
+    ...sortedFuel.map((exp, idx) => ({
+      kind: 'fuel' as const,
+      date: exp.date || '',
+      effectiveTime: normalizeTime24(exp.time) || '12:00',
+      order: idx,
+      exp,
+    })),
+    ...datedUnanchored.map(({ wp, arrayOrder, effectiveTime }) => ({
+      kind: 'waypoint' as const,
+      date: wp.date!.trim(),
+      effectiveTime,
+      order: arrayOrder,
+      wp,
+    })),
+  ];
+
+  baseDated.sort((a, b) => {
+    const dateCmp = a.date.localeCompare(b.date);
+    if (dateCmp !== 0) return dateCmp;
+    const timeCmp = a.effectiveTime.localeCompare(b.effectiveTime);
+    if (timeCmp !== 0) return timeCmp;
+    if (a.kind === b.kind) {
+      return a.order - b.order;
+    }
+    // Same date & exact same effectiveTime: departure waypoint (order 0) precedes fuel; otherwise fuel precedes waypoint
+    if (a.kind === 'waypoint' && a.order === 0) return -1;
+    if (b.kind === 'waypoint' && b.order === 0) return 1;
+    return a.kind === 'fuel' ? -1 : 1;
+  });
+
+  // 4. Splice anchored waypoints around their target fuel stops
+  const result: UnifiedTripTimelineEntry[] = [];
+
+  for (const item of baseDated) {
+    if (item.kind === 'fuel') {
+      const beforeList = anchoredBeforeMap.get(item.exp.id);
+      if (beforeList) {
+        for (const entry of beforeList) {
+          result.push(buildWaypointTimelineEntry(entry.wp, entry.arrayOrder));
+        }
+      }
+
+      result.push(buildFuelTimelineEntry(item.exp, item.order));
+
+      const afterList = anchoredAfterMap.get(item.exp.id);
+      if (afterList) {
+        for (const entry of afterList) {
+          result.push(buildWaypointTimelineEntry(entry.wp, entry.arrayOrder));
+        }
+      }
+    } else {
+      result.push(buildWaypointTimelineEntry(item.wp, item.order));
+    }
+  }
+
+  // 5. Append undated unanchored waypoints in their preserved relative array order
+  for (const { wp, arrayOrder } of undatedUnanchored) {
+    result.push(buildWaypointTimelineEntry(wp, arrayOrder));
+  }
+
+  return result;
+}
+
+/**
+ * Strips drag-drop fuel anchor fields whenever a user manually changes a waypoint's
+ * date or time so explicit timestamps always take precedence.
+ */
+export function applyWaypointDateTimeEdit(
+  waypoint: TripWaypoint,
+  nextDate: string | undefined,
+  nextTime: string | undefined
+): TripWaypoint {
+  const cleanDate = nextDate?.trim() || undefined;
+  const cleanTime = normalizeTime24(nextTime);
+  const prevDate = waypoint.date?.trim() || undefined;
+  const prevTime = normalizeTime24(waypoint.time);
+  const timestampChanged = cleanDate !== prevDate || cleanTime !== prevTime;
+
+  const updated: TripWaypoint = { ...waypoint };
+  if (cleanDate) updated.date = cleanDate;
+  else delete updated.date;
+
+  if (cleanTime) updated.time = cleanTime;
+  else delete updated.time;
+
+  if (timestampChanged) {
+    delete updated.anchorExpenseId;
+    delete updated.anchorPosition;
+  }
+
+  return updated;
+}
+
+/**
+ * Pure drag-and-drop / Move Up-Down helper for reordering a waypoint within the
+ * Unified Trip Timeline without ever mutating fixed fuel expense records.
+ *
+ * `targetInsertIndex` is the gap index in the current `timeline` (`0 .. timeline.length`),
+ * representing insertion before `timeline[targetInsertIndex]`.
+ */
+export function reorderWaypointInTimeline(
+  timeline: UnifiedTripTimelineEntry[],
+  waypoints: TripWaypoint[],
+  draggedWaypointId: string,
+  targetInsertIndex: number
+): TripWaypoint[] {
+  const normalizedTargetId = draggedWaypointId.startsWith('wp:')
+    ? draggedWaypointId.slice(3)
+    : draggedWaypointId;
+
+  const currentIndex = timeline.findIndex(
+    (entry) => entry.kind === 'waypoint' && entry.entityId === normalizedTargetId
+  );
+  if (currentIndex === -1) return waypoints;
+
+  const clampedTarget = Math.max(0, Math.min(timeline.length, targetInsertIndex));
+  if (clampedTarget === currentIndex || clampedTarget === currentIndex + 1) {
+    return waypoints;
+  }
+
+  const draggedEntry = timeline[currentIndex];
+  const baseWaypoint =
+    waypoints.find((w) => w.id === normalizedTargetId) || draggedEntry.waypoint;
+  if (!baseWaypoint) return waypoints;
+
+  const remaining = timeline.filter((_, idx) => idx !== currentIndex);
+  const insertIdx = currentIndex < clampedTarget ? clampedTarget - 1 : clampedTarget;
+  const prevItem = insertIdx > 0 ? remaining[insertIdx - 1] : undefined;
+  const nextItem = insertIdx < remaining.length ? remaining[insertIdx] : undefined;
+
+  const movedWp: TripWaypoint = { ...baseWaypoint };
+  const prevDate = prevItem?.date?.trim() || undefined;
+  const nextDate = nextItem?.date?.trim() || undefined;
+  const currentDate = movedWp.date?.trim() || undefined;
+
+  // Determine whether the waypoint crossed a day boundary or needs date alignment
+  const alignDateForNeighbor = (preferredDate?: string) => {
+    if (!preferredDate) return;
+    if (!currentDate) {
+      movedWp.date = preferredDate;
+      return;
+    }
+    const beforeLowerBound = Boolean(prevDate && currentDate < prevDate);
+    const afterUpperBound = Boolean(nextDate && currentDate > nextDate);
+    if (beforeLowerBound || afterUpperBound) {
+      movedWp.date = preferredDate;
+      delete movedWp.time;
+    }
+  };
+
+  if (prevItem?.kind === 'fuel') {
+    movedWp.anchorExpenseId = prevItem.entityId;
+    movedWp.anchorPosition = 'after';
+    alignDateForNeighbor(prevDate);
+  } else if (nextItem?.kind === 'fuel') {
+    movedWp.anchorExpenseId = nextItem.entityId;
+    movedWp.anchorPosition = 'before';
+    alignDateForNeighbor(nextDate);
+  } else if (
+    prevItem?.kind === 'waypoint' &&
+    prevItem.waypoint?.anchorExpenseId &&
+    prevItem.waypoint?.anchorPosition
+  ) {
+    movedWp.anchorExpenseId = prevItem.waypoint.anchorExpenseId;
+    movedWp.anchorPosition = prevItem.waypoint.anchorPosition;
+    alignDateForNeighbor(prevDate || nextDate);
+  } else if (
+    nextItem?.kind === 'waypoint' &&
+    nextItem.waypoint?.anchorExpenseId &&
+    nextItem.waypoint?.anchorPosition
+  ) {
+    movedWp.anchorExpenseId = nextItem.waypoint.anchorExpenseId;
+    movedWp.anchorPosition = nextItem.waypoint.anchorPosition;
+    alignDateForNeighbor(nextDate || prevDate);
+  } else {
+    delete movedWp.anchorExpenseId;
+    delete movedWp.anchorPosition;
+    const preferredDate =
+      prevDate && currentDate && currentDate < prevDate
+        ? prevDate
+        : nextDate && currentDate && currentDate > nextDate
+          ? nextDate
+          : !currentDate
+            ? prevDate || nextDate
+            : undefined;
+    if (preferredDate && preferredDate !== currentDate) {
+      movedWp.date = preferredDate;
+      delete movedWp.time;
+    }
+
+    // Clear explicit time if it contradicts same-day neighboring waypoint times
+    if (movedWp.time && movedWp.date) {
+      const prevTime =
+        prevItem?.kind === 'waypoint' && prevItem.date === movedWp.date
+          ? normalizeTime24(prevItem.time)
+          : undefined;
+      const nextTime =
+        nextItem?.kind === 'waypoint' && nextItem.date === movedWp.date
+          ? normalizeTime24(nextItem.time)
+          : undefined;
+      if ((prevTime && movedWp.time < prevTime) || (nextTime && movedWp.time > nextTime)) {
+        delete movedWp.time;
+      }
+    }
+  }
+
+  // Construct the desired timeline order and extract waypoints in that exact visual order
+  const desiredTimeline: UnifiedTripTimelineEntry[] = [
+    ...remaining.slice(0, insertIdx),
+    {
+      ...draggedEntry,
+      date: movedWp.date,
+      time: movedWp.time,
+      waypoint: movedWp,
+    },
+    ...remaining.slice(insertIdx),
+  ];
+
+  // Ensure unanchored same-day departure/arrival waypoints adjacent to a fuel stop
+  // don't jump across that fuel stop when waypoint array index 0 changes.
+  const waypointMap = new Map<string, TripWaypoint>();
+  for (const wp of waypoints) {
+    waypointMap.set(wp.id, wp.id === movedWp.id ? movedWp : { ...wp });
+  }
+
+  const orderedWaypointIds: string[] = [];
+  desiredTimeline.forEach((entry, timelineIdx) => {
+    if (entry.kind !== 'waypoint') return;
+    const wp = waypointMap.get(entry.entityId);
+    if (!wp) return;
+    const wpPos = orderedWaypointIds.length;
+    orderedWaypointIds.push(wp.id);
+
+    if (wp.anchorExpenseId && wp.anchorPosition) return;
+    const wpDate = wp.date?.trim();
+    if (!wpDate) return;
+
+    const effectiveTime = normalizeTime24(wp.time) ?? (wpPos === 0 ? '00:00' : '23:59');
+
+    // Check if there is a fuel stop on the same day AFTER this waypoint whose time <= effectiveTime
+    for (let j = timelineIdx + 1; j < desiredTimeline.length; j += 1) {
+      const later = desiredTimeline[j];
+      if (later.kind !== 'fuel') continue;
+      if (later.date === wpDate) {
+        const fuelTime = normalizeTime24(later.time) || '12:00';
+        if (effectiveTime >= fuelTime) {
+          wp.anchorExpenseId = later.entityId;
+          wp.anchorPosition = 'before';
+        }
+      }
+      break;
+    }
+
+    if (wp.anchorExpenseId && wp.anchorPosition) return;
+
+    // Check if there is a fuel stop on the same day BEFORE this waypoint whose time >= effectiveTime
+    for (let j = timelineIdx - 1; j >= 0; j -= 1) {
+      const earlier = desiredTimeline[j];
+      if (earlier.kind !== 'fuel') continue;
+      if (earlier.date === wpDate) {
+        const fuelTime = normalizeTime24(earlier.time) || '12:00';
+        if (effectiveTime <= fuelTime) {
+          wp.anchorExpenseId = earlier.entityId;
+          wp.anchorPosition = 'after';
+        }
+      }
+      break;
+    }
+  });
+
+  // Preserve any waypoint that might not have appeared in timeline defensively
+  const seenIds = new Set(orderedWaypointIds);
+  for (const wp of waypoints) {
+    if (!seenIds.has(wp.id)) {
+      orderedWaypointIds.push(wp.id);
+    }
+  }
+
+  return orderedWaypointIds
+    .map((id) => waypointMap.get(id))
+    .filter((wp): wp is TripWaypoint => Boolean(wp));
+}
+
 

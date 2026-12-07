@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { KNOWN_LOCATIONS, resolveCityProvinceOffline } from '../../data/locationCatalog';
-import { formatNumber } from '../../utils/calculations';
+import { applyWaypointDateTimeEdit, formatNumber } from '../../utils/calculations';
 import {
   isValidGeoCoords,
   searchWaypointLocation,
@@ -33,6 +33,7 @@ interface RouteWaypointsEditorProps {
 interface RowEditDraft {
   name: string;
   date: string;
+  time: string;
   odometer: string;
   lat: string;
   lng: string;
@@ -71,6 +72,7 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
 }) => {
   const [wpInputName, setWpInputName] = useState('');
   const [wpInputDate, setWpInputDate] = useState('');
+  const [wpInputTime, setWpInputTime] = useState('');
   const [wpInputOdo, setWpInputOdo] = useState('');
 
   // Inline row editing state
@@ -78,6 +80,7 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
   const [editDraft, setEditDraft] = useState<RowEditDraft>({
     name: '',
     date: '',
+    time: '',
     odometer: '',
     lat: '',
     lng: '',
@@ -132,6 +135,7 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
       lat: resolvedOffline?.latitude,
       lng: resolvedOffline?.longitude,
       date: wpInputDate.trim() || undefined,
+      time: wpInputTime.trim() || undefined,
       odometer:
         parsedOdo !== undefined && Number.isFinite(parsedOdo) && parsedOdo >= 0
           ? parsedOdo
@@ -140,6 +144,7 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
     void onChange([...waypoints, nextWp]);
     setWpInputName('');
     setWpInputDate('');
+    setWpInputTime('');
     setWpInputOdo('');
   };
 
@@ -166,6 +171,7 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
     setEditDraft({
       name: wp.name,
       date: wp.date || '',
+      time: wp.time || '',
       odometer: typeof wp.odometer === 'number' ? String(wp.odometer) : '',
       lat: typeof wp.lat === 'number' && Number.isFinite(wp.lat) ? String(wp.lat) : '',
       lng: typeof wp.lng === 'number' && Number.isFinite(wp.lng) ? String(wp.lng) : '',
@@ -212,18 +218,17 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
       parsedLng = Number(lngNum.toFixed(6));
     }
 
-    const next = waypoints.map((wp) =>
-      wp.id === wpId
-        ? {
-            ...wp,
-            name: trimmedName.slice(0, 80),
-            date: editDraft.date.trim() || undefined,
-            odometer: parsedOdo,
-            lat: parsedLat,
-            lng: parsedLng,
-          }
-        : wp
-    );
+    const next = waypoints.map((wp) => {
+      if (wp.id !== wpId) return wp;
+      const withTimestamp = applyWaypointDateTimeEdit(wp, editDraft.date, editDraft.time);
+      return {
+        ...withTimestamp,
+        name: trimmedName.slice(0, 80),
+        odometer: parsedOdo,
+        lat: parsedLat,
+        lng: parsedLng,
+      };
+    });
     void onChange(next);
     if (parsedLat !== undefined && parsedLng !== undefined) {
       setUnresolvedIds((prev) => {
@@ -503,7 +508,7 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
 
       {/* Add Waypoint Row */}
       <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-        <div className="sm:col-span-5">
+        <div className="sm:col-span-4">
           <input
             type="text"
             list={datalistId}
@@ -519,13 +524,23 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
             className="w-full h-10 sm:h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
           />
         </div>
-        <div className="sm:col-span-3">
+        <div className="sm:col-span-2">
           <IsoDateInput
             compact
             ariaLabel="Waypoint Date"
             value={wpInputDate}
             onChange={setWpInputDate}
-            className="w-full h-10 sm:h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2.5 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+            className="w-full h-10 sm:h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <input
+            type="time"
+            aria-label="Waypoint Time (optional)"
+            title="Optional 24-hour time"
+            value={wpInputTime}
+            onChange={(e) => setWpInputTime(e.target.value)}
+            className="w-full h-10 sm:h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2 text-xs font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
           />
         </div>
         <div className="sm:col-span-2">
@@ -611,7 +626,7 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                       <div>
                         <label className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0] mb-0.5">
                           Date
@@ -622,6 +637,20 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
                           value={editDraft.date}
                           onChange={(val) => setEditDraft((prev) => ({ ...prev, date: val }))}
                           className="w-full h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] px-2 text-xs text-[#1A1D1A] dark:text-[#F2EFE9]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0] mb-0.5">
+                          Time (24h)
+                        </label>
+                        <input
+                          type="time"
+                          aria-label="Edit waypoint time"
+                          value={editDraft.time}
+                          onChange={(e) =>
+                            setEditDraft((prev) => ({ ...prev, time: e.target.value }))
+                          }
+                          className="w-full h-9 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] px-2 text-xs font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]"
                         />
                       </div>
                       <div>
@@ -706,10 +735,16 @@ export const RouteWaypointsEditor: React.FC<RouteWaypointsEditorProps> = ({
                           {wp.name}
                         </span>
                         <span className="text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0] flex flex-wrap items-center gap-x-1.5">
-                          {wp.date && <span>{wp.date}</span>}
+                          {wp.date && (
+                            <span>
+                              {wp.date}
+                              {wp.time ? ` ${wp.time}` : ''}
+                            </span>
+                          )}
+                          {!wp.date && wp.time && <span>{wp.time}</span>}
                           {typeof wp.odometer === 'number' && (
                             <span>
-                              {wp.date ? '· ' : ''}
+                              {wp.date || wp.time ? '· ' : ''}
                               {formatNumber(wp.odometer)} km
                             </span>
                           )}

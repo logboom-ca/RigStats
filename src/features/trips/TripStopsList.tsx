@@ -51,6 +51,8 @@ interface TripStopsListProps {
   onEditExpense: (expense: Expense) => void;
   onSaveExpenseLocation: (expenseId: string, draft: ExpenseDraft) => Promise<void>;
   onUnassignExpense: (expenseId: string) => Promise<void>;
+  /** When `'operating-only'`, shows the Date-Range Assign panel plus linked operating expenses (fuel stops live in UnifiedTripTimeline). */
+  mode?: 'all' | 'operating-only';
 }
 
 const inputClass =
@@ -126,7 +128,15 @@ export const TripStopsList: React.FC<TripStopsListProps> = ({
   onEditExpense,
   onSaveExpenseLocation,
   onUnassignExpense,
+  mode = 'all',
 }) => {
+  const displayedExpenses = useMemo(
+    () =>
+      mode === 'operating-only'
+        ? tripExpenses.filter((e) => e.type === 'operating')
+        : tripExpenses,
+    [mode, tripExpenses]
+  );
   const [assigning, setAssigning] = useState(false);
 
   // Inline Stop Location Edit / Re-lookup state
@@ -665,15 +675,20 @@ export const TripStopsList: React.FC<TripStopsListProps> = ({
         </section>
       )}
 
-      {/* Chronological Trip Stops Timeline */}
+      {/* Chronological Trip Stops / Operating Expenses Section */}
+      {(mode === 'all' || displayedExpenses.length > 0) && (
       <section className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] overflow-hidden">
         <div className="px-4 sm:px-5 py-3.5 border-b border-[#D4CEC2] dark:border-[#343A35] flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-              Trip Timeline ({tripExpenses.length})
+              {mode === 'operating-only'
+                ? `Linked Operating Expenses (${displayedExpenses.length})`
+                : `Trip Timeline (${displayedExpenses.length})`}
             </h2>
             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
-              Chronological fuel fill-ups and trip operating expenses
+              {mode === 'operating-only'
+                ? 'Campground fees, ferries, tolls, and other trip operating costs'
+                : 'Chronological fuel fill-ups and trip operating expenses'}
             </p>
           </div>
           <button
@@ -685,7 +700,7 @@ export const TripStopsList: React.FC<TripStopsListProps> = ({
           </button>
         </div>
 
-        {tripExpenses.length === 0 ? (
+        {displayedExpenses.length === 0 ? (
           <div className="p-8 text-center space-y-3">
             <p className="text-sm font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
               No fuel or operating stops assigned yet.
@@ -720,7 +735,7 @@ export const TripStopsList: React.FC<TripStopsListProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
-                  {tripExpenses.map((exp) => {
+                  {displayedExpenses.map((exp) => {
                     const pt = stats.economyByExpenseId[exp.id];
                     const resolvedPlace =
                       exp.latitude !== undefined && exp.longitude !== undefined
@@ -911,7 +926,7 @@ export const TripStopsList: React.FC<TripStopsListProps> = ({
 
             {/* Mobile & Tablet Stop Cards */}
             <div className="lg:hidden divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
-              {tripExpenses.map((exp) => {
+              {displayedExpenses.map((exp) => {
                 const pt = stats.economyByExpenseId[exp.id];
                 const resolvedPlace =
                   exp.latitude !== undefined && exp.longitude !== undefined
@@ -1031,6 +1046,7 @@ export const TripStopsList: React.FC<TripStopsListProps> = ({
           </>
         )}
       </section>
+      )}
     </div>
   );
 };

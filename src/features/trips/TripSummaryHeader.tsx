@@ -18,9 +18,12 @@ import {
   type TripWaypoint,
   type Vehicle,
 } from '../../types';
-import { formatCurrency, formatNumber } from '../../utils/calculations';
-import { TripRouteMaplet } from '../../components/TripRouteMaplet';
-import { RouteWaypointsEditor } from './RouteWaypointsEditor';
+import {
+  formatCurrency,
+  formatNumber,
+  type UnifiedTripTimelineEntry,
+} from '../../utils/calculations';
+import { TripRouteMaplet, type IncomingLegInfo } from '../../components/TripRouteMaplet';
 
 interface TripSummaryHeaderProps {
   trip: Trip;
@@ -29,8 +32,12 @@ interface TripSummaryHeaderProps {
   trailer?: Vehicle;
   waypoints: TripWaypoint[];
   fuelStops: Expense[];
-  isOnline?: boolean;
-  onUpdateWaypoints?: (nextWaypoints: TripWaypoint[]) => Promise<void> | void;
+  timeline?: UnifiedTripTimelineEntry[];
+  selectedStopId?: string | null;
+  selectionOrigin?: 'map' | 'timeline' | null;
+  onSelectStopFromMap?: (stopId: string | null) => void;
+  onLegInfoChange?: (legsByStopId: Map<string, IncomingLegInfo>) => void;
+  afterMapSlot?: React.ReactNode;
   onBack: () => void;
   onOpenAssignPanel: () => void;
   onToggleStatus: () => void;
@@ -46,8 +53,12 @@ export const TripSummaryHeader: React.FC<TripSummaryHeaderProps> = ({
   trailer,
   waypoints,
   fuelStops,
-  isOnline = true,
-  onUpdateWaypoints,
+  timeline,
+  selectedStopId,
+  selectionOrigin,
+  onSelectStopFromMap,
+  onLegInfoChange,
+  afterMapSlot,
   onBack,
   onOpenAssignPanel,
   onToggleStatus,
@@ -269,23 +280,22 @@ export const TripSummaryHeader: React.FC<TripSummaryHeaderProps> = ({
 
       {/* Interactive / Offline-Capable Route Maplet */}
       <TripRouteMaplet
+        tripId={trip.id}
         tripName={trip.name}
         tripDescription={
           trip.notes?.trim() || `${trip.startDate} to ${trip.endDate || 'Ongoing'}`
         }
         waypoints={waypoints}
         fuelStops={fuelStops}
+        timeline={timeline}
+        selectedStopId={selectedStopId}
+        selectionOrigin={selectionOrigin}
+        onSelectStop={onSelectStopFromMap}
+        onLegInfoChange={onLegInfoChange}
       />
 
-      {/* Inline Route Waypoints Editor & GPS Lookup */}
-      {onUpdateWaypoints && (
-        <RouteWaypointsEditor
-          waypoints={waypoints}
-          onChange={onUpdateWaypoints}
-          isOnline={isOnline}
-          variant="card"
-        />
-      )}
+      {/* Unified Trip Timeline & Companion Panels placed directly beneath the maplet */}
+      {afterMapSlot}
 
       {/* Towing vs. Unloaded Economy & Trip Pace */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">

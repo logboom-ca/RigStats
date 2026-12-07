@@ -96,6 +96,9 @@ export {
   formatDriveDuration,
   escapeXml,
   buildTripGpxXml,
+  buildUnifiedTripTimeline,
+  applyWaypointDateTimeEdit,
+  reorderWaypointInTimeline,
   type TrailerMileageLeg,
   type TrailerBaselineRef,
   type DetectSuggestedTripsOptions,
@@ -107,6 +110,7 @@ export {
   type RoadRouteResult,
   type GpxWaypointInput,
   type BuildTripGpxOptions,
+  type UnifiedTripTimelineEntry,
 } from '../domain/trips';
 
 export {

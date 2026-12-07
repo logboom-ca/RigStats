@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CalendarRange,
   Caravan,
@@ -16,6 +16,7 @@ import { useFleet } from '../context/FleetContext';
 import { useRecords } from '../context/RecordsContext';
 import { useSync } from '../context/SyncContext';
 import {
+  buildUnifiedTripTimeline,
   calculateTripStats,
   compareExpensesAsc,
   detectSuggestedTripsWithMeta,
@@ -42,6 +43,8 @@ import {
 } from '../features/trips/TripEditorModal';
 import { TripSummaryHeader } from '../features/trips/TripSummaryHeader';
 import { TripStopsList } from '../features/trips/TripStopsList';
+import { UnifiedTripTimeline } from '../features/trips/UnifiedTripTimeline';
+import type { IncomingLegInfo } from './TripRouteMaplet';
 
 interface TripsViewProps {
   onEditExpense: (expense: Expense) => void;
@@ -105,6 +108,33 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   const [assignStartDate, setAssignStartDate] = useState<string>('');
   const [assignEndDate, setAssignEndDate] = useState<string>('');
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+
+  // Two-way Map Pin ↔ Unified Trip Timeline selection & leg metrics sync
+  const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
+  const [selectionOrigin, setSelectionOrigin] = useState<'map' | 'timeline' | null>(null);
+  const [legInfoByStopId, setLegInfoByStopId] = useState<Map<string, IncomingLegInfo>>(
+    () => new Map()
+  );
+
+  const handleSelectStopFromMap = useCallback((stopId: string | null) => {
+    setSelectedStopId(stopId);
+    setSelectionOrigin(stopId ? 'map' : null);
+  }, []);
+
+  const handleSelectStopFromTimeline = useCallback((stopId: string) => {
+    setSelectedStopId(stopId);
+    setSelectionOrigin('timeline');
+  }, []);
+
+  const handleLegInfoChange = useCallback((nextLegs: Map<string, IncomingLegInfo>) => {
+    setLegInfoByStopId(nextLegs);
+  }, []);
+
+  useEffect(() => {
+    setSelectedStopId(null);
+    setSelectionOrigin(null);
+    setLegInfoByStopId(new Map());
+  }, [selectedTripId]);
 
   const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
 
@@ -179,6 +209,14 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   const selectedTripFuelStops = useMemo(
     () => selectedTripExpenses.filter((e) => e.type === 'fuel'),
     [selectedTripExpenses]
+  );
+
+  const selectedTripTimeline = useMemo(
+    () =>
+      selectedTrip
+        ? buildUnifiedTripTimeline(selectedTrip, selectedTripWaypoints, selectedTripFuelStops)
+        : [],
+    [selectedTrip, selectedTripWaypoints, selectedTripFuelStops]
   );
 
   const detectionVehicle = useMemo(() => {
@@ -401,6 +439,83 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   if (selectedTrip && selectedTripStats) {
     const vehicle = vehicleMap.get(selectedTrip.vehicleId);
     const trailer = selectedTrip.trailerId ? trailerMap.get(selectedTrip.trailerId) : undefined;
+    const hasOperatingExpenses = selectedTripExpenses.some((e) => e.type === 'operating');
+
+    const timelineAndCompanionSlot = (
+      <div className="space-y-5">
+        {showAssignPanel && (
+          <TripStopsList
+            trip={selectedTrip}
+            stats={selectedTripStats}
+            vehicle={vehicle}
+            allExpenses={expenses}
+            tripExpenses={[]}
+            tripMap={tripMap}
+            isOnline={isOnline}
+            showAssignPanel={showAssignPanel}
+            assignStartDate={assignStartDate}
+            assignEndDate={assignEndDate}
+            checkedIds={checkedIds}
+            onOpenAssignPanel={() => openDateRangeAssign(selectedTrip)}
+            onCloseAssignPanel={() => setShowAssignPanel(false)}
+            onAssignDatesChange={handleRangeDateChange}
+            onToggleCandidateCheck={toggleCandidateCheck}
+            onSelectUnassignedCandidates={(ids) => setCheckedIds(new Set(ids))}
+            onApplyDateRangeAssign={handleApplyDateRangeAssign}
+            onEditExpense={onEditExpense}
+            onSaveExpenseLocation={editExpense}
+            onUnassignExpense={unassignExpenseFromTrip}
+            mode="operating-only"
+          />
+        )}
+
+        <UnifiedTripTimeline
+          timeline={selectedTripTimeline}
+          waypoints={selectedTripWaypoints}
+          stats={selectedTripStats}
+          isOnline={isOnline}
+          selectedStopId={selectedStopId}
+          selectionOrigin={selectionOrigin}
+          legInfoByStopId={legInfoByStopId}
+          onSelectStop={handleSelectStopFromTimeline}
+          onUpdateWaypoints={async (nextWaypoints) => {
+            await editTrip(selectedTrip.id, {
+              waypointsJson: nextWaypoints.length > 0 ? JSON.stringify(nextWaypoints) : undefined,
+            });
+          }}
+          onOpenAssignPanel={() => openDateRangeAssign(selectedTrip)}
+          onEditExpense={onEditExpense}
+          onSaveExpenseLocation={editExpense}
+          onUnassignExpense={unassignExpenseFromTrip}
+        />
+
+        {hasOperatingExpenses && (
+          <TripStopsList
+            trip={selectedTrip}
+            stats={selectedTripStats}
+            vehicle={vehicle}
+            allExpenses={expenses}
+            tripExpenses={selectedTripExpenses}
+            tripMap={tripMap}
+            isOnline={isOnline}
+            showAssignPanel={false}
+            assignStartDate={assignStartDate}
+            assignEndDate={assignEndDate}
+            checkedIds={checkedIds}
+            onOpenAssignPanel={() => openDateRangeAssign(selectedTrip)}
+            onCloseAssignPanel={() => setShowAssignPanel(false)}
+            onAssignDatesChange={handleRangeDateChange}
+            onToggleCandidateCheck={toggleCandidateCheck}
+            onSelectUnassignedCandidates={(ids) => setCheckedIds(new Set(ids))}
+            onApplyDateRangeAssign={handleApplyDateRangeAssign}
+            onEditExpense={onEditExpense}
+            onSaveExpenseLocation={editExpense}
+            onUnassignExpense={unassignExpenseFromTrip}
+            mode="operating-only"
+          />
+        )}
+      </div>
+    );
 
     return (
       <div className="space-y-5">
@@ -411,12 +526,12 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
           trailer={trailer}
           waypoints={selectedTripWaypoints}
           fuelStops={selectedTripFuelStops}
-          isOnline={isOnline}
-          onUpdateWaypoints={async (nextWaypoints) => {
-            await editTrip(selectedTrip.id, {
-              waypointsJson: nextWaypoints.length > 0 ? JSON.stringify(nextWaypoints) : undefined,
-            });
-          }}
+          timeline={selectedTripTimeline}
+          selectedStopId={selectedStopId}
+          selectionOrigin={selectionOrigin}
+          onSelectStopFromMap={handleSelectStopFromMap}
+          onLegInfoChange={handleLegInfoChange}
+          afterMapSlot={timelineAndCompanionSlot}
           onBack={() => {
             setSelectedTripId(null);
             setShowAssignPanel(false);
@@ -427,29 +542,6 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
           onOpenEdit={() => openEditForm(selectedTrip)}
           onExportCsv={handleExportTripCsv}
           onDeleteTrip={() => void handleDeleteTrip(selectedTrip.id)}
-        />
-
-        <TripStopsList
-          trip={selectedTrip}
-          stats={selectedTripStats}
-          vehicle={vehicle}
-          allExpenses={expenses}
-          tripExpenses={selectedTripExpenses}
-          tripMap={tripMap}
-          isOnline={isOnline}
-          showAssignPanel={showAssignPanel}
-          assignStartDate={assignStartDate}
-          assignEndDate={assignEndDate}
-          checkedIds={checkedIds}
-          onOpenAssignPanel={() => openDateRangeAssign(selectedTrip)}
-          onCloseAssignPanel={() => setShowAssignPanel(false)}
-          onAssignDatesChange={handleRangeDateChange}
-          onToggleCandidateCheck={toggleCandidateCheck}
-          onSelectUnassignedCandidates={(ids) => setCheckedIds(new Set(ids))}
-          onApplyDateRangeAssign={handleApplyDateRangeAssign}
-          onEditExpense={onEditExpense}
-          onSaveExpenseLocation={editExpense}
-          onUnassignExpense={unassignExpenseFromTrip}
         />
 
         {editorModal}

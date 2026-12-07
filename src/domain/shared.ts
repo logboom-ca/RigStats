@@ -84,6 +84,8 @@ export function computeMedian(values: number[]): number | null {
   return clean.length % 2 === 1 ? clean[mid] : (clean[mid - 1] + clean[mid]) / 2;
 }
 
+const TIME_24H_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 export function parseTripWaypoints(waypointsJson?: string): TripWaypoint[] {
   if (!waypointsJson) return [];
   try {
@@ -91,17 +93,33 @@ export function parseTripWaypoints(waypointsJson?: string): TripWaypoint[] {
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter((wp): wp is Record<string, unknown> => Boolean(wp && typeof wp === 'object'))
-      .map((wp, idx) => ({
-        id: typeof wp.id === 'string' && wp.id ? wp.id : `wp-${idx + 1}`,
-        name: String(wp.name || `Stop ${idx + 1}`),
-        ...(typeof wp.lat === 'number' && Number.isFinite(wp.lat) ? { lat: wp.lat } : {}),
-        ...(typeof wp.lng === 'number' && Number.isFinite(wp.lng) ? { lng: wp.lng } : {}),
-        ...(typeof wp.date === 'string' && wp.date ? { date: wp.date } : {}),
-        ...(typeof wp.odometer === 'number' && Number.isFinite(wp.odometer)
-          ? { odometer: wp.odometer }
-          : {}),
-        ...(typeof wp.notes === 'string' && wp.notes ? { notes: wp.notes } : {}),
-      }));
+      .map((wp, idx) => {
+        const rawTime = typeof wp.time === 'string' ? wp.time.trim() : '';
+        const validTime = TIME_24H_RE.test(rawTime) ? rawTime : undefined;
+        const rawAnchorId =
+          typeof wp.anchorExpenseId === 'string' ? wp.anchorExpenseId.trim() : '';
+        const rawAnchorPos =
+          wp.anchorPosition === 'before' || wp.anchorPosition === 'after'
+            ? wp.anchorPosition
+            : undefined;
+        const hasValidAnchor = Boolean(rawAnchorId && rawAnchorPos);
+
+        return {
+          id: typeof wp.id === 'string' && wp.id ? wp.id : `wp-${idx + 1}`,
+          name: String(wp.name || `Stop ${idx + 1}`),
+          ...(typeof wp.lat === 'number' && Number.isFinite(wp.lat) ? { lat: wp.lat } : {}),
+          ...(typeof wp.lng === 'number' && Number.isFinite(wp.lng) ? { lng: wp.lng } : {}),
+          ...(typeof wp.date === 'string' && wp.date ? { date: wp.date } : {}),
+          ...(validTime ? { time: validTime } : {}),
+          ...(typeof wp.odometer === 'number' && Number.isFinite(wp.odometer)
+            ? { odometer: wp.odometer }
+            : {}),
+          ...(typeof wp.notes === 'string' && wp.notes ? { notes: wp.notes } : {}),
+          ...(hasValidAnchor
+            ? { anchorExpenseId: rawAnchorId, anchorPosition: rawAnchorPos }
+            : {}),
+        };
+      });
   } catch {
     return [];
   }

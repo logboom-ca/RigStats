@@ -410,14 +410,19 @@ export const TRIP_CATEGORY_META: Record<
   personal: { label: 'Personal', shortLabel: 'Personal', color: '#A89F91' },
 };
 
+export type WaypointAnchorPosition = 'before' | 'after';
+
 export interface TripWaypoint {
   id: string;
   name: string;
   lat?: number;
   lng?: number;
-  date?: string;
+  date?: string; // YYYY-MM-DD
+  time?: string; // HH:MM (24-hour local time)
   odometer?: number;
   notes?: string;
+  anchorExpenseId?: string;
+  anchorPosition?: WaypointAnchorPosition;
 }
 
 export interface Trip {

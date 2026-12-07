@@ -30,16 +30,33 @@ import {
   triggerFileDownload,
   type GpxWaypointInput,
   type RoadRouteResult,
+  type UnifiedTripTimelineEntry,
 } from '../utils/calculations';
 import { isRawCoordinateLabel, resolveCoordinatesOffline } from '../data/locationCatalog';
 import { fetchRoadRouteRemote, formatApiErrorMessage } from '../services/apiClient';
 import { AccessibleModal } from './ui/AccessibleModal';
 
+export interface IncomingLegInfo {
+  fromLabel: string;
+  straightKm: number;
+  roadKm?: number;
+  roadMinutes?: number;
+}
+
 interface TripRouteMapletProps {
+  tripId?: string;
   tripName?: string;
   tripDescription?: string;
   waypoints: TripWaypoint[];
   fuelStops: Expense[];
+  /** Optional pre-spliced Unified Trip Timeline (Phase 2). When provided, drives polyline, Haversine, OSRM, and GPX order. */
+  timeline?: UnifiedTripTimelineEntry[];
+  /** Optional controlled selected stop ID (`wp:<id>` or `fuel:<id>`) for two-way sync with the timeline. */
+  selectedStopId?: string | null;
+  /** Tracks whether selection originated from the map or the timeline so timeline clicks pan the map smoothly. */
+  selectionOrigin?: 'map' | 'timeline' | null;
+  onSelectStop?: (stopId: string | null) => void;
+  onLegInfoChange?: (legsByStopId: Map<string, IncomingLegInfo>) => void;
 }
 
 type BasemapMode = 'map' | 'topo';
@@ -59,13 +76,6 @@ interface MapPinItem {
   lng: number;
   orderIndex?: number;
   sourceOrder: number;
-}
-
-interface IncomingLegInfo {
-  fromLabel: string;
-  straightKm: number;
-  roadKm?: number;
-  roadMinutes?: number;
 }
 
 interface CachedRoadRouteEntry {
@@ -201,16 +211,24 @@ function truncateLabel(text: string, maxLen = 18): string {
 }
 
 export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
+  tripId,
   tripName = 'RigStats Trip',
   tripDescription,
   waypoints,
   fuelStops,
+  timeline,
+  selectedStopId,
+  selectionOrigin = null,
+  onSelectStop,
+  onLegInfoChange,
 }) => {
   const { isOnline, mode, profile } = useSync();
 
   // Viewport & interaction state (shared between inline card and expanded modal)
   const [zoomOffset, setZoomOffset] = useState(0);
   const [panCenter, setPanCenter] = useState<{ lat: number; lng: number } | null>(null);
+  const panAnimFrameRef = useRef<number | null>(null);
+  const panCenterRef = useRef<{ lat: number; lng: number } | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
 
   // Layer & basemap toggles
@@ -223,8 +241,35 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
     topo: false,
   });
 
-  // Selection state
-  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  // Selection state (supports both controlled two-way sync and standalone usage)
+  const [internalSelectedPinId, setInternalSelectedPinId] = useState<string | null>(null);
+  const effectiveSelectedPinId =
+    selectedStopId !== undefined ? selectedStopId : internalSelectedPinId;
+
+  const selectPinFromMap = useCallback(
+    (pinId: string | null) => {
+      if (onSelectStop) {
+        onSelectStop(pinId);
+      } else {
+        setInternalSelectedPinId(pinId);
+      }
+    },
+    [onSelectStop]
+  );
+
+  // Keep panCenterRef synced for smooth pan interpolation
+  useEffect(() => {
+    panCenterRef.current = panCenter;
+  }, [panCenter]);
+
+  const cancelPanAnimation = useCallback(() => {
+    if (panAnimFrameRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(panAnimFrameRef.current);
+      panAnimFrameRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelPanAnimation, [cancelPanAnimation]);
 
   // On-demand OSRM Road Route state (OFF by default for instant offline loads)
   const [roadRouteEnabled, setRoadRouteEnabled] = useState(false);
@@ -273,8 +318,90 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
     }
   }, [isOnline]);
 
-  // Build geocoded waypoint and fuel pins
-  const { waypointPins, fuelPins, allPins } = useMemo(() => {
+  // Build geocoded waypoint and fuel pins (respecting Unified Trip Timeline order when provided)
+  const { waypointPins, fuelPins, allPins, unifiedPins } = useMemo(() => {
+    if (timeline && timeline.length > 0) {
+      const wpItems: MapPinItem[] = [];
+      const fuelItems: MapPinItem[] = [];
+      const orderedItems: MapPinItem[] = [];
+      let wpSeq = 0;
+
+      timeline.forEach((entry, idx) => {
+        if (entry.kind === 'waypoint') {
+          wpSeq += 1;
+          if (
+            typeof entry.lat === 'number' &&
+            typeof entry.lng === 'number' &&
+            Number.isFinite(entry.lat) &&
+            Number.isFinite(entry.lng)
+          ) {
+            const resolvedWp = resolveCoordinatesOffline(entry.lat, entry.lng);
+            const wpLabel =
+              entry.name && !isRawCoordinateLabel(entry.name)
+                ? entry.name
+                : resolvedWp?.label || entry.name || `Waypoint ${wpSeq}`;
+            const pin: MapPinItem = {
+              id: entry.id,
+              kind: 'waypoint',
+              label: wpLabel,
+              date: entry.date,
+              time: entry.time,
+              odometer: entry.odometer,
+              notes: entry.notes,
+              lat: entry.lat,
+              lng: entry.lng,
+              orderIndex: wpSeq,
+              sourceOrder: idx,
+            };
+            wpItems.push(pin);
+            orderedItems.push(pin);
+          }
+          return;
+        }
+
+        if (
+          entry.kind === 'fuel' &&
+          typeof entry.lat === 'number' &&
+          typeof entry.lng === 'number' &&
+          Number.isFinite(entry.lat) &&
+          Number.isFinite(entry.lng)
+        ) {
+          const exp = entry.expense;
+          const resolved = resolveCoordinatesOffline(entry.lat, entry.lng);
+          const rawVendor = exp?.vendor?.trim() || '';
+          const usableVendor = rawVendor && !isRawCoordinateLabel(rawVendor) ? rawVendor : '';
+          const baseLabel = usableVendor || resolved?.label || exp?.brand || entry.name || 'Fuel Stop';
+          const showResolvedPlace =
+            Boolean(resolved?.label) &&
+            !baseLabel.toLowerCase().includes(resolved!.city.toLowerCase());
+          const pin: MapPinItem = {
+            id: entry.id,
+            kind: 'fuel',
+            label: showResolvedPlace ? `${baseLabel} · ${resolved!.label}` : baseLabel,
+            date: entry.date,
+            time: entry.time,
+            odometer: entry.odometer,
+            litres: entry.litres,
+            totalCost: entry.totalCost,
+            currency: entry.currency || 'CAD',
+            notes: entry.notes,
+            lat: entry.lat,
+            lng: entry.lng,
+            sourceOrder: idx,
+          };
+          fuelItems.push(pin);
+          orderedItems.push(pin);
+        }
+      });
+
+      return {
+        waypointPins: wpItems,
+        fuelPins: fuelItems,
+        allPins: orderedItems,
+        unifiedPins: orderedItems,
+      };
+    }
+
     const wpItems: MapPinItem[] = [];
     waypoints.forEach((wp, idx) => {
       if (
@@ -293,6 +420,7 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
           kind: 'waypoint',
           label: wpLabel,
           date: wp.date,
+          time: wp.time,
           odometer: wp.odometer,
           lat: wp.lat,
           lng: wp.lng,
@@ -347,8 +475,9 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
       waypointPins: wpItems,
       fuelPins: fuelItems,
       allPins: [...wpItems, ...fuelItems],
+      unifiedPins: null as MapPinItem[] | null,
     };
-  }, [waypoints, fuelStops]);
+  }, [timeline, waypoints, fuelStops]);
 
   // Visible pins according to layer toggles
   const visiblePins = useMemo(() => {
@@ -359,6 +488,12 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
 
   // Ordered sequence of stops used for polyline, Haversine legs, OSRM routing, and GPX track
   const routeStops = useMemo<MapPinItem[]>(() => {
+    if (unifiedPins) {
+      return unifiedPins.filter((pin) =>
+        pin.kind === 'waypoint' ? showWaypoints : showFuelStops
+      );
+    }
+
     const activeWps = showWaypoints ? waypointPins : [];
     const activeFuel = showFuelStops ? fuelPins : [];
 
@@ -368,7 +503,6 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
 
     const allWaypointsDated = activeWps.every((w) => Boolean(w.date));
     if (allWaypointsDated) {
-      // Interleave dated waypoints and fuel stops chronologically (departure 00:00, fuel time/12:00, camp 23:59)
       const combined = [...activeWps, ...activeFuel];
       return combined.sort((a, b) => {
         const dCmp = (a.date || '').localeCompare(b.date || '');
@@ -376,24 +510,19 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
         const tA =
           a.kind === 'fuel'
             ? a.time || '12:00'
-            : a.sourceOrder === 0
-            ? '00:00'
-            : '23:59';
+            : a.time || (a.sourceOrder === 0 ? '00:00' : '23:59');
         const tB =
           b.kind === 'fuel'
             ? b.time || '12:00'
-            : b.sourceOrder === 0
-            ? '00:00'
-            : '23:59';
+            : b.time || (b.sourceOrder === 0 ? '00:00' : '23:59');
         const tCmp = tA.localeCompare(tB);
         if (tCmp !== 0) return tCmp;
         return a.sourceOrder - b.sourceOrder;
       });
     }
 
-    // Undated waypoints: route cleanly along numbered waypoints if >= 2, else fuel stops
     return activeWps.length >= 2 ? activeWps : activeFuel;
-  }, [showWaypoints, showFuelStops, waypointPins, fuelPins]);
+  }, [unifiedPins, showWaypoints, showFuelStops, waypointPins, fuelPins]);
 
   // Offline Haversine leg & total distances (always available instantly)
   const haversineSummary = useMemo(
@@ -414,17 +543,18 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
     [routeCoordinates]
   );
 
-  // Reset pan/zoom when the underlying trip's stop hash changes
-  const allPinsHash = useMemo(
-    () => hashRouteCoordinates(allPins.map((p) => ({ lat: p.lat, lng: p.lng }))),
-    [allPins]
-  );
+  // Reset pan/zoom only when switching trips (or when standalone pins change without tripId)
+  const viewportResetKey = useMemo(() => {
+    if (tripId) return tripId;
+    return hashRouteCoordinates(allPins.map((p) => ({ lat: p.lat, lng: p.lng })));
+  }, [tripId, allPins]);
 
   useEffect(() => {
+    cancelPanAnimation();
     setZoomOffset(0);
     setPanCenter(null);
     setRoadRouteNotice(null);
-  }, [allPinsHash]);
+  }, [viewportResetKey, cancelPanAnimation]);
 
   // Fetch or load cached on-demand road route when toggled ON
   useEffect(() => {
@@ -530,6 +660,11 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
     return map;
   }, [routeStops, haversineSummary.legs, activeRoadRoute]);
 
+  // Emit per-leg distance/duration stats back to Unified Trip Timeline
+  useEffect(() => {
+    onLegInfoChange?.(incomingLegByPinId);
+  }, [incomingLegByPinId, onLegInfoChange]);
+
   // Compute map bounds from visible pins (falling back to all pins if all layers toggled off)
   const bounds = useMemo(() => {
     const source = visiblePins.length > 0 ? visiblePins : allPins;
@@ -566,6 +701,63 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
       boundsLabel: `${minLat.toFixed(2)}°N to ${maxLat.toFixed(2)}°N`,
     };
   }, [visiblePins, allPins, activeRoadRoute]);
+
+  // Smoothly pan/center map when a stop is selected from the Unified Trip Timeline
+  useEffect(() => {
+    if (!effectiveSelectedPinId || selectionOrigin !== 'timeline' || !bounds) return;
+    const targetPin = allPins.find((p) => p.id === effectiveSelectedPinId);
+    if (!targetPin) return;
+
+    if (targetPin.kind === 'waypoint' && !showWaypoints) {
+      setShowWaypoints(true);
+    } else if (targetPin.kind === 'fuel' && !showFuelStops) {
+      setShowFuelStops(true);
+    }
+
+    const startLat = panCenterRef.current ? panCenterRef.current.lat : bounds.centerLat;
+    const startLng = panCenterRef.current ? panCenterRef.current.lng : bounds.centerLng;
+    const targetLat = targetPin.lat;
+    const targetLng = targetPin.lng;
+
+    cancelPanAnimation();
+
+    if (
+      typeof requestAnimationFrame !== 'function' ||
+      (Math.abs(targetLat - startLat) < 0.0001 && Math.abs(targetLng - startLng) < 0.0001)
+    ) {
+      setPanCenter({ lat: targetLat, lng: targetLng });
+      return;
+    }
+
+    const durationMs = 280;
+    const startedAt = performance.now();
+
+    const step = (now: number) => {
+      const elapsed = now - startedAt;
+      const t = Math.min(1, elapsed / durationMs);
+      // Cubic ease-out
+      const eased = 1 - Math.pow(1 - t, 3);
+      setPanCenter({
+        lat: startLat + (targetLat - startLat) * eased,
+        lng: startLng + (targetLng - startLng) * eased,
+      });
+      if (t < 1) {
+        panAnimFrameRef.current = requestAnimationFrame(step);
+      } else {
+        panAnimFrameRef.current = null;
+      }
+    };
+
+    panAnimFrameRef.current = requestAnimationFrame(step);
+  }, [
+    effectiveSelectedPinId,
+    selectionOrigin,
+    allPins,
+    bounds,
+    showWaypoints,
+    showFuelStops,
+    cancelPanAnimation,
+  ]);
 
   const computeGeometry = useCallback(
     (viewW: number, viewH: number) => {
@@ -657,9 +849,10 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
   );
 
   const handleFitRoute = useCallback(() => {
+    cancelPanAnimation();
     setZoomOffset(0);
     setPanCenter(null);
-  }, []);
+  }, [cancelPanAnimation]);
 
   const handleZoomIn = useCallback(() => {
     setZoomOffset((z) => Math.min(6, z + 1));
@@ -727,7 +920,7 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
 
   const useOnlineTiles = isOnline && !failedBasemaps[basemap];
   const selectedPin =
-    visiblePins.find((p) => p.id === selectedPinId) || visiblePins[0] || null;
+    visiblePins.find((p) => p.id === effectiveSelectedPinId) || visiblePins[0] || null;
   const selectedLeg = selectedPin ? incomingLegByPinId.get(selectedPin.id) || null : null;
   const isPannedOrZoomed = zoomOffset !== 0 || panCenter !== null;
 
@@ -913,6 +1106,7 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
       const rect = e.currentTarget.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
 
+      cancelPanAnimation();
       e.currentTarget.setPointerCapture(e.pointerId);
       dragStateRef.current = {
         active: true,
@@ -1100,7 +1294,7 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
                 onClick={(e) => {
                   e.stopPropagation();
                   if (dragStateRef.current?.moved) return;
-                  setSelectedPinId(pin.id);
+                  selectPinFromMap(pin.id);
                 }}
                 className="cursor-pointer"
               >
