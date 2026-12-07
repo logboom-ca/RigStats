@@ -18,9 +18,11 @@ import {
   deleteChecklistRunsForVehicleLocal,
   deleteVehicleIssuesForVehicleLocal,
   deleteVehicleLocal,
+  deleteWearItemsForVehicleLocal,
   putPendingDeleteLocal,
   putVehicleLocal,
   unbindChecklistTemplatesForVehicleLocal,
+  unbindPartsForVehicleLocal,
 } from '../services/localDb';
 import type { Vehicle, VehicleDraft } from '../types';
 import { useSyncBridge, useUiPreferences } from './SyncContext';
@@ -330,6 +332,8 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await deleteVehicleIssuesForVehicleLocal(vehicleId);
       await deleteChecklistRunsForVehicleLocal(vehicleId);
       await unbindChecklistTemplatesForVehicleLocal(vehicleId);
+      await deleteWearItemsForVehicleLocal(vehicleId);
+      await unbindPartsForVehicleLocal(vehicleId);
       for (const a of linkedAtts) {
         await deleteAttachmentLocal(a.id);
       }

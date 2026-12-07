@@ -32,6 +32,7 @@ import { ServiceDossierModal } from '../features/reports/ServiceDossierModal';
 import { VehicleCostSummaryCards } from '../features/reports/VehicleCostSummaryCards';
 import { FuelEfficiencyBreakdown } from '../features/reports/FuelEfficiencyBreakdown';
 import { MaintenanceScheduleTable } from '../features/reports/MaintenanceScheduleTable';
+import { WearItemsSection } from '../features/reports/WearItemsSection';
 import type { QuickAddDefaults } from './QuickAddDrawer';
 
 const ChecklistsView = React.lazy(() =>
@@ -76,12 +77,18 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     vehicleIssues,
     checklistTemplates,
     checklistRuns,
+    wearItems,
     addExpense,
     editExpense,
     addMaintenancePlanItem,
     editMaintenancePlanItem,
     removeMaintenancePlanItem,
     applyMaintenancePreset,
+    addWearItem,
+    editWearItem,
+    removeWearItem,
+    appendWearReading,
+    resetWearItemToNew,
   } = useRecords();
   const { dataLoading, driverDisplayName } = useSync();
 
@@ -559,6 +566,19 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             onEditMaintenancePlanItem={editMaintenancePlanItem}
             onRemoveMaintenancePlanItem={removeMaintenancePlanItem}
             onApplyMaintenancePreset={applyMaintenancePreset}
+          />
+
+          <WearItemsSection
+            selectedVehicle={selectedVehicle}
+            latestOdometer={latestOdometer}
+            trips={trips}
+            expenses={expenses}
+            wearItems={wearItems}
+            onAddWearItem={addWearItem}
+            onEditWearItem={editWearItem}
+            onRemoveWearItem={removeWearItem}
+            onAppendWearReading={appendWearReading}
+            onResetWearItemToNew={resetWearItemToNew}
           />
 
           <FuelEfficiencyBreakdown

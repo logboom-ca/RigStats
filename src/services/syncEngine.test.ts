@@ -5,6 +5,7 @@ import type {
   ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
+  PartInventoryItem,
   PendingAttachmentBlob,
   PendingDelete,
   PendingReceiptBlob,
@@ -14,6 +15,7 @@ import type {
   Trip,
   Vehicle,
   VehicleIssue,
+  WearItem,
 } from '../types';
 import { ApiError, formatApiErrorMessage } from './apiClient';
 import { CURRENT_SYNC_SCHEMA_VERSION, type SyncWatermark } from './localDb';
@@ -36,6 +38,8 @@ interface InMemoryLocalState {
   vehicleIssues: Map<string, VehicleIssue>;
   checklistTemplates: Map<string, ChecklistTemplate>;
   checklistRuns: Map<string, ChecklistRun>;
+  wearItems: Map<string, WearItem>;
+  partsInventory: Map<string, PartInventoryItem>;
   attachments: Map<string, Attachment>;
   receiptBlobs: Map<string, PendingReceiptBlob>;
   pendingAttachmentBlobs: Map<string, PendingAttachmentBlob>;
@@ -57,6 +61,8 @@ function createInMemoryLocalDeps(seed?: Partial<InMemoryLocalState>): {
     vehicleIssues: seed?.vehicleIssues ?? new Map(),
     checklistTemplates: seed?.checklistTemplates ?? new Map(),
     checklistRuns: seed?.checklistRuns ?? new Map(),
+    wearItems: seed?.wearItems ?? new Map(),
+    partsInventory: seed?.partsInventory ?? new Map(),
     attachments: seed?.attachments ?? new Map(),
     receiptBlobs: seed?.receiptBlobs ?? new Map(),
     pendingAttachmentBlobs: seed?.pendingAttachmentBlobs ?? new Map(),
@@ -165,6 +171,28 @@ function createInMemoryLocalDeps(seed?: Partial<InMemoryLocalState>): {
       state.checklistRuns.delete(id);
     },
 
+    getAllWearItemsLocal: async () => Array.from(state.wearItems.values()),
+    putWearItemLocal: async (w) => {
+      state.wearItems.set(w.id, w);
+    },
+    putWearItemsBulkLocal: async (list) => {
+      for (const w of list) state.wearItems.set(w.id, w);
+    },
+    deleteWearItemLocal: async (id) => {
+      state.wearItems.delete(id);
+    },
+
+    getAllPartsInventoryLocal: async () => Array.from(state.partsInventory.values()),
+    putPartInventoryLocal: async (p) => {
+      state.partsInventory.set(p.id, p);
+    },
+    putPartsInventoryBulkLocal: async (list) => {
+      for (const p of list) state.partsInventory.set(p.id, p);
+    },
+    deletePartInventoryLocal: async (id) => {
+      state.partsInventory.delete(id);
+    },
+
     getAllAttachmentsLocal: async () => Array.from(state.attachments.values()),
     putAttachmentLocal: async (a) => {
       state.attachments.set(a.id, a);
@@ -233,6 +261,18 @@ function createInMemoryLocalDeps(seed?: Partial<InMemoryLocalState>): {
     deleteChecklistRunsForTemplateLocal: async (templateId) => {
       for (const [id, r] of state.checklistRuns) {
         if (r.templateId === templateId) state.checklistRuns.delete(id);
+      }
+    },
+    deleteWearItemsForVehicleLocal: async (vehicleId) => {
+      for (const [id, w] of state.wearItems) {
+        if (w.vehicleId === vehicleId) state.wearItems.delete(id);
+      }
+    },
+    unbindPartsForVehicleLocal: async (vehicleId) => {
+      for (const [id, p] of state.partsInventory) {
+        if (p.vehicleId === vehicleId) {
+          state.partsInventory.set(id, { ...p, vehicleId: undefined });
+        }
       }
     },
     getSyncWatermarkLocal: async (householdId) => state.watermarks.get(householdId) ?? null,
@@ -881,6 +921,8 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
           checklistTemplates: [],
           checklistRuns: [],
           vehicleIssues: [],
+          wearItems: [],
+          partsInventory: [],
         },
         deleted: {
           vehicles: [],
@@ -892,6 +934,8 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
           checklistTemplates: [],
           checklistRuns: [],
           vehicleIssues: [],
+          wearItems: [],
+          partsInventory: [],
           attachments: [],
         },
         updatedVersions: {
@@ -904,6 +948,8 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
           checklistTemplates: {},
           checklistRuns: {},
           vehicleIssues: {},
+          wearItems: {},
+          partsInventory: {},
         },
         conflicts: [],
         deltas: {
@@ -916,6 +962,8 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
           checklistTemplates: { records: [], deletedIds: [] },
           checklistRuns: { records: [], deletedIds: [] },
           vehicleIssues: { records: [], deletedIds: [] },
+          wearItems: { records: [], deletedIds: [] },
+          partsInventory: { records: [], deletedIds: [] },
           attachments: { records: [], deletedIds: [] },
         },
         serverTimestamp: '2026-07-02T12:00:00.000Z',
@@ -1009,6 +1057,8 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
           checklistTemplates: [],
           checklistRuns: [],
           vehicleIssues: [],
+          wearItems: [],
+          partsInventory: [],
         },
         deleted: {
           vehicles: [],
@@ -1020,6 +1070,8 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
           checklistTemplates: [],
           checklistRuns: [],
           vehicleIssues: [],
+          wearItems: [],
+          partsInventory: [],
           attachments: [],
         },
         updatedVersions: {
@@ -1032,6 +1084,8 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
           checklistTemplates: {},
           checklistRuns: {},
           vehicleIssues: {},
+          wearItems: {},
+          partsInventory: {},
         },
         conflicts: [
           {
@@ -1053,6 +1107,8 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
           checklistTemplates: { records: [], deletedIds: [] },
           checklistRuns: { records: [], deletedIds: [] },
           vehicleIssues: { records: [], deletedIds: [] },
+          wearItems: { records: [], deletedIds: [] },
+          partsInventory: { records: [], deletedIds: [] },
           attachments: { records: [], deletedIds: [] },
         },
         serverTimestamp: '2026-07-03T00:00:00.000Z',

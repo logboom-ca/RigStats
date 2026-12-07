@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   History,
   ListChecks,
+  Package,
   Plus,
   PlusCircle,
   Route,
@@ -46,6 +47,9 @@ const IssuesView = lazy(() =>
 );
 const ChecklistsView = lazy(() =>
   import('./components/ChecklistsView').then((m) => ({ default: m.ChecklistsView }))
+);
+const PartsShelfView = lazy(() =>
+  import('./components/PartsShelfView').then((m) => ({ default: m.PartsShelfView }))
 );
 const ChangelogModal = lazy(() =>
   import('./components/ChangelogModal').then((m) => ({ default: m.ChangelogModal }))
@@ -261,7 +265,8 @@ export default function App() {
       tireEvents
     ).filter(
       (item) =>
-        Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon'
+        !item.isSnoozed &&
+        (Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon')
     ).length;
   }, [checklistTemplates, checklistRuns, vehicles, expenses, tireEvents]);
 
@@ -342,6 +347,7 @@ export default function App() {
     { id: 'reports', label: 'Vehicle Report', shortLabel: 'Report', Icon: ClipboardCheck },
     { id: 'checklists', label: 'Checklists', shortLabel: 'Checks', Icon: ListChecks },
     { id: 'issues', label: 'Issues & Snags', shortLabel: 'Issues', Icon: AlertOctagon },
+    { id: 'parts', label: 'Parts Shelf', shortLabel: 'Parts', Icon: Package },
     { id: 'entry', label: 'Entry & Batch', shortLabel: 'Entry', Icon: PlusCircle },
     { id: 'trips', label: 'Trips', shortLabel: 'Trips', Icon: Route },
     { id: 'ledger', label: 'Expense Ledger', shortLabel: 'Ledger', Icon: BookOpen },
@@ -361,6 +367,7 @@ export default function App() {
     reports: 'Vehicle Report & Maintenance',
     checklists: 'Inspection Checklists & Seasonal Reports',
     issues: 'Issues & Snag Tracker',
+    parts: 'DIY Parts & Supplies Shelf',
     entry: 'Entry & Batch Logging',
     trips: 'Trips & Road Logs',
     ledger: 'Expense Ledger',
@@ -580,6 +587,21 @@ export default function App() {
               <PWAInstallButton compact />
             </div>
 
+            {/* Dedicated Parts Shelf Shortcut in Top Bar (Mobile) */}
+            <button
+              type="button"
+              onClick={() => setActiveView('parts')}
+              aria-label="DIY Parts Shelf"
+              title="Parts Shelf"
+              className={`md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border transition-colors ${
+                activeView === 'parts'
+                  ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                  : 'border-transparent text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
+              }`}
+            >
+              <Package className="w-5 h-5" />
+            </button>
+
             {/* Dedicated Fleet Shortcut in Top Bar (Mobile & Tablet) */}
             <button
               type="button"
@@ -670,6 +692,7 @@ export default function App() {
                   onViewExpense={openEditExpense}
                 />
               )}
+              {activeView === 'parts' && <PartsShelfView />}
               {activeView === 'entry' && <BatchEntryView />}
               {activeView === 'trips' && <TripsView onEditExpense={openEditExpense} />}
               {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}

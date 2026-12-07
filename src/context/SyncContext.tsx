@@ -175,6 +175,8 @@ const EMPTY_BUNDLE: HouseholdDataBundle = {
   checklistTemplates: [],
   checklistRuns: [],
   attachments: [],
+  wearItems: [],
+  partsInventory: [],
 };
 
 export function isHouseholdConnected(
@@ -429,6 +431,8 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       checklistTemplates: bundle.checklistTemplates,
       checklistRuns: bundle.checklistRuns,
       attachments: bundle.attachments,
+      wearItems: bundle.wearItems,
+      partsInventory: bundle.partsInventory,
     });
   }, []);
 
@@ -875,6 +879,8 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
           checklistTemplates: recs?.checklistTemplates ?? [],
           checklistRuns: recs?.checklistRuns ?? [],
           attachments: recs?.attachments ?? [],
+          wearItems: recs?.wearItems ?? [],
+          partsInventory: recs?.partsInventory ?? [],
         };
       },
       persistDemoSnapshot: (overrides) => {
@@ -891,6 +897,8 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
           checklistTemplates: overrides?.checklistTemplates ?? recs?.checklistTemplates ?? [],
           checklistRuns: overrides?.checklistRuns ?? recs?.checklistRuns ?? [],
           attachments: overrides?.attachments ?? recs?.attachments ?? [],
+          wearItems: overrides?.wearItems ?? recs?.wearItems ?? [],
+          partsInventory: overrides?.partsInventory ?? recs?.partsInventory ?? [],
         };
         void persistDemoBundleToStorage(bundle).catch(() => {
           // ignore dynamic demo module load failure

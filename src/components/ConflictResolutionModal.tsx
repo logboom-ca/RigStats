@@ -14,6 +14,8 @@ const ENTITY_LABELS: Record<SyncConflict['entityType'], string> = {
   vehicleIssue: 'Vehicle / Trailer Issue',
   checklistTemplate: 'Checklist Template',
   checklistRun: 'Inspection Checklist Run',
+  wearItem: 'Wear Item',
+  partInventory: 'DIY Shelf Part',
 };
 
 const IGNORED_DIFF_KEYS = new Set([

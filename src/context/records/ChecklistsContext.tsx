@@ -99,6 +99,7 @@ export const ChecklistsProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           : {}),
         itemsJson: draft.itemsJson || '[]',
         isPreset: Boolean(draft.isPreset),
+        ...(draft.snoozedUntil?.trim() ? { snoozedUntil: draft.snoozedUntil.trim() } : {}),
         version: 1,
         syncStatus: mode === 'demo' ? 'synced' : 'pending',
         createdAt: now,
@@ -159,6 +160,10 @@ export const ChecklistsProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             : existing.dueMonth,
         ...(patch.itemsJson !== undefined ? { itemsJson: patch.itemsJson } : {}),
         ...(patch.isPreset !== undefined ? { isPreset: patch.isPreset } : {}),
+        snoozedUntil:
+          'snoozedUntil' in patch
+            ? patch.snoozedUntil?.trim() || undefined
+            : existing.snoozedUntil,
         syncStatus: mode === 'demo' ? 'synced' : 'pending',
         updatedAt: now,
       };

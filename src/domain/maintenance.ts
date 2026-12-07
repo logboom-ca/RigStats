@@ -7,8 +7,10 @@ import {
   type MaintenancePlanItemStatus,
   type TireEvent,
   type TireSet,
+  type Trip,
   type Vehicle,
   type VehicleScope,
+  type WearItem,
 } from '../types';
 import {
   addDaysToIsoDate,
@@ -21,6 +23,28 @@ import {
   parseUtcDateMs,
 } from './shared';
 import { calculateTireSetStats } from './tires';
+import { calculateWearItemProjection, formatWearValue } from './wear';
+
+/**
+ * Returns true when `snoozedUntil` (YYYY-MM-DD) is strictly in the future relative
+ * to `todayIso`. Automatically expires once `todayIso >= snoozedUntil`.
+ */
+export function isReminderSnoozed(
+  snoozedUntil?: string | null,
+  todayIso: string = new Date().toISOString().slice(0, 10)
+): boolean {
+  if (!snoozedUntil || typeof snoozedUntil !== 'string') return false;
+  const trimmed = snoozedUntil.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  return trimmed > todayIso;
+}
+
+export function computeSnoozeUntilDate(
+  todayIso: string = new Date().toISOString().slice(0, 10),
+  daysToAdd: number = 7
+): string {
+  return addDaysToIsoDate(todayIso, Math.max(1, Math.round(daysToAdd))) || todayIso;
+}
 
 /**
  * Estimates a missing odometer reading for an expense using surrounding real
@@ -549,7 +573,10 @@ export function calculateUpcomingMaintenanceAlerts(
   tireEvents: TireEvent[] = [],
   vehicleScope: VehicleScope = 'all',
   todayIso: string = new Date().toISOString().slice(0, 10),
-  maintenancePlans: MaintenancePlanItem[] = []
+  maintenancePlans: MaintenancePlanItem[] = [],
+  wearItems: WearItem[] = [],
+  trips: Trip[] = [],
+  options?: { includeSnoozed?: boolean }
 ): MaintenanceAlertItem[] {
   const scopedVehicles = vehicles.filter((v) => {
     if (v.isActive === false) return false;
@@ -664,7 +691,14 @@ export function calculateUpcomingMaintenanceAlerts(
       (s) => s.vehicleId === vehicle.id && s.status === 'mounted'
     );
     for (const set of mountedSets) {
-      const stats = calculateTireSetStats(set, tireEvents, latestOdo, expenses, maintenancePlans);
+      const stats = calculateTireSetStats(
+        set,
+        tireEvents,
+        latestOdo,
+        expenses,
+        maintenancePlans,
+        isTrailer ? { trailer: vehicle, trips, vehicles } : undefined
+      );
       if (
         stats.rotationDueInKm !== null &&
         (stats.rotationStatus === 'overdue' ||
@@ -676,6 +710,7 @@ export function calculateUpcomingMaintenanceAlerts(
           vehicleId: vehicle.id,
           vehicleName: vehicle.name,
           vehicleColor: vehicle.color,
+          isTrailer,
           source: 'tire_rotation',
           title: `Tire Rotation · ${set.name}`,
           subtitle: `Every ${formatNumber(set.rotationIntervalKm)} km`,
@@ -691,6 +726,83 @@ export function calculateUpcomingMaintenanceAlerts(
           kmRemaining: stats.rotationDueInKm,
         });
       }
+
+      // Wave 2: Surface low / replace tread depth projections in Upcoming Maintenance
+      const wp = stats.wearProjection;
+      if (wp && (wp.status === 'replace' || wp.status === 'low')) {
+        const subParts: string[] = [];
+        if (wp.currentValue !== null) {
+          subParts.push(
+            `${formatWearValue(wp.currentValue, wp.unit)} (min ${formatWearValue(
+              wp.minThreshold,
+              wp.unit
+            )})`
+          );
+        }
+        if (wp.usableLifeRemainingPct !== null) {
+          subParts.push(`${wp.usableLifeRemainingPct}% usable left`);
+        }
+        if (wp.projectedRemainingKm !== null && wp.projectedRemainingKm > 0) {
+          subParts.push(`~${formatNumber(wp.projectedRemainingKm)} km est. left`);
+        }
+        alerts.push({
+          id: `tire-wear:${set.id}`,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleColor: vehicle.color,
+          isTrailer,
+          source: 'tire_wear',
+          title: `Tire Tread · ${set.name}`,
+          subtitle: subParts.join(' · ') || 'Check tread depth',
+          status: wp.status === 'replace' ? 'overdue' : 'due_soon',
+          tireSetId: set.id,
+          latestOdometer: latestOdo,
+          kmRemaining: wp.projectedRemainingKm ?? undefined,
+        });
+      }
+    }
+
+    // Wave 2: Active Brake & Consumable Wear Items flagged as 'low' or 'replace'
+    const activeRigWearItems = wearItems.filter((w) => w.vehicleId === vehicle.id && w.isActive);
+    for (const wearItem of activeRigWearItems) {
+      const { projection } = calculateWearItemProjection(wearItem, { vehicle, trips, expenses });
+      if (projection.status !== 'replace' && projection.status !== 'low') continue;
+
+      const subParts: string[] = [];
+      if (projection.currentValue !== null) {
+        subParts.push(
+          `${formatWearValue(projection.currentValue, projection.unit)} (min ${formatWearValue(
+            projection.minThreshold,
+            projection.unit
+          )})`
+        );
+      }
+      if (projection.usableLifeRemainingPct !== null) {
+        subParts.push(`${projection.usableLifeRemainingPct}% usable left`);
+      }
+      if (projection.projectedRemainingKm !== null && projection.projectedRemainingKm > 0) {
+        subParts.push(`~${formatNumber(projection.projectedRemainingKm)} km est. left`);
+      }
+
+      const posSuffix =
+        wearItem.position && wearItem.position !== 'All' && !wearItem.name.toLowerCase().includes(wearItem.position.toLowerCase())
+          ? ` (${wearItem.position})`
+          : '';
+
+      alerts.push({
+        id: `wear-item:${wearItem.id}`,
+        vehicleId: vehicle.id,
+        vehicleName: vehicle.name,
+        vehicleColor: vehicle.color,
+        isTrailer,
+        source: 'wear_item',
+        title: `${wearItem.name}${posSuffix}`,
+        subtitle: subParts.join(' · ') || 'Wear threshold reached',
+        status: projection.status === 'replace' ? 'overdue' : 'due_soon',
+        wearItemId: wearItem.id,
+        latestOdometer: latestOdo,
+        kmRemaining: projection.projectedRemainingKm ?? undefined,
+      });
     }
 
     // Manufacturer maintenance plan reminders (overdue, due_soon, AND upcoming)
@@ -720,11 +832,15 @@ export function calculateUpcomingMaintenanceAlerts(
         if (ps.lastExpenseId && existingExpenseIds.has(ps.lastExpenseId)) continue;
         if (isTireRotationPlanItem(ps.item) && hasTireAlert) continue;
 
+        const snoozed = isReminderSnoozed(ps.item.snoozedUntil, todayIso);
+        if (snoozed && !options?.includeSnoozed) continue;
+
         alerts.push({
           id: `plan:${ps.item.id}`,
           vehicleId: vehicle.id,
           vehicleName: vehicle.name,
           vehicleColor: vehicle.color,
+          isTrailer,
           source: 'plan',
           title: ps.item.title,
           subtitle:
@@ -733,6 +849,7 @@ export function calculateUpcomingMaintenanceAlerts(
               : 'Manufacturer Maintenance Plan',
           status: ps.status,
           planItemId: ps.item.id,
+          snoozedUntil: ps.item.snoozedUntil ?? null,
           serviceDate: ps.lastDoneDate ?? undefined,
           latestOdometer: latestOdo,
           nextDueOdometer: ps.nextDueOdometer ?? undefined,

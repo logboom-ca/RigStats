@@ -349,6 +349,8 @@ export interface PendingDelete {
     | 'vehicleIssue'
     | 'checklistTemplate'
     | 'checklistRun'
+    | 'wearItem'
+    | 'partInventory'
     | 'attachment';
   id: string;
   createdAt: string;
@@ -363,7 +365,9 @@ export type SyncEntityKind =
   | 'maintenancePlan'
   | 'vehicleIssue'
   | 'checklistTemplate'
-  | 'checklistRun';
+  | 'checklistRun'
+  | 'wearItem'
+  | 'partInventory';
 
 export interface SyncConflict {
   id: string;
@@ -495,6 +499,7 @@ export type AppView =
   | 'reports'
   | 'issues'
   | 'checklists'
+  | 'parts'
   | 'entry'
   | 'trips'
   | 'ledger'
@@ -509,6 +514,8 @@ export type MaintenanceAlertSource =
   | 'service'
   | 'warranty'
   | 'tire_rotation'
+  | 'tire_wear'
+  | 'wear_item'
   | 'plan'
   | 'insurance'
   | 'registration';
@@ -525,7 +532,9 @@ export interface MaintenanceAlertItem {
   status: MaintenanceAlertStatus;
   expenseId?: string;
   tireSetId?: string;
+  wearItemId?: string;
   planItemId?: string;
+  snoozedUntil?: string | null;
   serviceDate?: string;
   latestOdometer: number;
   nextDueOdometer?: number;
@@ -602,6 +611,7 @@ export interface MaintenancePlanItem {
   notes: string;
   isEnabled: boolean;
   sortOrder: number;
+  snoozedUntil?: string | null; // YYYY-MM-DD cross-device reminder snooze
   version?: number;
   deletedAt?: string | null;
   syncStatus: SyncStatus;
@@ -660,6 +670,7 @@ export interface MaintenancePlanItemStatus {
 export type TireSeason = 'all_season' | 'winter' | 'all_terrain' | 'summer';
 export type TireSetStatus = 'mounted' | 'stored' | 'retired';
 export type TireEventType = 'mount' | 'remove' | 'rotate' | 'inspect';
+export type TireTreadUnit = 'mm' | '32nds';
 
 export const TIRE_SEASON_META: Record<
   TireSeason,
@@ -695,6 +706,9 @@ export interface TireSet {
   warrantyKm?: number;
   rotationIntervalKm: number; // e.g., 10000 km
   initialTreadDepthMm?: number;
+  startingTreadDepth?: number;
+  minTreadDepth?: number;
+  treadUnit?: TireTreadUnit;
   installedDate?: string; // Editable initial/current mount date YYYY-MM-DD
   installedTime?: string; // Editable mount time HH:MM
   installedOdometer?: number; // Editable mount odometer km
@@ -1181,6 +1195,7 @@ export interface ChecklistTemplate {
   dueMonth?: number; // 1..12
   itemsJson: string; // JSON-encoded ChecklistTemplateItem[]
   isPreset: boolean;
+  snoozedUntil?: string | null; // YYYY-MM-DD cross-device reminder snooze
   version?: number;
   deletedAt?: string | null;
   syncStatus: SyncStatus;
@@ -1245,6 +1260,8 @@ export interface ChecklistDueItem {
   nextDueOdometer: number | null;
   daysUntilDue: number | null;
   kmRemaining: number | null;
+  snoozedUntil?: string | null;
+  isSnoozed?: boolean;
 }
 
 // --- Historical Fuel Prices (Dashboard) ---
@@ -1342,4 +1359,113 @@ export interface ExpenseBatchRowPatch {
   submittedBy?: string;
   notes?: string;
 }
+
+// --- Wave 2: Unified Brake & Consumable Wear Tracker ---
+export type WearMeasurementUnit = 'mm' | '32nds' | '%';
+
+export type WearItemCategory =
+  | 'brakes'
+  | 'trailer_brakes'
+  | 'drivetrain'
+  | 'battery'
+  | 'suspension'
+  | 'consumable'
+  | 'other';
+
+export const WEAR_ITEM_CATEGORIES: ReadonlyArray<{ id: WearItemCategory; label: string }> = [
+  { id: 'brakes', label: 'Brake Pads / Rotors' },
+  { id: 'trailer_brakes', label: 'Trailer Electric Brakes' },
+  { id: 'drivetrain', label: 'Clutch / Belts / Drivetrain' },
+  { id: 'battery', label: 'Battery Health' },
+  { id: 'suspension', label: 'Bushings / Shocks' },
+  { id: 'consumable', label: 'Anode / Filter / Consumable' },
+  { id: 'other', label: 'Other' },
+];
+
+export interface WearItemReadingEntry {
+  date: string; // YYYY-MM-DD
+  odometer: number; // km (vehicle odometer or cumulative trailer towed km)
+  value: number;
+  expenseId?: string;
+  notes?: string;
+}
+
+export interface WearItem {
+  id: string;
+  householdId?: string;
+  vehicleId: string;
+  name: string;
+  category: string; // e.g. 'brakes', 'trailer_brakes', 'consumable'
+  position: string; // e.g. 'Front', 'Rear', 'All', 'FL', 'FR', 'RL', 'RR'
+  unit: WearMeasurementUnit;
+  startingValue: number;
+  minThreshold: number;
+  installedDate?: string; // YYYY-MM-DD
+  installedOdometer?: number;
+  readingsJson: string; // JSON-encoded WearItemReadingEntry[]
+  isActive: boolean;
+  version?: number;
+  deletedAt?: string | null;
+  syncStatus: SyncStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WearItemDraft = Omit<
+  WearItem,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
+>;
+
+// --- Wave 2: DIY Parts & Supplies Shelf ---
+export type PartCategory =
+  | 'filters'
+  | 'fluids'
+  | 'brakes'
+  | 'wipers_bulbs'
+  | 'belts_hoses'
+  | 'electrical'
+  | 'trailer'
+  | 'hardware'
+  | 'other';
+
+export const PART_CATEGORIES: ReadonlyArray<{ id: PartCategory; label: string }> = [
+  { id: 'filters', label: 'Filters (Oil / Air / Cabin)' },
+  { id: 'fluids', label: 'Oil & Fluids' },
+  { id: 'brakes', label: 'Brakes & Hardware' },
+  { id: 'wipers_bulbs', label: 'Wipers & Bulbs' },
+  { id: 'belts_hoses', label: 'Belts & Hoses' },
+  { id: 'electrical', label: 'Fuses, Bulbs & Electrical' },
+  { id: 'trailer', label: 'Trailer & Camper Supplies' },
+  { id: 'hardware', label: 'Fasteners, Seals & Shop' },
+  { id: 'other', label: 'Other' },
+];
+
+export const PART_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(
+  PART_CATEGORIES.map((c) => [c.id, c.label])
+);
+
+export interface PartInventoryItem {
+  id: string;
+  householdId?: string;
+  vehicleId?: string | null; // null/undefined = Universal garage stock
+  name: string;
+  partNumber: string;
+  category: string;
+  quantityOnHand: number;
+  unitCost?: number | null;
+  currency: CurrencyCode;
+  vendor: string;
+  notes: string;
+  version?: number;
+  deletedAt?: string | null;
+  syncStatus: SyncStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PartInventoryDraft = Omit<
+  PartInventoryItem,
+  'id' | 'householdId' | 'syncStatus' | 'createdAt' | 'updatedAt' | 'version' | 'deletedAt'
+>;
+
 

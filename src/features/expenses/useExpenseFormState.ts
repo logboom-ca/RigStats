@@ -30,8 +30,10 @@ import {
   extractPositionsFromText,
   getDefaultSubCategoryForType,
   normalizeWheelPositions,
+  parseMaintenanceSubCategory,
   resolveNonFuelSubCategory,
 } from '../../data/expenseTaxonomy';
+import { appendPartsUsedToNotes, applyPartInventoryDeductions } from '../../domain/parts';
 import {
   NORTH_AMERICAN_FUEL_BRANDS,
   US_GALLON_TO_LITRES,
@@ -110,8 +112,13 @@ export function useExpenseFormState({
     tireEvents,
     maintenancePlans,
     vehicleIssues,
+    wearItems,
+    partsInventory,
     addExpense,
     editExpense,
+    appendWearReading,
+    resetWearItemToNew,
+    deductPartsForMaintenance,
     scanReceipt,
     getEntityAttachments,
   } = useRecords();
@@ -301,6 +308,11 @@ export function useExpenseFormState({
           initialExpense.warrantyExpires)
     )
   );
+  const [showWearMeasurements, setShowWearMeasurements] = useState<boolean>(false);
+  const [wearReadingInputs, setWearReadingInputs] = useState<Record<string, string>>({});
+  const [resetWearItemIds, setResetWearItemIds] = useState<string[]>([]);
+  const [showPartsShelfPicker, setShowPartsShelfPicker] = useState<boolean>(false);
+  const [selectedShelfParts, setSelectedShelfParts] = useState<Record<string, number>>({});
   const [vendor, setVendor] = useState<string>(initialExpense?.vendor || '');
   const [brand, setBrand] = useState<string>(initialExpense?.brand || '');
   const [latitude, setLatitude] = useState<string>(
@@ -802,6 +814,79 @@ export function useExpenseFormState({
     [vehicleIssues, vehicleId, selectedIssueIds]
   );
 
+  const activeWearItemsForVehicle = useMemo(
+    () => wearItems.filter((w) => w.vehicleId === vehicleId && w.isActive),
+    [wearItems, vehicleId]
+  );
+
+  const parsedMaintTaxonomy = useMemo(
+    () => (type === 'maintenance' ? parseMaintenanceSubCategory(subCategory, positions) : null),
+    [type, subCategory, positions]
+  );
+
+  const showWearCheckInSection = useMemo(() => {
+    if (type !== 'maintenance' || activeWearItemsForVehicle.length === 0 || !parsedMaintTaxonomy) {
+      return false;
+    }
+    return (
+      parsedMaintTaxonomy.systemLabel === 'Brakes' ||
+      parsedMaintTaxonomy.systemLabel === 'Scheduled Service & Inspection'
+    );
+  }, [type, activeWearItemsForVehicle.length, parsedMaintTaxonomy]);
+
+  const resettableWearItems = useMemo(() => {
+    if (type !== 'maintenance' || !parsedMaintTaxonomy) return [];
+    if (parsedMaintTaxonomy.systemLabel !== 'Brakes') return [];
+    const isPads = parsedMaintTaxonomy.componentLabel === 'Brake Pads';
+    const isTrailerBrakes =
+      parsedMaintTaxonomy.componentLabel === 'Trailer Electric Brakes / Magnets';
+    if (!isPads && !isTrailerBrakes) return [];
+
+    const brakeItems = activeWearItemsForVehicle.filter(
+      (w) => w.category === 'brakes' || w.category === 'trailer_brakes'
+    );
+    if (brakeItems.length === 0) return [];
+    if (isTrailerBrakes) return brakeItems;
+
+    if (positions.length > 0) {
+      const hasFront = positions.some((p) => p === 'FL' || p === 'FR');
+      const hasRear = positions.some((p) => p === 'RL' || p === 'RR');
+      if (hasFront && !hasRear) {
+        const frontMatches = brakeItems.filter((w) =>
+          /front|fl|fr|all/i.test(`${w.position} ${w.name}`)
+        );
+        if (frontMatches.length > 0) return frontMatches;
+      } else if (hasRear && !hasFront) {
+        const rearMatches = brakeItems.filter((w) =>
+          /rear|rl|rr|all/i.test(`${w.position} ${w.name}`)
+        );
+        if (rearMatches.length > 0) return rearMatches;
+      }
+    }
+    return brakeItems;
+  }, [type, parsedMaintTaxonomy, activeWearItemsForVehicle, positions]);
+
+  const availableShelfParts = useMemo(
+    () =>
+      partsInventory
+        .filter((p) => p.quantityOnHand > 0 && (!p.vehicleId || p.vehicleId === vehicleId))
+        .sort((a, b) => {
+          const aOwn = a.vehicleId === vehicleId ? 0 : 1;
+          const bOwn = b.vehicleId === vehicleId ? 0 : 1;
+          if (aOwn !== bOwn) return aOwn - bOwn;
+          return a.name.localeCompare(b.name);
+        }),
+    [partsInventory, vehicleId]
+  );
+
+  // Clear vehicle-scoped wear & shelf selections when vehicle changes on a fresh entry
+  useEffect(() => {
+    if (initialExpense) return;
+    setWearReadingInputs({});
+    setResetWearItemIds([]);
+    setSelectedShelfParts({});
+  }, [vehicleId, initialExpense]);
+
   const existingAttachmentCount = useMemo(
     () => (initialExpense ? getEntityAttachments('expense', initialExpense.id).length : 0),
     [initialExpense, getEntityAttachments]
@@ -1017,6 +1102,11 @@ export function useExpenseFormState({
 
       // Reset corner positions and split items cleanly on category switch
       setPositions([]);
+      if (nextType !== 'maintenance') {
+        setWearReadingInputs({});
+        setResetWearItemIds([]);
+        setSelectedShelfParts({});
+      }
       if (nextType === 'fuel' || nextType === 'insurance') {
         setSplitEnabled(false);
       }
@@ -1595,6 +1685,24 @@ export function useExpenseFormState({
     }
     const finalPlanIds = Array.from(mergedPlanIds);
 
+    const partsSelections =
+      !initialExpense && type === 'maintenance'
+        ? Object.entries(selectedShelfParts)
+            .filter(([, qty]) => Number.isFinite(qty) && qty > 0)
+            .map(([partId, quantity]) => ({ partId, quantity }))
+        : [];
+
+    let finalNotes = notes.trim();
+    if (partsSelections.length > 0) {
+      const preview = applyPartInventoryDeductions(partsInventory, partsSelections, {
+        now: new Date().toISOString(),
+        syncStatus: 'pending',
+      });
+      if (preview.summaryLines.length > 0) {
+        finalNotes = appendPartsUsedToNotes(finalNotes, preview.summaryLines);
+      }
+    }
+
     const draft: ExpenseDraft = {
       vehicleId,
       date,
@@ -1615,7 +1723,7 @@ export function useExpenseFormState({
       ...(brand.trim() ? { brand: brand.trim().slice(0, 60) } : {}),
       ...(parsedLat !== undefined ? { latitude: Number(parsedLat.toFixed(6)) } : {}),
       ...(parsedLon !== undefined ? { longitude: Number(parsedLon.toFixed(6)) } : {}),
-      notes: notes.trim(),
+      notes: finalNotes,
       submittedBy: initialExpense?.submittedBy || driverDisplayName,
       ...((type === 'fuel' || type === 'operating') && tripId ? { tripId } : {}),
       ...(type === 'fuel'
@@ -1697,6 +1805,7 @@ export function useExpenseFormState({
       const attachedFiles = manualAttachments.map((a) => a.file);
       const issuesToResolve =
         type === 'maintenance' && selectedIssueIds.length > 0 ? selectedIssueIds : undefined;
+      let savedExpenseId: string;
       if (initialExpense) {
         await editExpense(
           initialExpense.id,
@@ -1704,12 +1813,61 @@ export function useExpenseFormState({
           attachedFiles.length > 0 ? attachedFiles : null,
           issuesToResolve
         );
+        savedExpenseId = initialExpense.id;
       } else {
-        await addExpense(
+        savedExpenseId = await addExpense(
           draft,
           attachedFiles.length > 0 ? attachedFiles : null,
           issuesToResolve
         );
+      }
+
+      // Wave 2: Post-save DIY parts deduction & brake/consumable wear check-ins/resets
+      if (type === 'maintenance') {
+        if (partsSelections.length > 0) {
+          await deductPartsForMaintenance(partsSelections);
+        }
+
+        const effectiveWearOdo =
+          Math.round(parsedOdo) > 0
+            ? Math.round(parsedOdo)
+            : isTrailerAsset
+            ? trailerTowedOdometer
+            : latestOdoHint;
+        const resetSet = new Set(resetWearItemIds);
+        for (const wearId of resetSet) {
+          await resetWearItemToNew(
+            wearId,
+            {
+              date,
+              odometer: effectiveWearOdo,
+              expenseId: savedExpenseId,
+              notes: subCategory || 'Replaced',
+            },
+            { silent: true }
+          );
+        }
+        for (const [wearId, rawVal] of Object.entries(wearReadingInputs)) {
+          if (resetSet.has(wearId)) continue;
+          const trimmedVal = rawVal.trim();
+          if (!trimmedVal) continue;
+          const parsedVal = parseFloat(trimmedVal);
+          if (Number.isFinite(parsedVal) && parsedVal >= 0) {
+            await appendWearReading(
+              wearId,
+              {
+                date,
+                odometer: effectiveWearOdo,
+                value: parsedVal,
+                expenseId: savedExpenseId,
+              },
+              { silent: true }
+            );
+          }
+        }
+      }
+
+      if (!initialExpense) {
         setHasUnsavedFormChanges(false);
         setDate(getLocalDateString());
         setTime(getLocalTimeString());
@@ -1743,6 +1901,11 @@ export function useExpenseFormState({
         setNextDueDate('');
         setWarrantyExpires('');
         setShowIntervalSection(false);
+        setShowWearMeasurements(false);
+        setWearReadingInputs({});
+        setResetWearItemIds([]);
+        setShowPartsShelfPicker(false);
+        setSelectedShelfParts({});
         setTripTouchedByUser(false);
         setTripId(activeTripForVehicle?.id || '');
         setManualAttachments((prev) => {
@@ -1877,6 +2040,20 @@ export function useExpenseFormState({
     setWarrantyExpires,
     showIntervalSection,
     setShowIntervalSection,
+    activeWearItemsForVehicle,
+    showWearCheckInSection,
+    resettableWearItems,
+    showWearMeasurements,
+    setShowWearMeasurements,
+    wearReadingInputs,
+    setWearReadingInputs,
+    resetWearItemIds,
+    setResetWearItemIds,
+    availableShelfParts,
+    showPartsShelfPicker,
+    setShowPartsShelfPicker,
+    selectedShelfParts,
+    setSelectedShelfParts,
     vendor,
     setVendor,
     brand,

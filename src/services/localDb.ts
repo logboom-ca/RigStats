@@ -4,6 +4,7 @@ import type {
   ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
+  PartInventoryItem,
   PendingAttachmentBlob,
   PendingDelete,
   PendingReceiptBlob,
@@ -12,10 +13,11 @@ import type {
   Trip,
   Vehicle,
   VehicleIssue,
+  WearItem,
 } from '../types';
 
 const DB_NAME = 'rigstats_offline_v1';
-const DB_VERSION = 11;
+const DB_VERSION = 12;
 export const CURRENT_SYNC_SCHEMA_VERSION = DB_VERSION;
 
 export interface SyncWatermark {
@@ -41,6 +43,8 @@ const STORES = {
   vehicleIssues: 'vehicleIssues',
   checklistTemplates: 'checklistTemplates',
   checklistRuns: 'checklistRuns',
+  wearItems: 'wearItems',
+  partsInventory: 'partsInventory',
   attachments: 'attachments',
   receiptBlobs: 'receiptBlobs',
   pendingAttachmentBlobs: 'pendingAttachmentBlobs',
@@ -126,6 +130,17 @@ function openDb(): Promise<IDBDatabase> {
       ensureIndex(checklistRunsStore, 'vehicleId', 'vehicleId');
       ensureIndex(checklistRunsStore, 'templateId', 'templateId');
       ensureIndex(checklistRunsStore, 'status', 'status');
+
+      const wearItemsStore = db.objectStoreNames.contains(STORES.wearItems)
+        ? tx!.objectStore(STORES.wearItems)
+        : db.createObjectStore(STORES.wearItems, { keyPath: 'id' });
+      ensureIndex(wearItemsStore, 'vehicleId', 'vehicleId');
+
+      const partsInventoryStore = db.objectStoreNames.contains(STORES.partsInventory)
+        ? tx!.objectStore(STORES.partsInventory)
+        : db.createObjectStore(STORES.partsInventory, { keyPath: 'id' });
+      ensureIndex(partsInventoryStore, 'vehicleId', 'vehicleId');
+      ensureIndex(partsInventoryStore, 'category', 'category');
 
       const attachmentsStore = db.objectStoreNames.contains(STORES.attachments)
         ? tx!.objectStore(STORES.attachments)
@@ -387,6 +402,30 @@ export async function deleteChecklistRunsForTemplateLocal(templateId: string): P
     for (const run of allRuns) {
       if (run.templateId === templateId) {
         runStore.delete(run.id);
+      }
+    }
+  });
+}
+
+export async function deleteWearItemsForVehicleLocal(vehicleId: string): Promise<void> {
+  await runTx(STORES.wearItems, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.wearItems);
+    const all = (await requestToPromise(store.getAll())) as WearItem[];
+    for (const item of all) {
+      if (item.vehicleId === vehicleId) {
+        store.delete(item.id);
+      }
+    }
+  });
+}
+
+export async function unbindPartsForVehicleLocal(vehicleId: string): Promise<void> {
+  await runTx(STORES.partsInventory, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.partsInventory);
+    const all = (await requestToPromise(store.getAll())) as PartInventoryItem[];
+    for (const part of all) {
+      if (part.vehicleId === vehicleId) {
+        store.put({ ...part, vehicleId: null });
       }
     }
   });
@@ -713,6 +752,60 @@ export async function deleteChecklistRunLocal(id: string): Promise<void> {
   );
 }
 
+// --- Wear Items (Brakes & Consumables) ---
+export async function getAllWearItemsLocal(): Promise<WearItem[]> {
+  return runTx<WearItem[]>(STORES.wearItems, 'readonly', (tx) =>
+    tx.objectStore(STORES.wearItems).getAll()
+  );
+}
+
+export async function putWearItemLocal(item: WearItem): Promise<void> {
+  await runTx(STORES.wearItems, 'readwrite', (tx) =>
+    tx.objectStore(STORES.wearItems).put(item)
+  );
+}
+
+export async function putWearItemsBulkLocal(list: WearItem[]): Promise<void> {
+  if (list.length === 0) return;
+  await runTx(STORES.wearItems, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.wearItems);
+    for (const item of list) store.put(item);
+  });
+}
+
+export async function deleteWearItemLocal(id: string): Promise<void> {
+  await runTx(STORES.wearItems, 'readwrite', (tx) =>
+    tx.objectStore(STORES.wearItems).delete(id)
+  );
+}
+
+// --- DIY Parts & Supplies Shelf ---
+export async function getAllPartsInventoryLocal(): Promise<PartInventoryItem[]> {
+  return runTx<PartInventoryItem[]>(STORES.partsInventory, 'readonly', (tx) =>
+    tx.objectStore(STORES.partsInventory).getAll()
+  );
+}
+
+export async function putPartInventoryLocal(part: PartInventoryItem): Promise<void> {
+  await runTx(STORES.partsInventory, 'readwrite', (tx) =>
+    tx.objectStore(STORES.partsInventory).put(part)
+  );
+}
+
+export async function putPartsInventoryBulkLocal(list: PartInventoryItem[]): Promise<void> {
+  if (list.length === 0) return;
+  await runTx(STORES.partsInventory, 'readwrite', async (tx) => {
+    const store = tx.objectStore(STORES.partsInventory);
+    for (const part of list) store.put(part);
+  });
+}
+
+export async function deletePartInventoryLocal(id: string): Promise<void> {
+  await runTx(STORES.partsInventory, 'readwrite', (tx) =>
+    tx.objectStore(STORES.partsInventory).delete(id)
+  );
+}
+
 // --- Sorting helpers ---
 export function sortExpensesDesc(list: Expense[]): Expense[] {
   return [...list].sort((a, b) => {
@@ -790,4 +883,22 @@ export function sortChecklistRunsDesc(list: ChecklistRun[]): ChecklistRun[] {
     return cmp !== 0 ? cmp : b.updatedAt.localeCompare(a.updatedAt);
   });
 }
+
+export function sortWearItems(list: WearItem[]): WearItem[] {
+  return [...list].sort((a, b) => {
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    const nameCmp = a.name.localeCompare(b.name);
+    if (nameCmp !== 0) return nameCmp;
+    return (b.installedDate || b.createdAt).localeCompare(a.installedDate || a.createdAt);
+  });
+}
+
+export function sortPartsInventory(list: PartInventoryItem[]): PartInventoryItem[] {
+  return [...list].sort((a, b) => {
+    const catCmp = a.category.localeCompare(b.category);
+    if (catCmp !== 0) return catCmp;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 

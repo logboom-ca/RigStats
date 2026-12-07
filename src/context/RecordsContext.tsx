@@ -25,6 +25,11 @@ import {
   type MaintenanceContextValue,
 } from './records/MaintenanceContext';
 import {
+  PartsInventoryProvider,
+  usePartsInventory,
+  type PartsInventoryContextValue,
+} from './records/PartsInventoryContext';
+import {
   RecordsBridgeProvider,
   useRecordsBackup,
   type RecordsBackupContextValue,
@@ -39,6 +44,11 @@ import {
   useTrips,
   type TripsContextValue,
 } from './records/TripsContext';
+import {
+  WearItemsProvider,
+  useWearItems,
+  type WearItemsContextValue,
+} from './records/WearItemsContext';
 
 export type {
   AttachmentsContextValue,
@@ -46,9 +56,11 @@ export type {
   ExpensesContextValue,
   IssuesContextValue,
   MaintenanceContextValue,
+  PartsInventoryContextValue,
   RecordsBackupContextValue,
   TiresContextValue,
   TripsContextValue,
+  WearItemsContextValue,
 };
 
 export {
@@ -57,9 +69,11 @@ export {
   useExpenses,
   useIssues,
   useMaintenance,
+  usePartsInventory,
   useRecordsBackup,
   useTires,
   useTrips,
+  useWearItems,
 };
 
 export type RecordsContextValue = AttachmentsContextValue &
@@ -69,6 +83,8 @@ export type RecordsContextValue = AttachmentsContextValue &
   MaintenanceContextValue &
   IssuesContextValue &
   ChecklistsContextValue &
+  WearItemsContextValue &
+  PartsInventoryContextValue &
   RecordsBackupContextValue;
 
 /**
@@ -83,9 +99,13 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
         <TiresProvider>
           <IssuesProvider>
             <ChecklistsProvider>
-              <TripsProvider>
-                <ExpensesProvider>{children}</ExpensesProvider>
-              </TripsProvider>
+              <WearItemsProvider>
+                <PartsInventoryProvider>
+                  <TripsProvider>
+                    <ExpensesProvider>{children}</ExpensesProvider>
+                  </TripsProvider>
+                </PartsInventoryProvider>
+              </WearItemsProvider>
             </ChecklistsProvider>
           </IssuesProvider>
         </TiresProvider>
@@ -97,8 +117,8 @@ export const RecordsProvider: React.FC<{ children: React.ReactNode }> = ({ child
 /**
  * Backward-compatible facade combining all entity-scoped record contexts.
  * Prefer granular hooks (`useExpenses`, `useTrips`, `useTires`, `useMaintenance`,
- * `useIssues`, `useChecklists`, `useAttachments`, `useRecordsBackup`) in new or
- * performance-sensitive views.
+ * `useIssues`, `useChecklists`, `useWearItems`, `usePartsInventory`, `useAttachments`,
+ * `useRecordsBackup`) in new or performance-sensitive views.
  */
 export function useRecords(): RecordsContextValue {
   const attachmentsCtx = useAttachments();
@@ -108,6 +128,8 @@ export function useRecords(): RecordsContextValue {
   const maintenanceCtx = useMaintenance();
   const issuesCtx = useIssues();
   const checklistsCtx = useChecklists();
+  const wearItemsCtx = useWearItems();
+  const partsInventoryCtx = usePartsInventory();
   const backupCtx = useRecordsBackup();
 
   return useMemo<RecordsContextValue>(
@@ -119,6 +141,8 @@ export function useRecords(): RecordsContextValue {
       ...maintenanceCtx,
       ...issuesCtx,
       ...checklistsCtx,
+      ...wearItemsCtx,
+      ...partsInventoryCtx,
       ...backupCtx,
     }),
     [
@@ -129,6 +153,8 @@ export function useRecords(): RecordsContextValue {
       maintenanceCtx,
       issuesCtx,
       checklistsCtx,
+      wearItemsCtx,
+      partsInventoryCtx,
       backupCtx,
     ]
   );

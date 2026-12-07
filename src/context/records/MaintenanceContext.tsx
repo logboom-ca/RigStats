@@ -77,6 +77,7 @@ export const MaintenanceProvider: React.FC<{ children: React.ReactNode }> = ({ c
           lastDoneDate: expense.date || item.lastDoneDate,
           overrideNextDueOdometer: undefined,
           overrideNextDueDate: undefined,
+          snoozedUntil: undefined,
           updatedAt: now,
           syncStatus: mode === 'demo' ? 'synced' : 'pending',
         };
@@ -164,6 +165,9 @@ export const MaintenanceProvider: React.FC<{ children: React.ReactNode }> = ({ c
         updatedAt: now,
         syncStatus: mode === 'demo' ? 'synced' : 'pending',
       };
+      if ('snoozedUntil' in draft && !draft.snoozedUntil) {
+        delete merged.snoozedUntil;
+      }
       const updated: MaintenancePlanItem = {
         ...merged,
         triggerMode: resolveMaintenanceTriggerMode(merged),

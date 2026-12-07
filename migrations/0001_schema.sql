@@ -166,7 +166,8 @@ CREATE TABLE IF NOT EXISTS maintenance_plans (
   version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   deleted_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  snoozed_until TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_maintenance_plans_household_active
@@ -198,7 +199,10 @@ CREATE TABLE IF NOT EXISTS tire_sets (
   version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   deleted_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  starting_tread_depth REAL,
+  min_tread_depth REAL,
+  tread_unit TEXT NOT NULL DEFAULT 'mm' CHECK (tread_unit IN ('mm', '32nds'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_tire_sets_household_active
@@ -252,7 +256,8 @@ CREATE TABLE IF NOT EXISTS checklist_templates (
   version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
   deleted_at TEXT,
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  snoozed_until TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_checklist_templates_household_active
@@ -339,3 +344,53 @@ CREATE INDEX IF NOT EXISTS idx_attachments_household_active
   ON attachments (household_id, deleted_at, entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_household_created
   ON attachments (household_id, created_at);
+
+-- 13. Wear Items (Brakes & Consumables Wear Tracker)
+CREATE TABLE IF NOT EXISTS wear_items (
+  id TEXT PRIMARY KEY NOT NULL,
+  household_id TEXT NOT NULL,
+  vehicle_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'brakes',
+  position TEXT NOT NULL DEFAULT 'All',
+  unit TEXT NOT NULL DEFAULT 'mm' CHECK (unit IN ('mm', '32nds', '%')),
+  starting_value REAL NOT NULL,
+  min_threshold REAL NOT NULL,
+  installed_date TEXT,
+  installed_odometer INTEGER,
+  readings_json TEXT NOT NULL DEFAULT '[]',
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  version INTEGER NOT NULL DEFAULT 1,
+  deleted_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (vehicle_id) REFERENCES vehicles(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_wear_items_household_updated
+  ON wear_items(household_id, updated_at);
+
+-- 14. DIY Parts & Supplies Shelf
+CREATE TABLE IF NOT EXISTS parts_inventory (
+  id TEXT PRIMARY KEY NOT NULL,
+  household_id TEXT NOT NULL,
+  vehicle_id TEXT,
+  name TEXT NOT NULL,
+  part_number TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'filters',
+  quantity_on_hand REAL NOT NULL DEFAULT 0,
+  unit_cost REAL,
+  currency TEXT NOT NULL DEFAULT 'CAD',
+  vendor TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  deleted_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_parts_inventory_household_updated
+  ON parts_inventory(household_id, updated_at);
+

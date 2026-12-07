@@ -449,6 +449,21 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
           onRemoveLineItem={state.handleRemoveLineItem}
           autoSumTotal={state.lineItemsAutoSumTotal}
           onSyncTotalToSum={state.handleSyncTotalToLineItemsSum}
+          isEditing={Boolean(initialExpense)}
+          activeWearItemsForVehicle={state.activeWearItemsForVehicle}
+          showWearCheckInSection={state.showWearCheckInSection}
+          resettableWearItems={state.resettableWearItems}
+          showWearMeasurements={state.showWearMeasurements}
+          setShowWearMeasurements={state.setShowWearMeasurements}
+          wearReadingInputs={state.wearReadingInputs}
+          setWearReadingInputs={state.setWearReadingInputs}
+          resetWearItemIds={state.resetWearItemIds}
+          setResetWearItemIds={state.setResetWearItemIds}
+          availableShelfParts={state.availableShelfParts}
+          showPartsShelfPicker={state.showPartsShelfPicker}
+          setShowPartsShelfPicker={state.setShowPartsShelfPicker}
+          selectedShelfParts={state.selectedShelfParts}
+          setSelectedShelfParts={state.setSelectedShelfParts}
         />
       )}
 

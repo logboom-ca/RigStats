@@ -234,6 +234,8 @@ function makeFullV2Bundle(): HouseholdDataBundle {
         syncStatus: 'synced',
       },
     ],
+    wearItems: [],
+    partsInventory: [],
   };
 }
 
@@ -269,6 +271,8 @@ describe('backupService — v2 round-trip & legacy v1 migration', () => {
       checklistTemplates: 1,
       checklistRuns: 1,
       attachments: 1,
+      wearItems: 0,
+      partsInventory: 0,
     });
 
     // Re-targeted household & syncStatus
@@ -415,6 +419,8 @@ describe('backupService — v2 round-trip & legacy v1 migration', () => {
       checklistTemplates: [],
       checklistRuns: [],
       attachments: [],
+      wearItems: [],
+      partsInventory: [],
     };
     const merged = mergeBundlesById(b1, b2);
     expect(merged.vehicles).toHaveLength(2);

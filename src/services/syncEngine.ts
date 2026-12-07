@@ -45,6 +45,7 @@ import {
   deleteChecklistTemplateLocal,
   deleteExpenseLocal,
   deleteMaintenancePlanLocal,
+  deletePartInventoryLocal,
   deletePendingAttachmentBlobLocal,
   deleteReceiptBlobLocal,
   deleteTireEventLocal,
@@ -53,11 +54,14 @@ import {
   deleteVehicleIssueLocal,
   deleteVehicleIssuesForVehicleLocal,
   deleteVehicleLocal,
+  deleteWearItemLocal,
+  deleteWearItemsForVehicleLocal,
   getAllAttachmentsLocal,
   getAllChecklistRunsLocal,
   getAllChecklistTemplatesLocal,
   getAllExpensesLocal,
   getAllMaintenancePlansLocal,
+  getAllPartsInventoryLocal,
   getAllPendingAttachmentBlobsLocal,
   getAllPendingDeletesLocal,
   getAllReceiptBlobsLocal,
@@ -66,6 +70,7 @@ import {
   getAllTripsLocal,
   getAllVehicleIssuesLocal,
   getAllVehiclesLocal,
+  getAllWearItemsLocal,
   getSyncWatermarkLocal,
   putAttachmentLocal,
   putAttachmentsBulkLocal,
@@ -77,6 +82,8 @@ import {
   putExpensesBulkLocal,
   putMaintenancePlanLocal,
   putMaintenancePlansBulkLocal,
+  putPartInventoryLocal,
+  putPartsInventoryBulkLocal,
   putTireEventLocal,
   putTireEventsBulkLocal,
   putTireSetLocal,
@@ -87,16 +94,21 @@ import {
   putVehicleIssuesBulkLocal,
   putVehicleLocal,
   putVehiclesBulkLocal,
+  putWearItemLocal,
+  putWearItemsBulkLocal,
   removePendingDeleteLocal,
   setSyncWatermarkLocal,
   sortChecklistRunsDesc,
   sortChecklistTemplates,
   sortExpensesDesc,
   sortMaintenancePlans,
+  sortPartsInventory,
   sortTireEventsDesc,
   sortTripsDesc,
   sortVehicleIssuesDesc,
+  sortWearItems,
   unbindChecklistTemplatesForVehicleLocal,
+  unbindPartsForVehicleLocal,
   type SyncWatermark,
 } from './localDb';
 import type {
@@ -105,12 +117,14 @@ import type {
   ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
+  PartInventoryItem,
   SyncConflict,
   TireEvent,
   TireSet,
   Trip,
   Vehicle,
   VehicleIssue,
+  WearItem,
 } from '../types';
 
 export const BATCH_CHUNK_SIZE = 50;
@@ -126,6 +140,8 @@ export interface HydratedLocalSnapshot {
   vehicleIssues: VehicleIssue[];
   checklistTemplates: ChecklistTemplate[];
   checklistRuns: ChecklistRun[];
+  wearItems: WearItem[];
+  partsInventory: PartInventoryItem[];
   attachments: Attachment[];
   pendingCount: number;
 }
@@ -198,6 +214,14 @@ export interface SyncLocalDeps {
   putChecklistRunLocal: typeof putChecklistRunLocal;
   putChecklistRunsBulkLocal: typeof putChecklistRunsBulkLocal;
   deleteChecklistRunLocal: typeof deleteChecklistRunLocal;
+  getAllWearItemsLocal: typeof getAllWearItemsLocal;
+  putWearItemLocal: typeof putWearItemLocal;
+  putWearItemsBulkLocal: typeof putWearItemsBulkLocal;
+  deleteWearItemLocal: typeof deleteWearItemLocal;
+  getAllPartsInventoryLocal: typeof getAllPartsInventoryLocal;
+  putPartInventoryLocal: typeof putPartInventoryLocal;
+  putPartsInventoryBulkLocal: typeof putPartsInventoryBulkLocal;
+  deletePartInventoryLocal: typeof deletePartInventoryLocal;
   getAllAttachmentsLocal: typeof getAllAttachmentsLocal;
   putAttachmentLocal: typeof putAttachmentLocal;
   putAttachmentsBulkLocal: typeof putAttachmentsBulkLocal;
@@ -215,6 +239,8 @@ export interface SyncLocalDeps {
   deleteChecklistRunsForVehicleLocal: typeof deleteChecklistRunsForVehicleLocal;
   unbindChecklistTemplatesForVehicleLocal: typeof unbindChecklistTemplatesForVehicleLocal;
   deleteChecklistRunsForTemplateLocal: typeof deleteChecklistRunsForTemplateLocal;
+  deleteWearItemsForVehicleLocal: typeof deleteWearItemsForVehicleLocal;
+  unbindPartsForVehicleLocal: typeof unbindPartsForVehicleLocal;
   getSyncWatermarkLocal: typeof getSyncWatermarkLocal;
   setSyncWatermarkLocal: typeof setSyncWatermarkLocal;
 }
@@ -295,6 +321,14 @@ const DEFAULT_LOCAL_DEPS: SyncLocalDeps = {
   putChecklistRunLocal,
   putChecklistRunsBulkLocal,
   deleteChecklistRunLocal,
+  getAllWearItemsLocal,
+  putWearItemLocal,
+  putWearItemsBulkLocal,
+  deleteWearItemLocal,
+  getAllPartsInventoryLocal,
+  putPartInventoryLocal,
+  putPartsInventoryBulkLocal,
+  deletePartInventoryLocal,
   getAllAttachmentsLocal,
   putAttachmentLocal,
   putAttachmentsBulkLocal,
@@ -312,6 +346,8 @@ const DEFAULT_LOCAL_DEPS: SyncLocalDeps = {
   deleteChecklistRunsForVehicleLocal,
   unbindChecklistTemplatesForVehicleLocal,
   deleteChecklistRunsForTemplateLocal,
+  deleteWearItemsForVehicleLocal,
+  unbindPartsForVehicleLocal,
   getSyncWatermarkLocal,
   setSyncWatermarkLocal,
 };
@@ -430,6 +466,8 @@ export async function loadHydratedLocalSnapshot(
     localIssues,
     localChecklistTemplates,
     localChecklistRuns,
+    localWearItems,
+    localPartsInventory,
     localAttachments,
     localBlobs,
     localPendingAttBlobs,
@@ -444,6 +482,8 @@ export async function loadHydratedLocalSnapshot(
     local.getAllVehicleIssuesLocal(),
     local.getAllChecklistTemplatesLocal(),
     local.getAllChecklistRunsLocal(),
+    local.getAllWearItemsLocal(),
+    local.getAllPartsInventoryLocal(),
     local.getAllAttachmentsLocal(),
     local.getAllReceiptBlobsLocal(),
     local.getAllPendingAttachmentBlobsLocal(),
@@ -483,6 +523,8 @@ export async function loadHydratedLocalSnapshot(
     (t) => t.syncStatus === 'pending'
   ).length;
   const pendingRunCount = localChecklistRuns.filter((r) => r.syncStatus === 'pending').length;
+  const pendingWearItemCount = localWearItems.filter((w) => w.syncStatus === 'pending').length;
+  const pendingPartCount = localPartsInventory.filter((p) => p.syncStatus === 'pending').length;
   const pendingExpIds = new Set(
     hydratedExpenses.filter((e) => e.syncStatus === 'pending').map((e) => e.id)
   );
@@ -496,6 +538,8 @@ export async function loadHydratedLocalSnapshot(
     pendingIssueCount +
     pendingTemplateCount +
     pendingRunCount +
+    pendingWearItemCount +
+    pendingPartCount +
     pendingExpIds.size +
     extraBlobCount +
     localPendingAttBlobs.length +
@@ -511,6 +555,8 @@ export async function loadHydratedLocalSnapshot(
     vehicleIssues: sortVehicleIssuesDesc(localIssues),
     checklistTemplates: sortChecklistTemplates(localChecklistTemplates),
     checklistRuns: sortChecklistRunsDesc(localChecklistRuns),
+    wearItems: sortWearItems(localWearItems),
+    partsInventory: sortPartsInventory(localPartsInventory),
     attachments: hydratedAttachments,
     pendingCount,
   };
@@ -583,6 +629,8 @@ export async function executeSyncCycle(
       localIssues,
       localChecklistTemplates,
       localChecklistRuns,
+      localWearItems,
+      localPartsInventory,
     ] = await Promise.all([
       local.getAllPendingDeletesLocal(),
       local.getAllVehiclesLocal(),
@@ -594,6 +642,8 @@ export async function executeSyncCycle(
       local.getAllVehicleIssuesLocal(),
       local.getAllChecklistTemplatesLocal(),
       local.getAllChecklistRunsLocal(),
+      local.getAllWearItemsLocal(),
+      local.getAllPartsInventoryLocal(),
     ]);
 
     const pendingVehicles = localVehicles.filter((v) => v.syncStatus === 'pending');
@@ -605,6 +655,8 @@ export async function executeSyncCycle(
     const pendingTemplates = localChecklistTemplates.filter((t) => t.syncStatus === 'pending');
     const pendingRuns = localChecklistRuns.filter((r) => r.syncStatus === 'pending');
     const pendingIssues = localIssues.filter((i) => i.syncStatus === 'pending');
+    const pendingWearItems = localWearItems.filter((w) => w.syncStatus === 'pending');
+    const pendingParts = localPartsInventory.filter((p) => p.syncStatus === 'pending');
 
     const deletesByBucket: Partial<Record<SyncBatchBucketKey | 'attachments', string[]>> = {};
     const deleteKeyByBucketId = new Map<string, string>();
@@ -630,6 +682,10 @@ export async function executeSyncCycle(
           return 'checklistRuns';
         case 'vehicleIssue':
           return 'vehicleIssues';
+        case 'wearItem':
+          return 'wearItems';
+        case 'partInventory':
+          return 'partsInventory';
         case 'attachment':
           return 'attachments';
         default:
@@ -654,7 +710,9 @@ export async function executeSyncCycle(
       pendingTireEvents.length +
       pendingTemplates.length +
       pendingRuns.length +
-      pendingIssues.length;
+      pendingIssues.length +
+      pendingWearItems.length +
+      pendingParts.length;
 
     const batchPayload: SyncBatchPayload = {
       ...(updatedAfter ? { updatedAfter } : {}),
@@ -671,6 +729,8 @@ export async function executeSyncCycle(
               ...(pendingTemplates.length > 0 ? { checklistTemplates: pendingTemplates } : {}),
               ...(pendingRuns.length > 0 ? { checklistRuns: pendingRuns } : {}),
               ...(pendingIssues.length > 0 ? { vehicleIssues: pendingIssues } : {}),
+              ...(pendingWearItems.length > 0 ? { wearItems: pendingWearItems } : {}),
+              ...(pendingParts.length > 0 ? { partsInventory: pendingParts } : {}),
             },
             ...(pendingDeletes.length > 0 ? { deletes: deletesByBucket } : {}),
           }
@@ -688,6 +748,8 @@ export async function executeSyncCycle(
       pendingTemplates.length,
       pendingRuns.length,
       pendingIssues.length,
+      pendingWearItems.length,
+      pendingParts.length,
       pendingDeletes.length
     );
 
@@ -787,6 +849,18 @@ export async function executeSyncCycle(
             batchRes.updatedVersions.vehicleIssues,
             local.putVehicleIssuesBulkLocal
           ),
+          persistSynced(
+            pendingWearItems,
+            batchRes.synced.wearItems,
+            batchRes.updatedVersions.wearItems,
+            local.putWearItemsBulkLocal
+          ),
+          persistSynced(
+            pendingParts,
+            batchRes.synced.partsInventory,
+            batchRes.updatedVersions.partsInventory,
+            local.putPartsInventoryBulkLocal
+          ),
         ]);
 
         // Attach localRecord context to any returned conflicts for ConflictResolutionModal
@@ -808,6 +882,10 @@ export async function executeSyncCycle(
             `checklistTemplate:${tpl.id}`,
             tpl as unknown as Record<string, unknown>
           );
+        for (const w of pendingWearItems)
+          localRecordLookup.set(`wearItem:${w.id}`, w as unknown as Record<string, unknown>);
+        for (const pt of pendingParts)
+          localRecordLookup.set(`partInventory:${pt.id}`, pt as unknown as Record<string, unknown>);
         for (const run of pendingRuns)
           localRecordLookup.set(`checklistRun:${run.id}`, run as unknown as Record<string, unknown>);
         for (const iss of pendingIssues)
@@ -1236,6 +1314,8 @@ export async function executeSyncCycle(
         deletedIds: remoteChecklistsRes.deletedRunIds,
       },
       vehicleIssues: { records: remoteIssuesRes.records, deletedIds: remoteIssuesRes.deletedIds },
+      wearItems: { records: [], deletedIds: [] },
+      partsInventory: { records: [], deletedIds: [] },
       attachments: {
         records: remoteAttachmentsRes.records,
         deletedIds: remoteAttachmentsRes.deletedIds,
@@ -1278,6 +1358,8 @@ export async function executeSyncCycle(
     deletedTemplateIds: unifiedDeltas.checklistTemplates.deletedIds,
     deletedRunIds: unifiedDeltas.checklistRuns.deletedIds,
   };
+  const remoteWearItemsRes = unifiedDeltas.wearItems || { records: [], deletedIds: [] };
+  const remotePartsRes = unifiedDeltas.partsInventory || { records: [], deletedIds: [] };
   const remoteAttachmentsRes = unifiedDeltas.attachments;
 
   const [
@@ -1290,6 +1372,8 @@ export async function executeSyncCycle(
     afterIssues,
     afterChecklistTemplates,
     afterChecklistRuns,
+    afterWearItems,
+    afterPartsInventory,
     afterAttachments,
     remainingDeletes,
     remainingBlobs,
@@ -1304,6 +1388,8 @@ export async function executeSyncCycle(
     local.getAllVehicleIssuesLocal(),
     local.getAllChecklistTemplatesLocal(),
     local.getAllChecklistRunsLocal(),
+    local.getAllWearItemsLocal(),
+    local.getAllPartsInventoryLocal(),
     local.getAllAttachmentsLocal(),
     local.getAllPendingDeletesLocal(),
     local.getAllReceiptBlobsLocal(),
@@ -1323,6 +1409,8 @@ export async function executeSyncCycle(
     await local.deleteVehicleIssuesForVehicleLocal(vid);
     await local.deleteChecklistRunsForVehicleLocal(vid);
     await local.unbindChecklistTemplatesForVehicleLocal(vid);
+    await local.deleteWearItemsForVehicleLocal(vid);
+    await local.unbindPartsForVehicleLocal(vid);
     await local.deleteVehicleLocal(vid);
     if (localMatch) hadLocalChanges = true;
   }
@@ -1370,6 +1458,16 @@ export async function executeSyncCycle(
   for (const runId of remoteChecklistsRes.deletedRunIds) {
     if (afterChecklistRuns.some((r) => r.id === runId)) hadLocalChanges = true;
     await local.deleteChecklistRunLocal(runId);
+  }
+
+  for (const wid of remoteWearItemsRes.deletedIds) {
+    if (afterWearItems.some((w) => w.id === wid)) hadLocalChanges = true;
+    await local.deleteWearItemLocal(wid);
+  }
+
+  for (const partId of remotePartsRes.deletedIds) {
+    if (afterPartsInventory.some((p) => p.id === partId)) hadLocalChanges = true;
+    await local.deletePartInventoryLocal(partId);
   }
 
   for (const aid of remoteAttachmentsRes.deletedIds) {
@@ -1587,6 +1685,50 @@ export async function executeSyncCycle(
     hadLocalChanges = true;
   }
 
+  // Wear items (Brakes & Consumables)
+  const remoteWearItems = remoteWearItemsRes.records;
+  const remoteWearItemIds = new Set(remoteWearItems.map((w) => w.id));
+  const pendingWearIds = new Set(
+    afterWearItems.filter((w) => w.syncStatus === 'pending').map((w) => w.id)
+  );
+  if (isFullSync && usedAtomicBatchSync) {
+    for (const lw of afterWearItems) {
+      if (lw.syncStatus === 'synced' && !remoteWearItemIds.has(lw.id)) {
+        await local.deleteWearItemLocal(lw.id);
+        hadLocalChanges = true;
+      }
+    }
+  }
+  const wearItemsToWrite = remoteWearItems
+    .filter((rw) => !pendingWearIds.has(rw.id) && !deleteKeys.has(`wearItem:${rw.id}`))
+    .map((rw) => ({ ...rw, syncStatus: 'synced' as const }));
+  if (wearItemsToWrite.length > 0) {
+    await local.putWearItemsBulkLocal(wearItemsToWrite);
+    hadLocalChanges = true;
+  }
+
+  // DIY Parts & Supplies Shelf
+  const remoteParts = remotePartsRes.records;
+  const remotePartIds = new Set(remoteParts.map((p) => p.id));
+  const pendingPartIds = new Set(
+    afterPartsInventory.filter((p) => p.syncStatus === 'pending').map((p) => p.id)
+  );
+  if (isFullSync && usedAtomicBatchSync) {
+    for (const lp of afterPartsInventory) {
+      if (lp.syncStatus === 'synced' && !remotePartIds.has(lp.id)) {
+        await local.deletePartInventoryLocal(lp.id);
+        hadLocalChanges = true;
+      }
+    }
+  }
+  const partsToWrite = remoteParts
+    .filter((rp) => !pendingPartIds.has(rp.id) && !deleteKeys.has(`partInventory:${rp.id}`))
+    .map((rp) => ({ ...rp, syncStatus: 'synced' as const }));
+  if (partsToWrite.length > 0) {
+    await local.putPartsInventoryBulkLocal(partsToWrite);
+    hadLocalChanges = true;
+  }
+
   // Polymorphic attachments
   const remoteAttachments = remoteAttachmentsRes.records;
   const remoteAttIds = new Set(remoteAttachments.map((a) => a.id));
@@ -1704,6 +1846,16 @@ export async function resolveSyncConflictRecord(
         ...(serverRec as unknown as ChecklistRun),
         syncStatus: 'synced',
       });
+    } else if (conflict.entityType === 'wearItem') {
+      await local.putWearItemLocal({
+        ...(serverRec as unknown as WearItem),
+        syncStatus: 'synced',
+      });
+    } else if (conflict.entityType === 'partInventory') {
+      await local.putPartInventoryLocal({
+        ...(serverRec as unknown as PartInventoryItem),
+        syncStatus: 'synced',
+      });
     }
 
     const snapshot = await loadHydratedLocalSnapshot(local);
@@ -1806,6 +1958,30 @@ export async function resolveSyncConflictRecord(
     await local.putChecklistRunLocal({
       ...typed,
       version: res.updatedRunVersions[typed.id] ?? conflict.serverVersion + 1,
+      syncStatus: 'synced',
+    });
+  } else if (conflict.entityType === 'wearItem' && localRec && api.syncBatchRemote) {
+    const typed = localRec as WearItem;
+    const res = await api.syncBatchRemote(pin, {
+      includeDeltas: false,
+      changes: { wearItems: [typed] },
+      forceOverwriteIds: { wearItems: [conflict.id] },
+    });
+    await local.putWearItemLocal({
+      ...typed,
+      version: res.updatedVersions.wearItems[typed.id] ?? conflict.serverVersion + 1,
+      syncStatus: 'synced',
+    });
+  } else if (conflict.entityType === 'partInventory' && localRec && api.syncBatchRemote) {
+    const typed = localRec as PartInventoryItem;
+    const res = await api.syncBatchRemote(pin, {
+      includeDeltas: false,
+      changes: { partsInventory: [typed] },
+      forceOverwriteIds: { partsInventory: [conflict.id] },
+    });
+    await local.putPartInventoryLocal({
+      ...typed,
+      version: res.updatedVersions.partsInventory[typed.id] ?? conflict.serverVersion + 1,
       syncStatus: 'synced',
     });
   }

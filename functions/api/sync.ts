@@ -57,6 +57,8 @@ const VALID_ISSUE_CATEGORIES = new Set([
   'interior',
   'other',
 ]);
+const VALID_TREAD_UNITS = new Set(['mm', '32nds']);
+const VALID_WEAR_UNITS = new Set(['mm', '32nds', '%']);
 
 // --- DB Row Interfaces ---
 interface VehicleRow {
@@ -180,6 +182,7 @@ interface MaintenancePlanRow {
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
+  snoozed_until?: string | null;
 }
 
 interface TireSetRow {
@@ -206,6 +209,9 @@ interface TireSetRow {
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
+  starting_tread_depth?: number | null;
+  min_tread_depth?: number | null;
+  tread_unit?: string | null;
 }
 
 interface TireEventRow {
@@ -246,6 +252,7 @@ interface ChecklistTemplateRow {
   deleted_at: string | null;
   created_at: string;
   updated_at: string;
+  snoozed_until?: string | null;
 }
 
 interface ChecklistRunRow {
@@ -306,6 +313,44 @@ interface AttachmentRow {
   created_at: string;
 }
 
+interface WearItemRow {
+  id: string;
+  household_id: string;
+  vehicle_id: string;
+  name: string;
+  category: string;
+  position: string;
+  unit: string;
+  starting_value: number;
+  min_threshold: number;
+  installed_date: string | null;
+  installed_odometer: number | null;
+  readings_json: string;
+  is_active: number;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface PartInventoryRow {
+  id: string;
+  household_id: string;
+  vehicle_id: string | null;
+  name: string;
+  part_number: string;
+  category: string;
+  quantity_on_hand: number;
+  unit_cost: number | null;
+  currency: string;
+  vendor: string;
+  notes: string;
+  version: number;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 // --- Sanitizers & Row Mappers ---
 function parseOptionalIntRange(val: unknown, min: number, max: number): number | null {
   if (val === undefined || val === null || val === '') return null;
@@ -327,8 +372,52 @@ function parseOptionalPositiveInt(val: unknown, max: number): number | null {
 function parseOptionalTread(val: unknown): number | null {
   if (val === undefined || val === null || val === '') return null;
   const n = Number(val);
-  if (!Number.isFinite(n) || n < 0 || n > 30) return null;
-  return Number(n.toFixed(1));
+  if (!Number.isFinite(n) || n < 0 || n > 50) return null;
+  return Number(n.toFixed(2));
+}
+
+function parseOptionalIsoDate(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return ISO_DATE_RE.test(trimmed) ? trimmed : null;
+}
+
+function sanitizeWearReadingsJson(raw: unknown): string {
+  let list: unknown[] = [];
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      return '[]';
+    }
+  } else if (Array.isArray(raw)) {
+    list = raw;
+  }
+  const clean: Array<Record<string, unknown>> = [];
+  for (const entry of list.slice(0, 500)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const date = parseOptionalIsoDate(obj.date);
+    const odometer = Number(obj.odometer);
+    const value = Number(obj.value);
+    if (!date || !Number.isFinite(odometer) || odometer < 0 || !Number.isFinite(value) || value < 0) {
+      continue;
+    }
+    const item: Record<string, unknown> = {
+      date,
+      odometer: Math.round(odometer),
+      value: Number(value.toFixed(2)),
+    };
+    if (isValidId(obj.expenseId)) {
+      item.expenseId = obj.expenseId;
+    }
+    if (typeof obj.notes === 'string' && obj.notes.trim()) {
+      item.notes = obj.notes.trim().slice(0, 300);
+    }
+    clean.push(item);
+  }
+  return JSON.stringify(clean);
 }
 
 function parseClientVersion(raw: unknown): number {
@@ -847,6 +936,9 @@ function mapMaintenancePlanRow(row: MaintenancePlanRow) {
     notes: row.notes || '',
     isEnabled: Number(row.is_enabled) !== 0,
     sortOrder: Math.round(Number(row.sort_order) || 0),
+    ...(row.snoozed_until && ISO_DATE_RE.test(row.snoozed_until)
+      ? { snoozedUntil: row.snoozed_until }
+      : {}),
     version: Math.max(1, Math.round(Number(row.version) || 1)),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -878,6 +970,13 @@ function mapTireSetRow(row: TireSetRow) {
     ...(row.initial_tread_depth_mm !== null && row.initial_tread_depth_mm !== undefined
       ? { initialTreadDepthMm: Number(row.initial_tread_depth_mm) }
       : {}),
+    ...(row.starting_tread_depth !== null && row.starting_tread_depth !== undefined
+      ? { startingTreadDepth: Number(row.starting_tread_depth) }
+      : {}),
+    ...(row.min_tread_depth !== null && row.min_tread_depth !== undefined
+      ? { minTreadDepth: Number(row.min_tread_depth) }
+      : {}),
+    treadUnit: VALID_TREAD_UNITS.has(String(row.tread_unit)) ? String(row.tread_unit) : 'mm',
     ...(row.installed_date && ISO_DATE_RE.test(row.installed_date)
       ? { installedDate: row.installed_date }
       : {}),
@@ -952,6 +1051,9 @@ function mapTemplateRow(row: ChecklistTemplateRow) {
       : {}),
     itemsJson: row.items_json || '[]',
     isPreset: row.is_preset === 1,
+    ...(row.snoozed_until && ISO_DATE_RE.test(row.snoozed_until)
+      ? { snoozedUntil: row.snoozed_until }
+      : {}),
     version: Math.max(1, Math.round(Number(row.version) || 1)),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1038,6 +1140,54 @@ function mapAttachmentRow(row: AttachmentRow) {
   };
 }
 
+function mapWearItemRow(row: WearItemRow) {
+  return {
+    id: row.id,
+    householdId: row.household_id,
+    vehicleId: row.vehicle_id,
+    name: row.name,
+    category: row.category || 'brakes',
+    position: row.position || 'All',
+    unit: VALID_WEAR_UNITS.has(row.unit) ? row.unit : 'mm',
+    startingValue: Number(row.starting_value),
+    minThreshold: Number(row.min_threshold),
+    ...(row.installed_date && ISO_DATE_RE.test(row.installed_date)
+      ? { installedDate: row.installed_date }
+      : {}),
+    ...(row.installed_odometer !== null && row.installed_odometer !== undefined
+      ? { installedOdometer: Math.max(0, Math.round(Number(row.installed_odometer))) }
+      : {}),
+    readingsJson: row.readings_json || '[]',
+    isActive: Number(row.is_active) !== 0,
+    version: Math.max(1, Math.round(Number(row.version) || 1)),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    syncStatus: 'synced' as const,
+  };
+}
+
+function mapPartInventoryRow(row: PartInventoryRow) {
+  return {
+    id: row.id,
+    householdId: row.household_id,
+    ...(row.vehicle_id ? { vehicleId: row.vehicle_id } : { vehicleId: null }),
+    name: row.name,
+    partNumber: row.part_number || '',
+    category: row.category || 'filters',
+    quantityOnHand: Math.max(0, Number(row.quantity_on_hand) || 0),
+    ...(row.unit_cost !== null && row.unit_cost !== undefined
+      ? { unitCost: Number(row.unit_cost) }
+      : { unitCost: null }),
+    currency: VALID_CURRENCIES.has(row.currency) ? row.currency : 'CAD',
+    vendor: row.vendor || '',
+    notes: row.notes || '',
+    version: Math.max(1, Math.round(Number(row.version) || 1)),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    syncStatus: 'synced' as const,
+  };
+}
+
 const SELECT_EXPENSES_JOIN = `
   SELECT
     e.*,
@@ -1088,7 +1238,9 @@ type SyncBucketKey =
   | 'tireEvents'
   | 'checklistTemplates'
   | 'checklistRuns'
-  | 'vehicleIssues';
+  | 'vehicleIssues'
+  | 'wearItems'
+  | 'partsInventory';
 
 interface SyncRequestPayload extends Record<string, unknown> {
   updatedAfter?: string | null;
@@ -1173,6 +1325,8 @@ export const onRequestPost = withApiErrorHandling(
       'checklistTemplates',
       'checklistRuns',
       'vehicleIssues',
+      'wearItems',
+      'partsInventory',
     ];
 
     let totalMutations = 0;
@@ -1230,6 +1384,8 @@ export const onRequestPost = withApiErrorHandling(
       checklistTemplates: [],
       checklistRuns: [],
       vehicleIssues: [],
+      wearItems: [],
+      partsInventory: [],
     };
     const deleteIds: Record<SyncBucketKey | 'attachments', Set<string>> = {
       vehicles: asValidIdSet(deletes.vehicles),
@@ -1241,6 +1397,8 @@ export const onRequestPost = withApiErrorHandling(
       checklistTemplates: asValidIdSet(deletes.checklistTemplates),
       checklistRuns: asValidIdSet(deletes.checklistRuns),
       vehicleIssues: asValidIdSet(deletes.vehicleIssues),
+      wearItems: asValidIdSet(deletes.wearItems),
+      partsInventory: asValidIdSet(deletes.partsInventory),
       attachments: asValidIdSet(deletes.attachments),
     };
 
@@ -1286,6 +1444,8 @@ export const onRequestPost = withApiErrorHandling(
     const existingTemplates = new Map<string, ChecklistTemplateRow>();
     const existingRuns = new Map<string, ChecklistRunRow>();
     const existingIssues = new Map<string, VehicleIssueRow>();
+    const existingWearItems = new Map<string, WearItemRow>();
+    const existingParts = new Map<string, PartInventoryRow>();
 
     if (hasAnyMutation) {
       const [
@@ -1298,6 +1458,8 @@ export const onRequestPost = withApiErrorHandling(
         tplRes,
         runRes,
         issueRes,
+        wearRes,
+        partRes,
       ] = await Promise.all([
         bindValues(db.prepare('SELECT * FROM vehicles WHERE household_id = ?'), householdId).all<VehicleRow>(),
         bindValues(db.prepare('SELECT * FROM trips WHERE household_id = ?'), householdId).all<TripRow>(),
@@ -1320,6 +1482,14 @@ export const onRequestPost = withApiErrorHandling(
           db.prepare('SELECT * FROM vehicle_issues WHERE household_id = ?'),
           householdId
         ).all<VehicleIssueRow>(),
+        bindValues(
+          db.prepare('SELECT * FROM wear_items WHERE household_id = ?'),
+          householdId
+        ).all<WearItemRow>(),
+        bindValues(
+          db.prepare('SELECT * FROM parts_inventory WHERE household_id = ?'),
+          householdId
+        ).all<PartInventoryRow>(),
       ]);
 
       for (const r of vehRes.results || []) existingVehicles.set(r.id, r);
@@ -1331,6 +1501,8 @@ export const onRequestPost = withApiErrorHandling(
       for (const r of tplRes.results || []) existingTemplates.set(r.id, r);
       for (const r of runRes.results || []) existingRuns.set(r.id, r);
       for (const r of issueRes.results || []) existingIssues.set(r.id, r);
+      for (const r of wearRes.results || []) existingWearItems.set(r.id, r);
+      for (const r of partRes.results || []) existingParts.set(r.id, r);
     }
 
     const statements: D1PreparedStatement[] = [];
@@ -1346,6 +1518,8 @@ export const onRequestPost = withApiErrorHandling(
       checklistTemplates: [],
       checklistRuns: [],
       vehicleIssues: [],
+      wearItems: [],
+      partsInventory: [],
     };
     const deletedAck: Record<SyncBucketKey | 'attachments', string[]> = {
       vehicles: [],
@@ -1357,6 +1531,8 @@ export const onRequestPost = withApiErrorHandling(
       checklistTemplates: [],
       checklistRuns: [],
       vehicleIssues: [],
+      wearItems: [],
+      partsInventory: [],
       attachments: [],
     };
     const updatedVersions: Record<SyncBucketKey, Record<string, number>> = {
@@ -1369,6 +1545,8 @@ export const onRequestPost = withApiErrorHandling(
       checklistTemplates: {},
       checklistRuns: {},
       vehicleIssues: {},
+      wearItems: {},
+      partsInventory: {},
     };
 
     // --- PHASE A: Soft-Deletes (child -> parent order) ---
@@ -1384,6 +1562,36 @@ export const onRequestPost = withApiErrorHandling(
         )
       );
       deletedAck.attachments.push(aid);
+    }
+
+    for (const wid of deleteIds.wearItems) {
+      statements.push(
+        bindValues(
+          db.prepare(
+            'UPDATE wear_items SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
+          ),
+          now,
+          now,
+          wid,
+          householdId
+        )
+      );
+      deletedAck.wearItems.push(wid);
+    }
+
+    for (const pid of deleteIds.partsInventory) {
+      statements.push(
+        bindValues(
+          db.prepare(
+            'UPDATE parts_inventory SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE id = ? AND household_id = ?'
+          ),
+          now,
+          now,
+          pid,
+          householdId
+        )
+      );
+      deletedAck.partsInventory.push(pid);
     }
 
     for (const iid of deleteIds.vehicleIssues) {
@@ -1693,6 +1901,23 @@ export const onRequestPost = withApiErrorHandling(
         bindValues(
           db.prepare(
             'UPDATE checklist_templates SET vehicle_id = NULL, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
+          ),
+          now,
+          vid,
+          householdId
+        ),
+        bindValues(
+          db.prepare(
+            'UPDATE wear_items SET deleted_at = ?, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
+          ),
+          now,
+          now,
+          vid,
+          householdId
+        ),
+        bindValues(
+          db.prepare(
+            'UPDATE parts_inventory SET vehicle_id = NULL, updated_at = ?, version = version + 1 WHERE vehicle_id = ? AND household_id = ? AND deleted_at IS NULL'
           ),
           now,
           vid,
@@ -2615,6 +2840,7 @@ export const onRequestPost = withApiErrorHandling(
       const notes = String(r.notes || '').trim().slice(0, 1000);
       const isEnabled = r.isEnabled === false || r.isEnabled === 0 ? 0 : 1;
       const sortOrder = Math.max(0, Math.min(1000, Math.round(Number(r.sortOrder) || 0)));
+      const snoozedUntil = parseOptionalIsoDate(r.snoozedUntil);
       const createdAt = typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now;
       const nextVersion = existing
         ? Math.max(1, Math.round(Number(existing.version) || 1)) + 1
@@ -2634,6 +2860,7 @@ export const onRequestPost = withApiErrorHandling(
                     last_done_odometer = ?, last_done_date = ?,
                     override_next_due_odometer = ?, override_next_due_date = ?,
                     match_keywords = ?, notes = ?, is_enabled = ?, sort_order = ?,
+                    snoozed_until = ?,
                     version = version + 1, deleted_at = NULL, updated_at = ?
                    WHERE id = ? AND household_id = ? AND version = ?`
                 ),
@@ -2652,6 +2879,7 @@ export const onRequestPost = withApiErrorHandling(
                 notes,
                 isEnabled,
                 sortOrder,
+                snoozedUntil ?? null,
                 now,
                 id,
                 householdId,
@@ -2665,6 +2893,7 @@ export const onRequestPost = withApiErrorHandling(
                     last_done_odometer = ?, last_done_date = ?,
                     override_next_due_odometer = ?, override_next_due_date = ?,
                     match_keywords = ?, notes = ?, is_enabled = ?, sort_order = ?,
+                    snoozed_until = ?,
                     version = version + 1, deleted_at = NULL, updated_at = ?
                    WHERE id = ? AND household_id = ?`
                 ),
@@ -2683,6 +2912,7 @@ export const onRequestPost = withApiErrorHandling(
                 notes,
                 isEnabled,
                 sortOrder,
+                snoozedUntil ?? null,
                 now,
                 id,
                 householdId
@@ -2708,8 +2938,8 @@ export const onRequestPost = withApiErrorHandling(
                 last_done_odometer, last_done_date,
                 override_next_due_odometer, override_next_due_date,
                 match_keywords, notes, is_enabled, sort_order,
-                version, deleted_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
+                version, deleted_at, created_at, updated_at, snoozed_until
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?)`
             ),
             id,
             householdId,
@@ -2729,7 +2959,8 @@ export const onRequestPost = withApiErrorHandling(
             isEnabled,
             sortOrder,
             createdAt,
-            now
+            now,
+            snoozedUntil ?? null
           )
         );
       }
@@ -2797,6 +3028,9 @@ export const onRequestPost = withApiErrorHandling(
       const rotationIntervalKm =
         Number.isFinite(rotRaw) && rotRaw >= 1000 ? Math.round(rotRaw) : 10000;
       const initialTreadDepthMm = parseOptionalTread(s.initialTreadDepthMm);
+      const startingTreadDepth = parseOptionalTread(s.startingTreadDepth);
+      const minTreadDepth = parseOptionalTread(s.minTreadDepth);
+      const treadUnit = VALID_TREAD_UNITS.has(String(s.treadUnit)) ? String(s.treadUnit) : 'mm';
       const installedDate =
         typeof s.installedDate === 'string' && ISO_DATE_RE.test(s.installedDate.trim())
           ? s.installedDate.trim()
@@ -2826,7 +3060,9 @@ export const onRequestPost = withApiErrorHandling(
                     dot_code = ?, purchase_date = ?, purchase_cost = ?, warranty_km = ?,
                     rotation_interval_km = ?, initial_tread_depth_mm = ?,
                     installed_date = ?, installed_time = ?, installed_odometer = ?,
-                    status = ?, notes = ?, version = version + 1, deleted_at = NULL, updated_at = ?
+                    status = ?, notes = ?,
+                    starting_tread_depth = ?, min_tread_depth = ?, tread_unit = ?,
+                    version = version + 1, deleted_at = NULL, updated_at = ?
                    WHERE id = ? AND household_id = ? AND version = ?`
                 ),
                 s.vehicleId,
@@ -2846,6 +3082,9 @@ export const onRequestPost = withApiErrorHandling(
                 installedOdometer,
                 status,
                 notes,
+                startingTreadDepth ?? null,
+                minTreadDepth ?? null,
+                treadUnit,
                 now,
                 id,
                 householdId,
@@ -2858,7 +3097,9 @@ export const onRequestPost = withApiErrorHandling(
                     dot_code = ?, purchase_date = ?, purchase_cost = ?, warranty_km = ?,
                     rotation_interval_km = ?, initial_tread_depth_mm = ?,
                     installed_date = ?, installed_time = ?, installed_odometer = ?,
-                    status = ?, notes = ?, version = version + 1, deleted_at = NULL, updated_at = ?
+                    status = ?, notes = ?,
+                    starting_tread_depth = ?, min_tread_depth = ?, tread_unit = ?,
+                    version = version + 1, deleted_at = NULL, updated_at = ?
                    WHERE id = ? AND household_id = ?`
                 ),
                 s.vehicleId,
@@ -2878,6 +3119,9 @@ export const onRequestPost = withApiErrorHandling(
                 installedOdometer,
                 status,
                 notes,
+                startingTreadDepth ?? null,
+                minTreadDepth ?? null,
+                treadUnit,
                 now,
                 id,
                 householdId
@@ -2902,8 +3146,9 @@ export const onRequestPost = withApiErrorHandling(
                 dot_code, purchase_date, purchase_cost, warranty_km,
                 rotation_interval_km, initial_tread_depth_mm,
                 installed_date, installed_time, installed_odometer,
-                status, notes, version, deleted_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
+                status, notes, version, deleted_at, created_at, updated_at,
+                starting_tread_depth, min_tread_depth, tread_unit
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?, ?, ?)`
             ),
             id,
             householdId,
@@ -2925,7 +3170,10 @@ export const onRequestPost = withApiErrorHandling(
             status,
             notes,
             createdAt,
-            now
+            now,
+            startingTreadDepth ?? null,
+            minTreadDepth ?? null,
+            treadUnit
           )
         );
       }
@@ -3148,6 +3396,7 @@ export const onRequestPost = withApiErrorHandling(
       const dueMonth = parseOptionalIntRange(tpl.dueMonth, 1, 12);
       const itemsJson = sanitizeChecklistItemsJson(tpl.itemsJson);
       const isPreset = tpl.isPreset === true || tpl.isPreset === 1 ? 1 : 0;
+      const snoozedUntil = parseOptionalIsoDate(tpl.snoozedUntil);
       const createdAt = typeof tpl.createdAt === 'string' && tpl.createdAt ? tpl.createdAt : now;
       const nextVersion = existing
         ? Math.max(1, Math.round(Number(existing.version) || 1)) + 1
@@ -3164,7 +3413,7 @@ export const onRequestPost = withApiErrorHandling(
                   `UPDATE checklist_templates SET
                     vehicle_id = ?, title = ?, category = ?, asset_scope = ?,
                     interval_months = ?, interval_km = ?, due_month = ?,
-                    items_json = ?, is_preset = ?,
+                    items_json = ?, is_preset = ?, snoozed_until = ?,
                     version = version + 1, deleted_at = NULL, updated_at = ?
                    WHERE id = ? AND household_id = ? AND version = ?`
                 ),
@@ -3177,6 +3426,7 @@ export const onRequestPost = withApiErrorHandling(
                 dueMonth,
                 itemsJson,
                 isPreset,
+                snoozedUntil ?? null,
                 now,
                 id,
                 householdId,
@@ -3187,7 +3437,7 @@ export const onRequestPost = withApiErrorHandling(
                   `UPDATE checklist_templates SET
                     vehicle_id = ?, title = ?, category = ?, asset_scope = ?,
                     interval_months = ?, interval_km = ?, due_month = ?,
-                    items_json = ?, is_preset = ?,
+                    items_json = ?, is_preset = ?, snoozed_until = ?,
                     version = version + 1, deleted_at = NULL, updated_at = ?
                    WHERE id = ? AND household_id = ?`
                 ),
@@ -3200,6 +3450,7 @@ export const onRequestPost = withApiErrorHandling(
                 dueMonth,
                 itemsJson,
                 isPreset,
+                snoozedUntil ?? null,
                 now,
                 id,
                 householdId
@@ -3222,8 +3473,8 @@ export const onRequestPost = withApiErrorHandling(
               `INSERT INTO checklist_templates (
                 id, household_id, vehicle_id, title, category, asset_scope,
                 interval_months, interval_km, due_month, items_json, is_preset,
-                version, deleted_at, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
+                version, deleted_at, created_at, updated_at, snoozed_until
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?)`
             ),
             id,
             householdId,
@@ -3237,7 +3488,8 @@ export const onRequestPost = withApiErrorHandling(
             itemsJson,
             isPreset,
             createdAt,
-            now
+            now,
+            snoozedUntil ?? null
           )
         );
       }
@@ -3603,6 +3855,313 @@ export const onRequestPost = withApiErrorHandling(
       updatedVersions.vehicleIssues[id] = nextVersion;
     }
 
+    // 10. Wear Items (Brakes & Consumables)
+    const forceWearItems = asValidIdSet(forceMap.wearItems);
+    for (const w of upsertBuckets.wearItems) {
+      const id = String(w.id);
+      if (!isValidId(w.vehicleId) || !validVehicleIds.has(w.vehicleId)) {
+        return jsonResponse(
+          {
+            error: 'Each wear item requires a valid vehicleId in this household.',
+            code: 'MISSING_PARENT_VEHICLE',
+            endpoint: ENDPOINT,
+          },
+          400
+        );
+      }
+      const name = String(w.name || '').trim().slice(0, 120);
+      if (!name) {
+        return jsonResponse(
+          { error: 'Wear item name is required.', code: 'MISSING_NAME', endpoint: ENDPOINT },
+          400
+        );
+      }
+      const existing = existingWearItems.get(id);
+      const clientVersion = parseClientVersion(w.version);
+      if (existing && !forceWearItems.has(id)) {
+        const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+        if (clientVersion !== serverVersion) {
+          conflicts.push({
+            id,
+            entityType: 'wearItem',
+            localVersion: clientVersion,
+            serverVersion,
+            localRecord: w,
+            serverRecord: mapWearItemRow(existing),
+          });
+          continue;
+        }
+      }
+
+      const category = String(w.category || 'brakes').trim().slice(0, 60) || 'brakes';
+      const position = String(w.position || 'All').trim().slice(0, 40) || 'All';
+      const unit = VALID_WEAR_UNITS.has(String(w.unit)) ? String(w.unit) : 'mm';
+      const rawStart = Number(w.startingValue);
+      const rawMin = Number(w.minThreshold);
+      const startingValue =
+        Number.isFinite(rawStart) && rawStart >= 0 && rawStart <= 1000
+          ? Number(rawStart.toFixed(2))
+          : unit === '%'
+          ? 100
+          : 12;
+      const minThreshold =
+        Number.isFinite(rawMin) && rawMin >= 0 && rawMin <= 1000
+          ? Number(rawMin.toFixed(2))
+          : unit === '%'
+          ? 20
+          : 3;
+      const installedDate = parseOptionalIsoDate(w.installedDate);
+      const installedOdometer = parseOptionalNonNegInt(w.installedOdometer, 5_000_000);
+      const readingsJson = sanitizeWearReadingsJson(w.readingsJson);
+      const isActive = w.isActive === false || w.isActive === 0 ? 0 : 1;
+      const createdAt = typeof w.createdAt === 'string' && w.createdAt ? w.createdAt : now;
+      const nextVersion = existing
+        ? Math.max(1, Math.round(Number(existing.version) || 1)) + 1
+        : 1;
+
+      if (existing) {
+        const expectedVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+        const stmtIdx = statements.length;
+        const useVersionGuard = !forceWearItems.has(id);
+        statements.push(
+          useVersionGuard
+            ? bindValues(
+                db.prepare(
+                  `UPDATE wear_items SET
+                    vehicle_id = ?, name = ?, category = ?, position = ?, unit = ?,
+                    starting_value = ?, min_threshold = ?,
+                    installed_date = ?, installed_odometer = ?,
+                    readings_json = ?, is_active = ?,
+                    version = version + 1, deleted_at = NULL, updated_at = ?
+                   WHERE id = ? AND household_id = ? AND version = ?`
+                ),
+                w.vehicleId,
+                name,
+                category,
+                position,
+                unit,
+                startingValue,
+                minThreshold,
+                installedDate ?? null,
+                installedOdometer ?? null,
+                readingsJson,
+                isActive,
+                now,
+                id,
+                householdId,
+                expectedVersion
+              )
+            : bindValues(
+                db.prepare(
+                  `UPDATE wear_items SET
+                    vehicle_id = ?, name = ?, category = ?, position = ?, unit = ?,
+                    starting_value = ?, min_threshold = ?,
+                    installed_date = ?, installed_odometer = ?,
+                    readings_json = ?, is_active = ?,
+                    version = version + 1, deleted_at = NULL, updated_at = ?
+                   WHERE id = ? AND household_id = ?`
+                ),
+                w.vehicleId,
+                name,
+                category,
+                position,
+                unit,
+                startingValue,
+                minThreshold,
+                installedDate ?? null,
+                installedOdometer ?? null,
+                readingsJson,
+                isActive,
+                now,
+                id,
+                householdId
+              )
+        );
+        if (useVersionGuard) {
+          trackedUpdates.push({
+            statementIndex: stmtIdx,
+            bucket: 'wearItems',
+            entityType: 'wearItem',
+            id,
+            localVersion: clientVersion,
+            localRecord: w,
+          });
+        }
+      } else {
+        statements.push(
+          bindValues(
+            db.prepare(
+              `INSERT INTO wear_items (
+                id, household_id, vehicle_id, name, category, position, unit,
+                starting_value, min_threshold, installed_date, installed_odometer,
+                readings_json, is_active, version, deleted_at, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
+            ),
+            id,
+            householdId,
+            w.vehicleId,
+            name,
+            category,
+            position,
+            unit,
+            startingValue,
+            minThreshold,
+            installedDate ?? null,
+            installedOdometer ?? null,
+            readingsJson,
+            isActive,
+            createdAt,
+            now
+          )
+        );
+      }
+
+      synced.wearItems.push(id);
+      updatedVersions.wearItems[id] = nextVersion;
+    }
+
+    // 11. DIY Parts & Supplies Inventory
+    const forceParts = asValidIdSet(forceMap.partsInventory);
+    for (const p of upsertBuckets.partsInventory) {
+      const id = String(p.id);
+      const name = String(p.name || '').trim().slice(0, 120);
+      if (!name) {
+        return jsonResponse(
+          { error: 'Part name is required.', code: 'MISSING_NAME', endpoint: ENDPOINT },
+          400
+        );
+      }
+      const existing = existingParts.get(id);
+      const clientVersion = parseClientVersion(p.version);
+      if (existing && !forceParts.has(id)) {
+        const serverVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+        if (clientVersion !== serverVersion) {
+          conflicts.push({
+            id,
+            entityType: 'partInventory',
+            localVersion: clientVersion,
+            serverVersion,
+            localRecord: p,
+            serverRecord: mapPartInventoryRow(existing),
+          });
+          continue;
+        }
+      }
+
+      const vehicleId =
+        isValidId(p.vehicleId) && validVehicleIds.has(p.vehicleId) ? p.vehicleId : null;
+      const partNumber = String(p.partNumber || '').trim().slice(0, 80);
+      const category = String(p.category || 'filters').trim().slice(0, 60) || 'filters';
+      const rawQty = Number(p.quantityOnHand);
+      const quantityOnHand =
+        Number.isFinite(rawQty) && rawQty >= 0 ? Number(rawQty.toFixed(2)) : 0;
+      const rawCost =
+        p.unitCost !== undefined && p.unitCost !== null && p.unitCost !== ''
+          ? Number(p.unitCost)
+          : NaN;
+      const unitCost =
+        Number.isFinite(rawCost) && rawCost >= 0 ? Number(rawCost.toFixed(2)) : null;
+      const currency = VALID_CURRENCIES.has(String(p.currency)) ? String(p.currency) : 'CAD';
+      const vendor = String(p.vendor || '').trim().slice(0, 100);
+      const notes = String(p.notes || '').trim().slice(0, 1000);
+      const createdAt = typeof p.createdAt === 'string' && p.createdAt ? p.createdAt : now;
+      const nextVersion = existing
+        ? Math.max(1, Math.round(Number(existing.version) || 1)) + 1
+        : 1;
+
+      if (existing) {
+        const expectedVersion = Math.max(1, Math.round(Number(existing.version) || 1));
+        const stmtIdx = statements.length;
+        const useVersionGuard = !forceParts.has(id);
+        statements.push(
+          useVersionGuard
+            ? bindValues(
+                db.prepare(
+                  `UPDATE parts_inventory SET
+                    vehicle_id = ?, name = ?, part_number = ?, category = ?,
+                    quantity_on_hand = ?, unit_cost = ?, currency = ?,
+                    vendor = ?, notes = ?,
+                    version = version + 1, deleted_at = NULL, updated_at = ?
+                   WHERE id = ? AND household_id = ? AND version = ?`
+                ),
+                vehicleId ?? null,
+                name,
+                partNumber,
+                category,
+                quantityOnHand,
+                unitCost ?? null,
+                currency,
+                vendor,
+                notes,
+                now,
+                id,
+                householdId,
+                expectedVersion
+              )
+            : bindValues(
+                db.prepare(
+                  `UPDATE parts_inventory SET
+                    vehicle_id = ?, name = ?, part_number = ?, category = ?,
+                    quantity_on_hand = ?, unit_cost = ?, currency = ?,
+                    vendor = ?, notes = ?,
+                    version = version + 1, deleted_at = NULL, updated_at = ?
+                   WHERE id = ? AND household_id = ?`
+                ),
+                vehicleId ?? null,
+                name,
+                partNumber,
+                category,
+                quantityOnHand,
+                unitCost ?? null,
+                currency,
+                vendor,
+                notes,
+                now,
+                id,
+                householdId
+              )
+        );
+        if (useVersionGuard) {
+          trackedUpdates.push({
+            statementIndex: stmtIdx,
+            bucket: 'partsInventory',
+            entityType: 'partInventory',
+            id,
+            localVersion: clientVersion,
+            localRecord: p,
+          });
+        }
+      } else {
+        statements.push(
+          bindValues(
+            db.prepare(
+              `INSERT INTO parts_inventory (
+                id, household_id, vehicle_id, name, part_number, category,
+                quantity_on_hand, unit_cost, currency, vendor, notes,
+                version, deleted_at, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
+            ),
+            id,
+            householdId,
+            vehicleId ?? null,
+            name,
+            partNumber,
+            category,
+            quantityOnHand,
+            unitCost ?? null,
+            currency,
+            vendor,
+            notes,
+            createdAt,
+            now
+          )
+        );
+      }
+
+      synced.partsInventory.push(id);
+      updatedVersions.partsInventory[id] = nextVersion;
+    }
+
     // --- PHASE C: Atomic D1 Batch Execution + Concurrent Race Verification ---
     if (statements.length > 0) {
       const batchResults = await db.batch<{ meta?: { changes?: number } }>(statements);
@@ -3652,6 +4211,8 @@ export const onRequestPost = withApiErrorHandling(
       tplDeltaRes,
       runDeltaRes,
       issueDeltaRes,
+      wearDeltaRes,
+      partDeltaRes,
       attDeltaRes,
     ] = await Promise.all([
       after
@@ -3777,6 +4338,36 @@ export const onRequestPost = withApiErrorHandling(
       after
         ? bindValues(
             db.prepare(
+              'SELECT * FROM wear_items WHERE household_id = ? AND (updated_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY is_active DESC, name ASC'
+            ),
+            householdId,
+            after,
+            after
+          ).all<WearItemRow>()
+        : bindValues(
+            db.prepare(
+              'SELECT * FROM wear_items WHERE household_id = ? ORDER BY is_active DESC, name ASC'
+            ),
+            householdId
+          ).all<WearItemRow>(),
+      after
+        ? bindValues(
+            db.prepare(
+              'SELECT * FROM parts_inventory WHERE household_id = ? AND (updated_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY category ASC, name ASC'
+            ),
+            householdId,
+            after,
+            after
+          ).all<PartInventoryRow>()
+        : bindValues(
+            db.prepare(
+              'SELECT * FROM parts_inventory WHERE household_id = ? ORDER BY category ASC, name ASC'
+            ),
+            householdId
+          ).all<PartInventoryRow>(),
+      after
+        ? bindValues(
+            db.prepare(
               'SELECT * FROM attachments WHERE household_id = ? AND (created_at > ? OR (deleted_at IS NOT NULL AND deleted_at > ?)) ORDER BY created_at DESC'
             ),
             householdId,
@@ -3812,6 +4403,8 @@ export const onRequestPost = withApiErrorHandling(
       checklistTemplates: partition(tplDeltaRes.results, mapTemplateRow),
       checklistRuns: partition(runDeltaRes.results, mapRunRow),
       vehicleIssues: partition(issueDeltaRes.results, mapIssueRow),
+      wearItems: partition(wearDeltaRes.results, mapWearItemRow),
+      partsInventory: partition(partDeltaRes.results, mapPartInventoryRow),
       attachments: partition(attDeltaRes.results, mapAttachmentRow),
     };
 
@@ -3828,6 +4421,8 @@ export const onRequestPost = withApiErrorHandling(
           checklistTemplate: deltas.checklistTemplates.records,
           checklistRun: deltas.checklistRuns.records,
           vehicleIssue: deltas.vehicleIssues.records,
+          wearItem: deltas.wearItems.records,
+          partInventory: deltas.partsInventory.records,
         };
         const match = lookupMap[c.entityType]?.find((r) => r.id === c.id);
         if (match) {

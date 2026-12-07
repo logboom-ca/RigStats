@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
+  AlarmClock,
   AlertOctagon,
   AlertTriangle,
   Bell,
@@ -7,6 +8,8 @@ import {
   BellRing,
   CalendarRange,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleDot,
   ClipboardCheck,
   Clock,
@@ -15,11 +18,14 @@ import {
   Mountain,
   Play,
   Plus,
+  RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
   Truck,
   Wrench,
 } from 'lucide-react';
+import { IsoDateInput } from './IsoDateInput';
+import { getLocalDateString } from '../utils/telemetry';
 import { useFleet } from '../context/FleetContext';
 import { useRecords } from '../context/RecordsContext';
 import { useDataLoading, useUiPreferences } from '../context/SyncContext';
@@ -46,6 +52,7 @@ import {
   calculateTrailerMileage,
   calculateUpcomingMaintenanceAlerts,
   calculateVehicleMileageBreakdown,
+  computeSnoozeUntilDate,
   filterExpenses,
   formatCurrency,
   formatNumber,
@@ -53,6 +60,7 @@ import {
   getAvailableYears,
   getDateRangeBounds,
   getEffectiveAssetOdometer,
+  isReminderSnoozed,
   lPer100KmToMpgUs,
 } from '../utils/calculations';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
@@ -120,11 +128,46 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     vehicleIssues,
     checklistTemplates,
     checklistRuns,
+    wearItems,
+    editMaintenancePlanItem,
+    editChecklistTemplate,
   } = useRecords();
   const { theme, pushToast } = useUiPreferences();
   const dataLoading = useDataLoading();
 
   const [chartMode, setChartMode] = useState<PrimaryChartMode>('economy');
+  const [snoozeTarget, setSnoozeTarget] = useState<{
+    kind: 'plan' | 'checklist';
+    id: string;
+    key: string;
+  } | null>(null);
+  const [customSnoozeDate, setCustomSnoozeDate] = useState<string>('');
+  const [showSnoozedDrawer, setShowSnoozedDrawer] = useState<boolean>(false);
+  const todayIso = getLocalDateString();
+
+  const handleSnoozeReminder = async (
+    kind: 'plan' | 'checklist',
+    id: string,
+    untilDate: string
+  ) => {
+    const trimmed = untilDate.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return;
+    if (kind === 'plan') {
+      await editMaintenancePlanItem(id, { snoozedUntil: trimmed });
+    } else {
+      await editChecklistTemplate(id, { snoozedUntil: trimmed });
+    }
+    setSnoozeTarget(null);
+    setCustomSnoozeDate('');
+  };
+
+  const handleUnsnoozeReminder = async (kind: 'plan' | 'checklist', id: string) => {
+    if (kind === 'plan') {
+      await editMaintenancePlanItem(id, { snoozedUntil: null });
+    } else {
+      await editChecklistTemplate(id, { snoozedUntil: null });
+    }
+  };
 
   const [notifPrefs, setNotifPrefs] = useState<MaintenanceNotificationPrefs>(() =>
     loadNotificationPrefs()
@@ -216,7 +259,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       });
   }, [vehicleIssues, trailers, effectiveVehicleScope, isTrailerActive]);
 
-  const dashboardChecklistAlerts = useMemo(() => {
+  const allChecklistDueItems = useMemo(() => {
     const trailerIdSet = new Set(trailers.map((t) => t.id));
     const relevantAssets =
       effectiveVehicleScope === 'all'
@@ -231,10 +274,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       checklistRuns,
       relevantAssets,
       expenses,
-      tireEvents
-    ).filter(
-      (item) =>
-        Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon'
+      tireEvents,
+      todayIso
     );
   }, [
     checklistTemplates,
@@ -245,7 +286,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     isTrailerActive,
     expenses,
     tireEvents,
+    todayIso,
   ]);
+
+  const dashboardChecklistAlerts = useMemo(
+    () =>
+      allChecklistDueItems.filter(
+        (item) =>
+          !item.isSnoozed &&
+          (Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon')
+      ),
+    [allChecklistDueItems]
+  );
+
+  const snoozedChecklistItems = useMemo(() => {
+    const byTemplateId = new Map<
+      string,
+      { templateId: string; title: string; snoozedUntil: string; assetNames: string[] }
+    >();
+    for (const item of allChecklistDueItems) {
+      if (!item.isSnoozed || !item.snoozedUntil) continue;
+      const existing = byTemplateId.get(item.template.id);
+      if (existing) {
+        if (!existing.assetNames.includes(item.vehicle.name)) {
+          existing.assetNames.push(item.vehicle.name);
+        }
+      } else {
+        byTemplateId.set(item.template.id, {
+          templateId: item.template.id,
+          title: item.template.title,
+          snoozedUntil: item.snoozedUntil,
+          assetNames: [item.vehicle.name],
+        });
+      }
+    }
+    return Array.from(byTemplateId.values()).sort((a, b) =>
+      a.snoozedUntil.localeCompare(b.snoozedUntil)
+    );
+  }, [allChecklistDueItems]);
 
   const kpis = useMemo(
     () => calculateKpis(filteredExpenses, expenses, allFleetVehicles, scopedFilters),
@@ -313,7 +391,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     };
   }, [activeVehicle, isTrailerActive, tireSets, tireEvents, activeLatestOdometer, expenses, maintenancePlans]);
 
-  const maintenanceAlerts = useMemo(() => {
+  const allMaintenanceAlerts = useMemo(() => {
     const trailerIdSet = new Set(trailers.map((t) => t.id));
     const alertAssets =
       effectiveVehicleScope === 'all'
@@ -329,8 +407,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       tireSets,
       tireEvents,
       'all',
-      undefined,
-      maintenancePlans
+      todayIso,
+      maintenancePlans,
+      wearItems,
+      trips,
+      { includeSnoozed: true }
     );
   }, [
     allFleetVehicles,
@@ -340,8 +421,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     tireEvents,
     effectiveVehicleScope,
     isTrailerActive,
+    todayIso,
     maintenancePlans,
+    wearItems,
+    trips,
   ]);
+
+  const maintenanceAlerts = useMemo(
+    () => allMaintenanceAlerts.filter((a) => !isReminderSnoozed(a.snoozedUntil, todayIso)),
+    [allMaintenanceAlerts, todayIso]
+  );
+
+  const snoozedMaintenanceAlerts = useMemo(
+    () => allMaintenanceAlerts.filter((a) => isReminderSnoozed(a.snoozedUntil, todayIso)),
+    [allMaintenanceAlerts, todayIso]
+  );
+
+  const totalSnoozedCount = snoozedMaintenanceAlerts.length + snoozedChecklistItems.length;
 
   const alertCounts = useMemo(() => {
     let overdue = 0;
@@ -971,26 +1067,108 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </p>
                   </div>
 
-                  {onOpenChecklists && (
+                  <div className="flex items-center gap-1.5 self-start sm:self-center shrink-0 ml-4 sm:ml-0">
                     <button
                       type="button"
-                      onClick={() =>
-                        onOpenChecklists(
-                          item.activeRun
-                            ? { vehicleId: item.vehicle.id, runId: item.activeRun.id }
-                            : { vehicleId: item.vehicle.id, templateId: item.template.id }
-                        )
-                      }
-                      className="min-h-[32px] self-start sm:self-center inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors shrink-0 ml-4 sm:ml-0 whitespace-nowrap"
+                      onClick={() => {
+                        const isSame = snoozeTarget?.key === `chk:${item.key}`;
+                        setSnoozeTarget(
+                          isSame
+                            ? null
+                            : { kind: 'checklist', id: item.template.id, key: `chk:${item.key}` }
+                        );
+                        setCustomSnoozeDate(computeSnoozeUntilDate(todayIso, 14));
+                      }}
+                      title="Snooze checklist reminder across devices"
+                      className={`min-h-[32px] inline-flex items-center gap-1 px-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                        snoozeTarget?.key === `chk:${item.key}`
+                          ? 'border-[#C96F43] bg-[#C96F43]/12 text-[#C96F43]'
+                          : 'border-[#D4CEC2] dark:border-[#343A35] hover:border-[#87968D] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                      }`}
                     >
-                      <Play className="w-3 h-3 text-[#C96F43]" />
-                      <span>{isInProgress ? 'Resume Run' : 'Start Run'}</span>
+                      <AlarmClock className="w-3.5 h-3.5 shrink-0" />
+                      <span>Snooze</span>
                     </button>
-                  )}
+                    {onOpenChecklists && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenChecklists(
+                            item.activeRun
+                              ? { vehicleId: item.vehicle.id, runId: item.activeRun.id }
+                              : { vehicleId: item.vehicle.id, templateId: item.template.id }
+                          )
+                        }
+                        className="min-h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors whitespace-nowrap"
+                      >
+                        <Play className="w-3 h-3 text-[#C96F43]" />
+                        <span>{isInProgress ? 'Resume Run' : 'Start Run'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
           </div>
+          {snoozeTarget?.kind === 'checklist' && (
+            <div className="rounded-lg border border-[#C96F43]/40 bg-[#EBE7DF]/70 dark:bg-[#181A18]/70 p-2.5 flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1">
+                <AlarmClock className="w-3.5 h-3.5 text-[#C96F43]" />
+                Snooze reminder:
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleSnoozeReminder(
+                    'checklist',
+                    snoozeTarget.id,
+                    computeSnoozeUntilDate(todayIso, 7)
+                  )
+                }
+                className="min-h-[30px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:border-[#C96F43] font-mono font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
+              >
+                +7 days
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleSnoozeReminder(
+                    'checklist',
+                    snoozeTarget.id,
+                    computeSnoozeUntilDate(todayIso, 30)
+                  )
+                }
+                className="min-h-[30px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:border-[#C96F43] font-mono font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
+              >
+                +30 days
+              </button>
+              <div className="flex items-center gap-1.5">
+                <IsoDateInput
+                  ariaLabel="Custom snooze date (yyyy-mm-dd)"
+                  value={customSnoozeDate}
+                  onChange={setCustomSnoozeDate}
+                  className="h-8 w-32 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2 text-xs font-mono text-[#1A1D1A] dark:text-[#F2EFE9]"
+                />
+                <button
+                  type="button"
+                  disabled={!customSnoozeDate || customSnoozeDate <= todayIso}
+                  onClick={() =>
+                    void handleSnoozeReminder('checklist', snoozeTarget.id, customSnoozeDate)
+                  }
+                  className="min-h-[30px] px-2.5 rounded-md bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-45 text-white font-semibold"
+                >
+                  Set
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSnoozeTarget(null)}
+                  className="min-h-[30px] px-2 text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -1163,19 +1341,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       const isRenewal = isInsurance || isRegistration;
                       const isExpiryAlert = isWarranty || isRenewal;
                       const isTireRot = alert.source === 'tire_rotation';
+                      const isTireWear = alert.source === 'tire_wear';
+                      const isWearItem = alert.source === 'wear_item';
+                      const isWearAlert = isTireWear || isWearItem;
                       const isPlan = alert.source === 'plan';
-                      const statusLabel =
-                        alert.status === 'overdue'
-                          ? isExpiryAlert
-                            ? 'Expired'
-                            : 'Overdue'
-                          : alert.status === 'due_soon'
-                          ? isExpiryAlert
-                            ? 'Expiring Soon'
-                            : 'Due Soon'
-                          : isExpiryAlert
-                          ? 'Active'
-                          : 'Scheduled';
+                      const statusLabel = isWearAlert
+                        ? alert.status === 'overdue'
+                          ? 'Replace Now'
+                          : 'Low Wear'
+                        : alert.status === 'overdue'
+                        ? isExpiryAlert
+                          ? 'Expired'
+                          : 'Overdue'
+                        : alert.status === 'due_soon'
+                        ? isExpiryAlert
+                          ? 'Expiring Soon'
+                          : 'Due Soon'
+                        : isExpiryAlert
+                        ? 'Active'
+                        : 'Scheduled';
 
                       const statusStyle =
                         alert.status === 'overdue'
@@ -1187,6 +1371,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       const detailParts: string[] = [];
                       const overdueByDateWithKmLeft =
                         !isRenewal &&
+                        !isWearAlert &&
                         alert.triggerMode !== 'distance_only' &&
                         Boolean(alert.nextDueDate) &&
                         alert.daysUntilDue !== undefined &&
@@ -1194,7 +1379,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         alert.kmRemaining !== undefined &&
                         alert.kmRemaining > 0;
 
-                      if (isRenewal && alert.nextDueDate) {
+                      if (isWearAlert) {
+                        if (alert.subtitle) detailParts.push(alert.subtitle);
+                      } else if (isRenewal && alert.nextDueDate) {
                         const d = alert.daysUntilDue ?? 0;
                         detailParts.push(
                           d < 0
@@ -1250,68 +1437,239 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         : undefined;
                       const clickable = Boolean(
                         (linkedExpense && onEditExpense) ||
-                          (isTireRot && onOpenReport) ||
-                          (isPlan && onOpenReport)
+                          ((isTireRot || isTireWear || isWearItem || isPlan) && onOpenReport)
                       );
+                      const isSnoozePickerOpen =
+                        isPlan &&
+                        Boolean(alert.planItemId) &&
+                        snoozeTarget?.kind === 'plan' &&
+                        snoozeTarget.key === alert.id;
 
                       return (
-                        <div
-                          key={alert.id}
-                          className="py-2.5 first:pt-0.5 last:pb-0 flex items-start justify-between gap-2.5"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {isInsurance ? (
-                                <ShieldCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-                              ) : isRegistration ? (
-                                <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-                              ) : isWarranty ? (
-                                <ShieldCheck className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
-                              ) : isTireRot ? (
-                                <CircleDot className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-                              ) : isPlan ? (
-                                <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-                              ) : (
-                                <Wrench className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-                              )}
-                              {clickable ? (
+                        <div key={alert.id} className="py-2.5 first:pt-0.5 last:pb-0 space-y-2">
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                {isInsurance ? (
+                                  <ShieldCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                                ) : isRegistration ? (
+                                  <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                                ) : isWarranty ? (
+                                  <ShieldCheck className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                                ) : isTireRot || isTireWear ? (
+                                  <CircleDot className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                                ) : isWearItem ? (
+                                  <Gauge className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                                ) : isPlan ? (
+                                  <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                                ) : (
+                                  <Wrench className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                                )}
+                                {clickable ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if ((isPlan || isWearItem) && onOpenReport) {
+                                        onOpenReport(alert.vehicleId, 'overview');
+                                      } else if ((isTireRot || isTireWear) && onOpenReport) {
+                                        onOpenReport(alert.vehicleId, 'tires');
+                                      } else if (linkedExpense && onEditExpense) {
+                                        onEditExpense(linkedExpense);
+                                      }
+                                    }}
+                                    className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] text-left truncate"
+                                  >
+                                    {alert.title}
+                                  </button>
+                                ) : (
+                                  <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                                    {alert.title}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                                {detailParts.join(' · ')}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isPlan && alert.planItemId && (
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    if (isPlan && onOpenReport) {
-                                      onOpenReport(alert.vehicleId, 'overview');
-                                    } else if (isTireRot && onOpenReport) {
-                                      onOpenReport(alert.vehicleId, 'tires');
-                                    } else if (linkedExpense && onEditExpense) {
-                                      onEditExpense(linkedExpense);
-                                    }
+                                    setSnoozeTarget(
+                                      isSnoozePickerOpen
+                                        ? null
+                                        : { kind: 'plan', id: alert.planItemId!, key: alert.id }
+                                    );
+                                    setCustomSnoozeDate(computeSnoozeUntilDate(todayIso, 14));
                                   }}
-                                  className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] text-left truncate"
+                                  title="Snooze reminder across devices"
+                                  aria-label={`Snooze ${alert.title}`}
+                                  className={`min-h-[26px] min-w-[26px] inline-flex items-center justify-center px-1.5 rounded border text-[10px] font-medium transition-colors ${
+                                    isSnoozePickerOpen
+                                      ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                                      : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0] hover:border-[#87968D] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                                  }`}
                                 >
-                                  {alert.title}
+                                  <AlarmClock className="w-3 h-3" />
                                 </button>
-                              ) : (
-                                <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                                  {alert.title}
-                                </span>
                               )}
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap shrink-0 ${statusStyle}`}
+                              >
+                                {statusLabel}
+                              </span>
                             </div>
-                            <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-                              {detailParts.join(' · ')}
-                            </p>
                           </div>
 
-                          <span
-                            className={`px-2 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap shrink-0 ${statusStyle}`}
-                          >
-                            {statusLabel}
-                          </span>
+                          {isSnoozePickerOpen && alert.planItemId && (
+                            <div className="rounded-md border border-[#C96F43]/40 bg-[#F7F5F0] dark:bg-[#242825] p-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                                Snooze:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSnoozeReminder(
+                                    'plan',
+                                    alert.planItemId!,
+                                    computeSnoozeUntilDate(todayIso, 7)
+                                  )
+                                }
+                                className="min-h-[28px] px-2 rounded border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#C96F43] font-mono font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
+                              >
+                                +7d
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSnoozeReminder(
+                                    'plan',
+                                    alert.planItemId!,
+                                    computeSnoozeUntilDate(todayIso, 30)
+                                  )
+                                }
+                                className="min-h-[28px] px-2 rounded border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#C96F43] font-mono font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
+                              >
+                                +30d
+                              </button>
+                              <IsoDateInput
+                                ariaLabel="Custom snooze date (yyyy-mm-dd)"
+                                value={customSnoozeDate}
+                                onChange={setCustomSnoozeDate}
+                                className="h-7 w-28 rounded border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-1.5 text-[11px] font-mono text-[#1A1D1A] dark:text-[#F2EFE9]"
+                              />
+                              <button
+                                type="button"
+                                disabled={!customSnoozeDate || customSnoozeDate <= todayIso}
+                                onClick={() =>
+                                  void handleSnoozeReminder(
+                                    'plan',
+                                    alert.planItemId!,
+                                    customSnoozeDate
+                                  )
+                                }
+                                className="min-h-[28px] px-2 rounded bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-45 text-white font-semibold"
+                              >
+                                Set
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSnoozeTarget(null)}
+                                className="min-h-[28px] px-1.5 text-[#555B55] dark:text-[#9FA6A0]"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* Collapsible Snoozed Reminders Drawer (Maintenance Plans & Checklists) */}
+          {totalSnoozedCount > 0 && (
+            <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50">
+              <button
+                type="button"
+                onClick={() => setShowSnoozedDrawer((prev) => !prev)}
+                aria-expanded={showSnoozedDrawer}
+                className="w-full min-h-[38px] px-3.5 py-2 flex items-center justify-between gap-2 text-xs font-semibold text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] transition-colors"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AlarmClock className="w-3.5 h-3.5 text-[#87968D]" />
+                  <span>Snoozed ({totalSnoozedCount})</span>
+                </span>
+                {showSnoozedDrawer ? (
+                  <ChevronUp className="w-4 h-4 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 shrink-0" />
+                )}
+              </button>
+
+              {showSnoozedDrawer && (
+                <div className="px-3.5 pb-3 pt-1 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 divide-y divide-[#D4CEC2]/60 dark:divide-[#343A35]/60">
+                  {snoozedMaintenanceAlerts.map((alert) => (
+                    <div
+                      key={`snoozed-${alert.id}`}
+                      className="py-2 first:pt-1.5 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                          {alert.title}
+                          <span className="ml-1.5 text-[11px] font-normal text-[#555B55] dark:text-[#9FA6A0]">
+                            · {alert.vehicleName}
+                          </span>
+                        </p>
+                        <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                          Maintenance plan · Snoozed until {alert.snoozedUntil}
+                        </p>
+                      </div>
+                      {alert.planItemId && (
+                        <button
+                          type="button"
+                          onClick={() => void handleUnsnoozeReminder('plan', alert.planItemId!)}
+                          className="min-h-[30px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:border-[#C96F43] text-[11px] font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1 shrink-0"
+                        >
+                          <RotateCcw className="w-3 h-3 text-[#C96F43]" />
+                          Un-snooze
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {snoozedChecklistItems.map((chk) => (
+                    <div
+                      key={`snoozed-chk-${chk.templateId}`}
+                      className="py-2 first:pt-1.5 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                          {chk.title}
+                          <span className="ml-1.5 text-[11px] font-normal text-[#555B55] dark:text-[#9FA6A0]">
+                            · {chk.assetNames.join(', ')}
+                          </span>
+                        </p>
+                        <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                          Inspection checklist · Snoozed until {chk.snoozedUntil}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleUnsnoozeReminder('checklist', chk.templateId)}
+                        className="min-h-[30px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:border-[#C96F43] text-[11px] font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1 shrink-0"
+                      >
+                        <RotateCcw className="w-3 h-3 text-[#C96F43]" />
+                        Un-snooze
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>

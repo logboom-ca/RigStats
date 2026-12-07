@@ -1,3 +1,13 @@
+import type {
+  Expense,
+  Trip,
+  Vehicle,
+  WearItem,
+  WearItemCategory,
+  WearItemReadingEntry,
+} from '../types';
+import { getTrailerOdometerAtDate } from './trips';
+
 export type WearUnit = 'mm' | '32nds' | '%';
 
 export type WearStatus = 'ok' | 'low' | 'replace';
@@ -145,3 +155,237 @@ export function calculateWearProjection(input: WearProjectionInput): WearProject
     readingCount: sortedReadings.length,
   };
 }
+
+export interface WearItemStarterPreset {
+  id: string;
+  name: string;
+  category: WearItemCategory;
+  position: string;
+  unit: WearUnit;
+  startingValue: number;
+  minThreshold: number;
+  assetScope: 'vehicle' | 'trailer' | 'all';
+  description: string;
+}
+
+export const WEAR_ITEM_STARTER_PRESETS: WearItemStarterPreset[] = [
+  {
+    id: 'front-brake-pads-mm',
+    name: 'Front Brake Pads',
+    category: 'brakes',
+    position: 'Front',
+    unit: 'mm',
+    startingValue: 12,
+    minThreshold: 3,
+    assetScope: 'vehicle',
+    description: '12 mm new → 3 mm replace',
+  },
+  {
+    id: 'rear-brake-pads-mm',
+    name: 'Rear Brake Pads',
+    category: 'brakes',
+    position: 'Rear',
+    unit: 'mm',
+    startingValue: 10,
+    minThreshold: 3,
+    assetScope: 'vehicle',
+    description: '10 mm new → 3 mm replace',
+  },
+  {
+    id: 'front-brake-pads-pct',
+    name: 'Front Brake Pads (%)',
+    category: 'brakes',
+    position: 'Front',
+    unit: '%',
+    startingValue: 100,
+    minThreshold: 20,
+    assetScope: 'vehicle',
+    description: '100% new → 20% replace',
+  },
+  {
+    id: 'rear-brake-pads-pct',
+    name: 'Rear Brake Pads (%)',
+    category: 'brakes',
+    position: 'Rear',
+    unit: '%',
+    startingValue: 100,
+    minThreshold: 20,
+    assetScope: 'vehicle',
+    description: '100% new → 20% replace',
+  },
+  {
+    id: 'trailer-electric-brake-shoes',
+    name: 'Electric Brake Shoes',
+    category: 'brakes',
+    position: 'All',
+    unit: 'mm',
+    startingValue: 5.5,
+    minThreshold: 1.5,
+    assetScope: 'trailer',
+    description: '5.5 mm new → 1.5 mm replace',
+  },
+];
+
+export function formatWearValue(value: number | null | undefined, unit: WearUnit): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  const rounded = Number.isInteger(value) ? String(value) : value.toFixed(1).replace(/\.0$/, '');
+  if (unit === '32nds') return `${rounded}/32"`;
+  if (unit === '%') return `${rounded}%`;
+  return `${rounded} mm`;
+}
+
+export function parseWearReadings(rawJson?: string | null): WearItemReadingEntry[] {
+  if (!rawJson || typeof rawJson !== 'string') return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const cleaned: WearItemReadingEntry[] = [];
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const date = typeof obj.date === 'string' ? obj.date.trim() : '';
+      const odometer = Number(obj.odometer);
+      const value = Number(obj.value);
+      if (!date || !Number.isFinite(value) || value < 0) continue;
+      cleaned.push({
+        date,
+        odometer: Number.isFinite(odometer) && odometer >= 0 ? Math.round(odometer) : 0,
+        value: Number(value.toFixed(2)),
+        ...(typeof obj.expenseId === 'string' && obj.expenseId.trim()
+          ? { expenseId: obj.expenseId.trim() }
+          : {}),
+        ...(typeof obj.notes === 'string' && obj.notes.trim()
+          ? { notes: obj.notes.trim().slice(0, 200) }
+          : {}),
+      });
+    }
+    return cleaned.sort((a, b) => {
+      const cmp = a.date.localeCompare(b.date);
+      if (cmp !== 0) return cmp;
+      return a.odometer - b.odometer;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function serializeWearReadings(readings: WearItemReadingEntry[]): string {
+  const sorted = [...readings].sort((a, b) => {
+    const cmp = a.date.localeCompare(b.date);
+    if (cmp !== 0) return cmp;
+    return a.odometer - b.odometer;
+  });
+  return JSON.stringify(sorted);
+}
+
+export function appendWearReadingToJson(
+  existingJson: string | undefined,
+  entry: WearItemReadingEntry
+): string {
+  const current = parseWearReadings(existingJson);
+  const cleanedEntry: WearItemReadingEntry = {
+    date: entry.date,
+    odometer: Number.isFinite(entry.odometer) && entry.odometer >= 0 ? Math.round(entry.odometer) : 0,
+    value: Number(Number(entry.value).toFixed(2)),
+    ...(entry.expenseId?.trim() ? { expenseId: entry.expenseId.trim() } : {}),
+    ...(entry.notes?.trim() ? { notes: entry.notes.trim().slice(0, 200) } : {}),
+  };
+  return serializeWearReadings([...current, cleanedEntry]);
+}
+
+export interface WearItemProjectionContext {
+  vehicle?: Vehicle | null;
+  trips?: Trip[];
+  expenses?: Expense[];
+}
+
+export interface WearItemProjectionSummary {
+  projection: WearProjectionResult;
+  readings: WearItemReadingEntry[];
+  latestReading: WearItemReadingEntry | null;
+}
+
+/**
+ * Computes wear projection for a user-defined `WearItem` (brake pads, electric brake shoes, etc.).
+ * Automatically seeds an initial baseline reading at `(installedDate, installedOdometer)` when
+ * available, and resolves missing/zero odometer readings for trailers using the date-ordered
+ * trailer mileage timeline (`getTrailerOdometerAtDate`).
+ */
+export function calculateWearItemProjection(
+  item: WearItem,
+  context?: WearItemProjectionContext
+): WearItemProjectionSummary {
+  const parsedReadings = parseWearReadings(item.readingsJson);
+  const isTrailer = context?.vehicle?.vehicleType === 'trailer';
+  const trips = context?.trips ?? [];
+  const expenses = context?.expenses ?? [];
+
+  const resolveOdometerForDate = (date: string, explicitOdo?: number): number => {
+    if (typeof explicitOdo === 'number' && Number.isFinite(explicitOdo) && explicitOdo > 0) {
+      return Math.round(explicitOdo);
+    }
+    if (isTrailer && context?.vehicle && date) {
+      return getTrailerOdometerAtDate(context.vehicle, date, trips, expenses);
+    }
+    return typeof explicitOdo === 'number' && Number.isFinite(explicitOdo) && explicitOdo >= 0
+      ? Math.round(explicitOdo)
+      : 0;
+  };
+
+  const readingPoints: WearReading[] = [];
+
+  if (item.installedDate) {
+    const installedOdo = resolveOdometerForDate(item.installedDate, item.installedOdometer);
+    const hasSameBaseline = parsedReadings.some(
+      (r) =>
+        r.date === item.installedDate &&
+        Math.abs(resolveOdometerForDate(r.date, r.odometer) - installedOdo) <= 10
+    );
+    if (!hasSameBaseline) {
+      readingPoints.push({
+        date: item.installedDate,
+        odometer: installedOdo,
+        value: item.startingValue,
+      });
+    }
+  } else if (
+    typeof item.installedOdometer === 'number' &&
+    Number.isFinite(item.installedOdometer) &&
+    item.installedOdometer >= 0 &&
+    parsedReadings.length > 0
+  ) {
+    const firstReading = parsedReadings[0];
+    if (item.installedOdometer < firstReading.odometer) {
+      readingPoints.push({
+        date: item.createdAt?.slice(0, 10) || firstReading.date,
+        odometer: Math.round(item.installedOdometer),
+        value: item.startingValue,
+      });
+    }
+  }
+
+  for (const r of parsedReadings) {
+    readingPoints.push({
+      date: r.date,
+      odometer: resolveOdometerForDate(r.date, r.odometer),
+      value: r.value,
+    });
+  }
+
+  const projection = calculateWearProjection({
+    startingValue: item.startingValue,
+    minThreshold: item.minThreshold,
+    unit: item.unit,
+    readings: readingPoints,
+  });
+
+  const latestReading =
+    parsedReadings.length > 0 ? parsedReadings[parsedReadings.length - 1] : null;
+
+  return {
+    projection,
+    readings: parsedReadings,
+    latestReading,
+  };
+}
+

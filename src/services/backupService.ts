@@ -1,5 +1,7 @@
 import { normalizeWheelPositions } from '../data/expenseTaxonomy';
 import {
+  PART_CATEGORIES,
+  WEAR_ITEM_CATEGORIES,
   resolveMaintenanceTriggerMode,
   type Attachment,
   type ChecklistRun,
@@ -10,20 +12,26 @@ import {
   type IssueSeverity,
   type IssueStatus,
   type MaintenancePlanItem,
+  type PartCategory,
+  type PartInventoryItem,
   type TireEvent,
   type TireSet,
   type Trip,
   type Vehicle,
   type VehicleIssue,
+  type WearItem,
+  type WearItemCategory,
 } from '../types';
 import {
   sortChecklistRunsDesc,
   sortChecklistTemplates,
   sortExpensesDesc,
   sortMaintenancePlans,
+  sortPartsInventory,
   sortTireEventsDesc,
   sortTripsDesc,
   sortVehicleIssuesDesc,
+  sortWearItems,
 } from './localDb';
 
 export const DEMO_HOUSEHOLD_ID = 'demo-household';
@@ -39,6 +47,8 @@ export interface BackupImportResult {
   checklistTemplates: number;
   checklistRuns: number;
   attachments: number;
+  wearItems: number;
+  partsInventory: number;
 }
 
 export interface HouseholdDataBundle {
@@ -52,6 +62,8 @@ export interface HouseholdDataBundle {
   checklistTemplates: ChecklistTemplate[];
   checklistRuns: ChecklistRun[];
   attachments: Attachment[];
+  wearItems: WearItem[];
+  partsInventory: PartInventoryItem[];
 }
 
 export function generateUuid(): string {
@@ -106,6 +118,8 @@ export async function loadDemoBundle(): Promise<HouseholdDataBundle> {
     checklistTemplates: sortChecklistTemplates(state.checklistTemplates || []),
     checklistRuns: sortChecklistRunsDesc(state.checklistRuns || []),
     attachments: state.attachments || [],
+    wearItems: sortWearItems(state.wearItems || []),
+    partsInventory: sortPartsInventory(state.partsInventory || []),
   };
 }
 
@@ -121,7 +135,9 @@ export async function persistDemoBundleToStorage(bundle: HouseholdDataBundle): P
     bundle.attachments,
     bundle.vehicleIssues,
     bundle.checklistTemplates,
-    bundle.checklistRuns
+    bundle.checklistRuns,
+    bundle.wearItems,
+    bundle.partsInventory
   );
 }
 
@@ -139,7 +155,9 @@ export async function clearDemoHistoryBundle(current: HouseholdDataBundle): Prom
     current.attachments,
     current.vehicleIssues,
     current.checklistTemplates,
-    current.checklistRuns
+    current.checklistRuns,
+    current.wearItems,
+    current.partsInventory
   );
   return {
     expenses: empty.expenses,
@@ -162,6 +180,8 @@ export async function resetDemoBundle(): Promise<HouseholdDataBundle> {
     checklistTemplates: sortChecklistTemplates(fresh.checklistTemplates),
     checklistRuns: sortChecklistRunsDesc(fresh.checklistRuns),
     attachments: fresh.attachments,
+    wearItems: sortWearItems(fresh.wearItems),
+    partsInventory: sortPartsInventory(fresh.partsInventory),
   };
 }
 
@@ -187,6 +207,8 @@ export function buildHouseholdBackupJson(input: {
     checklistTemplates: input.bundle.checklistTemplates,
     checklistRuns: input.bundle.checklistRuns,
     attachments: input.bundle.attachments,
+    wearItems: input.bundle.wearItems,
+    partsInventory: input.bundle.partsInventory,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -258,6 +280,12 @@ export function parseAndNormalizeHouseholdBackup(
     : [];
   const rawAttachments = Array.isArray(parsed.attachments)
     ? (parsed.attachments as Partial<Attachment>[])
+    : [];
+  const rawWearItems = Array.isArray(parsed.wearItems)
+    ? (parsed.wearItems as Partial<WearItem>[])
+    : [];
+  const rawPartsInventory = Array.isArray(parsed.partsInventory)
+    ? (parsed.partsInventory as Partial<PartInventoryItem>[])
     : [];
 
   const migratedVehicles: Vehicle[] = rawVehicles
@@ -472,6 +500,10 @@ export function parseAndNormalizeHouseholdBackup(
       rotationIntervalKm: Number(s.rotationIntervalKm) || 10000,
       initialTreadDepthMm:
         typeof s.initialTreadDepthMm === 'number' ? s.initialTreadDepthMm : undefined,
+      startingTreadDepth:
+        typeof s.startingTreadDepth === 'number' ? s.startingTreadDepth : undefined,
+      minTreadDepth: typeof s.minTreadDepth === 'number' ? s.minTreadDepth : undefined,
+      treadUnit: s.treadUnit === '32nds' ? '32nds' : 'mm',
       installedDate: s.installedDate,
       installedTime: s.installedTime,
       installedOdometer:
@@ -531,6 +563,9 @@ export function parseAndNormalizeHouseholdBackup(
       overrideNextDueOdometer:
         typeof p.overrideNextDueOdometer === 'number' ? p.overrideNextDueOdometer : undefined,
       overrideNextDueDate: p.overrideNextDueDate,
+      ...(typeof p.snoozedUntil === 'string' && p.snoozedUntil.trim()
+        ? { snoozedUntil: p.snoozedUntil.trim() }
+        : {}),
       sortOrder: typeof p.sortOrder === 'number' ? p.sortOrder : idx,
       version: Number(p.version) || 1,
       syncStatus: targetSyncStatus,
@@ -671,6 +706,9 @@ export function parseAndNormalizeHouseholdBackup(
         : {}),
       itemsJson: typeof t.itemsJson === 'string' ? t.itemsJson : '[]',
       isPreset: Boolean(t.isPreset),
+      ...(typeof t.snoozedUntil === 'string' && t.snoozedUntil.trim()
+        ? { snoozedUntil: t.snoozedUntil.trim() }
+        : {}),
       version: Number(t.version) || 1,
       syncStatus: targetSyncStatus,
       createdAt: t.createdAt || now,
@@ -706,6 +744,75 @@ export function parseAndNormalizeHouseholdBackup(
       updatedAt: now,
     }));
 
+  const validWearCategories = new Set<string>(WEAR_ITEM_CATEGORIES.map((c) => c.id));
+
+  const migratedWearItems: WearItem[] = rawWearItems
+    .filter((w) => w && typeof w.vehicleId === 'string' && typeof w.name === 'string' && w.name.trim())
+    .map((w) => ({
+      id: w.id || makeId(),
+      householdId: targetHouseholdId,
+      vehicleId: w.vehicleId!,
+      name: w.name!.trim().slice(0, 100),
+      category:
+        typeof w.category === 'string' && validWearCategories.has(w.category)
+          ? (w.category as WearItemCategory)
+          : 'brakes',
+      position: typeof w.position === 'string' && w.position.trim() ? w.position.trim() : 'All',
+      unit: w.unit === '32nds' || w.unit === '%' ? w.unit : 'mm',
+      startingValue:
+        typeof w.startingValue === 'number' && Number.isFinite(w.startingValue)
+          ? Math.max(0, w.startingValue)
+          : 12,
+      minThreshold:
+        typeof w.minThreshold === 'number' && Number.isFinite(w.minThreshold)
+          ? Math.max(0, w.minThreshold)
+          : 3,
+      ...(typeof w.installedDate === 'string' && w.installedDate.trim()
+        ? { installedDate: w.installedDate.trim() }
+        : {}),
+      ...(typeof w.installedOdometer === 'number' && Number.isFinite(w.installedOdometer)
+        ? { installedOdometer: Math.max(0, Math.round(w.installedOdometer)) }
+        : {}),
+      readingsJson: typeof w.readingsJson === 'string' && w.readingsJson.trim() ? w.readingsJson : '[]',
+      isActive: w.isActive !== false,
+      version: Number(w.version) || 1,
+      syncStatus: targetSyncStatus,
+      createdAt: w.createdAt || now,
+      updatedAt: now,
+    }));
+
+  const validPartCategories = new Set<string>(PART_CATEGORIES.map((c) => c.id));
+
+  const migratedPartsInventory: PartInventoryItem[] = rawPartsInventory
+    .filter((p) => p && typeof p.name === 'string' && p.name.trim())
+    .map((p) => ({
+      id: p.id || makeId(),
+      householdId: targetHouseholdId,
+      ...(typeof p.vehicleId === 'string' && p.vehicleId.trim()
+        ? { vehicleId: p.vehicleId.trim() }
+        : {}),
+      name: p.name!.trim().slice(0, 120),
+      partNumber: typeof p.partNumber === 'string' ? p.partNumber.trim().slice(0, 80) : '',
+      category:
+        typeof p.category === 'string' && validPartCategories.has(p.category)
+          ? (p.category as PartCategory)
+          : 'filters',
+      quantityOnHand:
+        typeof p.quantityOnHand === 'number' && Number.isFinite(p.quantityOnHand)
+          ? Math.max(0, Number(p.quantityOnHand.toFixed(2)))
+          : 0,
+      ...(typeof p.unitCost === 'number' && Number.isFinite(p.unitCost) && p.unitCost >= 0
+        ? { unitCost: Number(p.unitCost.toFixed(2)) }
+        : {}),
+      currency: p.currency === 'USD' ? 'USD' : 'CAD',
+      vendor: typeof p.vendor === 'string' ? p.vendor.trim().slice(0, 100) : '',
+      notes: typeof p.notes === 'string' ? p.notes.trim().slice(0, 500) : '',
+      version: Number(p.version) || 1,
+      syncStatus: targetSyncStatus,
+      createdAt: p.createdAt || now,
+      updatedAt: now,
+    }));
+
   const bundle: HouseholdDataBundle = {
     vehicles: migratedVehicles,
     trips: migratedTrips,
@@ -717,6 +824,8 @@ export function parseAndNormalizeHouseholdBackup(
     checklistTemplates: migratedChecklistTemplates,
     checklistRuns: migratedChecklistRuns,
     attachments: migratedAttachments,
+    wearItems: migratedWearItems,
+    partsInventory: migratedPartsInventory,
   };
 
   const counts: BackupImportResult = {
@@ -730,6 +839,8 @@ export function parseAndNormalizeHouseholdBackup(
     checklistTemplates: migratedChecklistTemplates.length,
     checklistRuns: migratedChecklistRuns.length,
     attachments: migratedAttachments.length,
+    wearItems: migratedWearItems.length,
+    partsInventory: migratedPartsInventory.length,
   };
 
   return { bundle, counts };
@@ -739,9 +850,9 @@ export function mergeBundlesById(
   prev: HouseholdDataBundle,
   incoming: HouseholdDataBundle
 ): HouseholdDataBundle {
-  const mergeById = <T extends { id: string }>(a: T[], b: T[]): T[] => {
-    const map = new Map(a.map((x) => [x.id, x]));
-    for (const item of b) map.set(item.id, item);
+  const mergeById = <T extends { id: string }>(a: T[] = [], b: T[] = []): T[] => {
+    const map = new Map((a || []).map((x) => [x.id, x]));
+    for (const item of b || []) map.set(item.id, item);
     return Array.from(map.values());
   };
 
@@ -760,5 +871,7 @@ export function mergeBundlesById(
     ),
     checklistRuns: sortChecklistRunsDesc(mergeById(prev.checklistRuns, incoming.checklistRuns)),
     attachments: mergeById(prev.attachments, incoming.attachments),
+    wearItems: sortWearItems(mergeById(prev.wearItems, incoming.wearItems)),
+    partsInventory: sortPartsInventory(mergeById(prev.partsInventory, incoming.partsInventory)),
   };
 }

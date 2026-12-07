@@ -8,19 +8,23 @@ import {
   useExpenses,
   useIssues,
   useMaintenance,
+  usePartsInventory,
   useRecords,
   useRecordsBackup,
   useTires,
   useTrips,
+  useWearItems,
   type AttachmentsContextValue,
   type ChecklistsContextValue,
   type ExpensesContextValue,
   type IssuesContextValue,
   type MaintenanceContextValue,
+  type PartsInventoryContextValue,
   type RecordsBackupContextValue,
   type RecordsContextValue,
   type TiresContextValue,
   type TripsContextValue,
+  type WearItemsContextValue,
 } from './RecordsContext';
 import {
   SyncProvider,
@@ -47,6 +51,7 @@ export type {
   IssuesContextValue,
   LocalBootstrapStatus,
   MaintenanceContextValue,
+  PartsInventoryContextValue,
   RecordsBackupContextValue,
   RecordsContextValue,
   SyncContextValue,
@@ -56,6 +61,7 @@ export type {
   ToastMessage,
   TripsContextValue,
   UiPreferencesContextValue,
+  WearItemsContextValue,
 };
 
 export {
@@ -66,6 +72,7 @@ export {
   useFleet,
   useIssues,
   useMaintenance,
+  usePartsInventory,
   useRecords,
   useRecordsBackup,
   useSync,
@@ -73,6 +80,7 @@ export {
   useToasts,
   useTrips,
   useUiPreferences,
+  useWearItems,
 };
 
 export type AppContextValue = UiPreferencesContextValue &

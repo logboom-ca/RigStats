@@ -52,6 +52,12 @@ export {
 
 export {
   calculateWearProjection,
+  calculateWearItemProjection,
+  parseWearReadings,
+  serializeWearReadings,
+  appendWearReadingToJson,
+  formatWearValue,
+  WEAR_ITEM_STARTER_PRESETS,
   MIN_WEAR_PROJECTION_SPAN_KM,
   LOW_WEAR_PCT_THRESHOLD,
   LOW_WEAR_REMAINING_KM_THRESHOLD,
@@ -60,7 +66,17 @@ export {
   type WearReading,
   type WearProjectionInput,
   type WearProjectionResult,
+  type WearItemStarterPreset,
+  type WearItemProjectionContext,
+  type WearItemProjectionSummary,
 } from '../domain/wear';
+
+export {
+  applyPartInventoryDeductions,
+  appendPartsUsedToNotes,
+  type PartUsageSelection,
+  type PartDeductionOutcome,
+} from '../domain/parts';
 
 export {
   findDateRangeCandidateExpenses,
@@ -88,6 +104,8 @@ export {
   getEffectiveRenewalExpiryDate,
   getVehicleInsuranceExpiry,
   calculateUpcomingMaintenanceAlerts,
+  isReminderSnoozed,
+  computeSnoozeUntilDate,
   MAINTENANCE_EXCLUDED_MATCHES_STORAGE_KEY,
   loadExcludedMaintenanceMatches,
   saveExcludedMaintenanceMatches,

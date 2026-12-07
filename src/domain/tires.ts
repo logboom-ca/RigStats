@@ -377,22 +377,28 @@ export function calculateTireSetStats(
     }
   }
 
-  // Prepend initial tread depth baseline at set km = 0 when provided and not already captured at km 0
-  if (
-    typeof tireSet.initialTreadDepthMm === 'number' &&
-    Number.isFinite(tireSet.initialTreadDepthMm) &&
-    tireSet.initialTreadDepthMm > 0 &&
-    !hasMountBaselineTread
-  ) {
+  // Prepend starting tread depth baseline at set km = 0 when provided and not already captured at km 0
+  const effectiveStartingTread =
+    typeof tireSet.startingTreadDepth === 'number' &&
+    Number.isFinite(tireSet.startingTreadDepth) &&
+    tireSet.startingTreadDepth > 0
+      ? tireSet.startingTreadDepth
+      : typeof tireSet.initialTreadDepthMm === 'number' &&
+        Number.isFinite(tireSet.initialTreadDepthMm) &&
+        tireSet.initialTreadDepthMm > 0
+      ? tireSet.initialTreadDepthMm
+      : undefined;
+
+  if (effectiveStartingTread !== undefined && !hasMountBaselineTread) {
     const baselineDate = firstBaselineDate || activeMountDate || tireSet.purchaseDate || '';
     wearReadings.unshift({
       date: baselineDate,
       odometer: firstBaselineSetKm,
-      value: tireSet.initialTreadDepthMm,
+      value: effectiveStartingTread,
     });
     if (latestTreadAvgMm === null) {
-      latestTreadAvgMm = Number(tireSet.initialTreadDepthMm.toFixed(1));
-      latestTreadMinMm = Number(tireSet.initialTreadDepthMm.toFixed(1));
+      latestTreadAvgMm = Number(effectiveStartingTread.toFixed(1));
+      latestTreadMinMm = Number(effectiveStartingTread.toFixed(1));
     }
   }
 
@@ -507,17 +513,38 @@ export function calculateTireSetStats(
   }
 
   // Shared Wear Projection Engine:
-  // Winter / 3PMSF sets default to 4.0 mm minimum; all-season, AT, summer, and trailer sets default to 2.5 mm.
-  const minThresholdMm = !isTrailerDateScoped && tireSet.season === 'winter' ? 4.0 : 2.5;
-  const startingTreadMm =
-    typeof tireSet.initialTreadDepthMm === 'number' && tireSet.initialTreadDepthMm > 0
-      ? tireSet.initialTreadDepthMm
-      : wearReadings[0]?.value ?? (tireSet.season === 'winter' ? 9.5 : 8.5);
+  // Honors user-defined treadUnit ('mm' | '32nds'), startingTreadDepth, and minTreadDepth.
+  // Defaults: Winter / 3PMSF sets 4.0 mm (5/32"); all-season, AT, summer, and trailer sets 2.5 mm (3/32").
+  const treadUnit = tireSet.treadUnit === '32nds' ? '32nds' : 'mm';
+  const defaultMinThreshold =
+    treadUnit === '32nds'
+      ? !isTrailerDateScoped && tireSet.season === 'winter'
+        ? 5
+        : 3
+      : !isTrailerDateScoped && tireSet.season === 'winter'
+      ? 4.0
+      : 2.5;
+  const minThresholdVal =
+    typeof tireSet.minTreadDepth === 'number' &&
+    Number.isFinite(tireSet.minTreadDepth) &&
+    tireSet.minTreadDepth >= 0
+      ? tireSet.minTreadDepth
+      : defaultMinThreshold;
+  const defaultStartingTread =
+    treadUnit === '32nds'
+      ? tireSet.season === 'winter'
+        ? 12
+        : 10
+      : tireSet.season === 'winter'
+      ? 9.5
+      : 8.5;
+  const startingTreadVal =
+    effectiveStartingTread ?? wearReadings[0]?.value ?? defaultStartingTread;
 
   const wearProjection = calculateWearProjection({
-    startingValue: startingTreadMm,
-    minThreshold: minThresholdMm,
-    unit: 'mm',
+    startingValue: startingTreadVal,
+    minThreshold: minThresholdVal,
+    unit: treadUnit,
     readings: wearReadings,
   });
 

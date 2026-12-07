@@ -10,6 +10,7 @@ import {
   type Vehicle,
 } from '../types';
 import { addMonthsToIsoDate, getLatestOdometer } from '../domain/shared';
+import { isReminderSnoozed } from '../domain/maintenance';
 
 export function parseChecklistResults(resultsJson?: string | null): ChecklistRunItemResult[] {
   if (!resultsJson) return [];
@@ -162,6 +163,8 @@ export function calculateChecklistDueItems(
         template.intervalKm >= 100 &&
         vehicle.vehicleType !== 'trailer';
 
+      const templateSnoozed = isReminderSnoozed(template.snoozedUntil, referenceDateIso);
+
       if (!hasDueMonth && !hasIntervalMonths && !hasIntervalKm) {
         out.push({
           key: `${template.id}:${vehicle.id}`,
@@ -175,6 +178,8 @@ export function calculateChecklistDueItems(
           nextDueOdometer: null,
           daysUntilDue: null,
           kmRemaining: null,
+          snoozedUntil: template.snoozedUntil ?? null,
+          isSnoozed: templateSnoozed,
         });
         continue;
       }
@@ -282,6 +287,8 @@ export function calculateChecklistDueItems(
         nextDueOdometer,
         daysUntilDue,
         kmRemaining,
+        snoozedUntil: template.snoozedUntil ?? null,
+        isSnoozed: templateSnoozed,
       });
     }
   }

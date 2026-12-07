@@ -5,12 +5,14 @@ import type {
   ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
+  PartInventoryItem,
   TireEvent,
   TireSet,
   Trip,
   TripWaypoint,
   Vehicle,
   VehicleIssue,
+  WearItem,
 } from '../types';
 import {
   CHECKLIST_STARTER_PRESETS,
@@ -1599,6 +1601,170 @@ export function createDemoChecklistRuns(): ChecklistRun[] {
   return runs;
 }
 
+export function createDemoWearItems(): WearItem[] {
+  const now = new Date().toISOString();
+  const base = {
+    householdId: DEMO_HOUSEHOLD_ID,
+    version: 1,
+    syncStatus: 'synced' as const,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return [
+    {
+      ...base,
+      id: 'wear-demo-4r-front-pads',
+      vehicleId: 'veh-4runner-2012',
+      name: 'Front Brake Pads',
+      category: 'brakes',
+      position: 'Front',
+      unit: 'mm',
+      startingValue: 12,
+      minThreshold: 3,
+      installedDate: isoDaysAgo(420),
+      installedOdometer: 172000,
+      readingsJson: JSON.stringify([
+        { date: isoDaysAgo(420), odometer: 172000, value: 12, notes: 'New Akebono ceramic pads' },
+        { date: isoDaysAgo(180), odometer: 184500, value: 7.5, notes: 'Seasonal tire swap check' },
+        { date: isoDaysAgo(25), odometer: 193800, value: 4.5, notes: 'Inner pads wearing evenly' },
+      ]),
+      isActive: true,
+    },
+    {
+      ...base,
+      id: 'wear-demo-4r-rear-pads',
+      vehicleId: 'veh-4runner-2012',
+      name: 'Rear Brake Pads',
+      category: 'brakes',
+      position: 'Rear',
+      unit: 'mm',
+      startingValue: 10,
+      minThreshold: 3,
+      installedDate: isoDaysAgo(420),
+      installedOdometer: 172000,
+      readingsJson: JSON.stringify([
+        { date: isoDaysAgo(420), odometer: 172000, value: 10 },
+        { date: isoDaysAgo(25), odometer: 193800, value: 6.8 },
+      ]),
+      isActive: true,
+    },
+    {
+      ...base,
+      id: 'wear-demo-tundra-front-pads',
+      vehicleId: 'veh-tundra-2026',
+      name: 'Front Brake Pads',
+      category: 'brakes',
+      position: 'Front',
+      unit: 'mm',
+      startingValue: 12,
+      minThreshold: 3,
+      installedDate: isoDaysAgo(240),
+      installedOdometer: 1200,
+      readingsJson: JSON.stringify([
+        { date: isoDaysAgo(240), odometer: 1200, value: 12 },
+        { date: isoDaysAgo(30), odometer: 14800, value: 10.4 },
+      ]),
+      isActive: true,
+    },
+    {
+      ...base,
+      id: 'wear-demo-trailer-brake-shoes',
+      vehicleId: 'trl-escape-2009',
+      name: 'Electric Brake Shoes',
+      category: 'brakes',
+      position: 'All',
+      unit: 'mm',
+      startingValue: 5.5,
+      minThreshold: 1.5,
+      installedDate: isoDaysAgo(340),
+      installedOdometer: 26500,
+      readingsJson: JSON.stringify([
+        { date: isoDaysAgo(340), odometer: 26500, value: 5.5, notes: 'Dexter 10" electric backing plates' },
+        { date: isoDaysAgo(45), odometer: 32900, value: 4.1, notes: 'Bearing repack inspection' },
+      ]),
+      isActive: true,
+    },
+  ];
+}
+
+export function createDemoPartsInventory(): PartInventoryItem[] {
+  const now = new Date().toISOString();
+  const base = {
+    householdId: DEMO_HOUSEHOLD_ID,
+    version: 1,
+    syncStatus: 'synced' as const,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return [
+    {
+      ...base,
+      id: 'part-demo-toyota-oil-filter',
+      vehicleId: 'veh-tundra-2026',
+      name: 'Toyota OEM Oil Filter',
+      partNumber: '90915-YZZN1',
+      category: 'filters',
+      quantityOnHand: 4,
+      unitCost: 9.5,
+      currency: 'CAD',
+      vendor: 'OpenRoad Toyota',
+      notes: 'Bought 6-pack with drain plug crush washers.',
+    },
+    {
+      ...base,
+      id: 'part-demo-4r-oil-filter',
+      vehicleId: 'veh-4runner-2012',
+      name: '4Runner Cartridge Oil Filter',
+      partNumber: '04152-YZZA5',
+      category: 'filters',
+      quantityOnHand: 3,
+      unitCost: 8.75,
+      currency: 'CAD',
+      vendor: 'RockAuto',
+      notes: 'Includes housing O-rings.',
+    },
+    {
+      ...base,
+      id: 'part-demo-0w20-oil',
+      name: 'Kirkland 0W-20 Full Synthetic Oil (4.73L)',
+      partNumber: 'KS-0W20-5QT',
+      category: 'fluids',
+      quantityOnHand: 3,
+      unitCost: 24.99,
+      currency: 'CAD',
+      vendor: 'Costco',
+      notes: 'Universal for Tundra & 4Runner.',
+    },
+    {
+      ...base,
+      id: 'part-demo-crush-washers',
+      name: 'Toyota Drain Plug Crush Washers',
+      partNumber: '90430-12031',
+      category: 'hardware',
+      quantityOnHand: 12,
+      unitCost: 0.95,
+      currency: 'CAD',
+      vendor: 'Amazon.ca',
+      notes: '12mm blue fibre gaskets.',
+    },
+    {
+      ...base,
+      id: 'part-demo-trailer-seals',
+      vehicleId: 'trl-escape-2009',
+      name: 'Dexter 3500lb Double-Lip Grease Seals',
+      partNumber: '10-19 (171255TB)',
+      category: 'trailer',
+      quantityOnHand: 2,
+      unitCost: 6.25,
+      currency: 'CAD',
+      vendor: 'Princess Auto',
+      notes: 'Spare axle seals for annual wheel bearing repack.',
+    },
+  ];
+}
+
 export interface DemoStateBundle {
   vehicles: Vehicle[];
   expenses: Expense[];
@@ -1610,6 +1776,8 @@ export interface DemoStateBundle {
   checklistTemplates: ChecklistTemplate[];
   checklistRuns: ChecklistRun[];
   attachments: Attachment[];
+  wearItems: WearItem[];
+  partsInventory: PartInventoryItem[];
 }
 
 export function loadDemoState(): DemoStateBundle {
@@ -1637,6 +1805,10 @@ export function loadDemoState(): DemoStateBundle {
             ? parsed.checklistRuns
             : createDemoChecklistRuns(),
           attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
+          wearItems: Array.isArray(parsed.wearItems) ? parsed.wearItems : createDemoWearItems(),
+          partsInventory: Array.isArray(parsed.partsInventory)
+            ? parsed.partsInventory
+            : createDemoPartsInventory(),
         };
       }
     }
@@ -1654,6 +1826,8 @@ export function loadDemoState(): DemoStateBundle {
     checklistTemplates: createDemoChecklistTemplates(),
     checklistRuns: createDemoChecklistRuns(),
     attachments: [],
+    wearItems: createDemoWearItems(),
+    partsInventory: createDemoPartsInventory(),
   };
   saveDemoState(
     seeded.vehicles,
@@ -1665,7 +1839,9 @@ export function loadDemoState(): DemoStateBundle {
     seeded.attachments,
     seeded.vehicleIssues,
     seeded.checklistTemplates,
-    seeded.checklistRuns
+    seeded.checklistRuns,
+    seeded.wearItems,
+    seeded.partsInventory
   );
   return seeded;
 }
@@ -1680,7 +1856,9 @@ export function saveDemoState(
   attachments: Attachment[] = [],
   vehicleIssues: VehicleIssue[] = [],
   checklistTemplates: ChecklistTemplate[] = [],
-  checklistRuns: ChecklistRun[] = []
+  checklistRuns: ChecklistRun[] = [],
+  wearItems: WearItem[] = [],
+  partsInventory: PartInventoryItem[] = []
 ): void {
   try {
     localStorage.setItem(
@@ -1696,6 +1874,8 @@ export function saveDemoState(
         checklistTemplates,
         checklistRuns,
         attachments,
+        wearItems,
+        partsInventory,
       })
     );
   } catch {
@@ -1711,7 +1891,9 @@ export function clearDemoExpensesOnly(
   currentAttachments: Attachment[] = [],
   currentVehicleIssues: VehicleIssue[] = [],
   currentChecklistTemplates: ChecklistTemplate[] = [],
-  currentChecklistRuns: ChecklistRun[] = []
+  currentChecklistRuns: ChecklistRun[] = [],
+  currentWearItems: WearItem[] = [],
+  currentPartsInventory: PartInventoryItem[] = []
 ): DemoStateBundle {
   const cleanedIssues = currentVehicleIssues.map((issue) => ({
     ...issue,
@@ -1729,6 +1911,8 @@ export function clearDemoExpensesOnly(
     checklistTemplates: currentChecklistTemplates,
     checklistRuns: currentChecklistRuns,
     attachments: currentAttachments.filter((a) => a.entityType !== 'expense' && a.entityType !== 'trip'),
+    wearItems: currentWearItems,
+    partsInventory: currentPartsInventory,
   };
   saveDemoState(
     next.vehicles,
@@ -1740,7 +1924,9 @@ export function clearDemoExpensesOnly(
     next.attachments,
     next.vehicleIssues,
     next.checklistTemplates,
-    next.checklistRuns
+    next.checklistRuns,
+    next.wearItems,
+    next.partsInventory
   );
   return next;
 }
@@ -1757,6 +1943,8 @@ export function resetDemoToSampleData(): DemoStateBundle {
     checklistTemplates: createDemoChecklistTemplates(),
     checklistRuns: createDemoChecklistRuns(),
     attachments: [],
+    wearItems: createDemoWearItems(),
+    partsInventory: createDemoPartsInventory(),
   };
   saveDemoState(
     fresh.vehicles,
@@ -1768,7 +1956,9 @@ export function resetDemoToSampleData(): DemoStateBundle {
     fresh.attachments,
     fresh.vehicleIssues,
     fresh.checklistTemplates,
-    fresh.checklistRuns
+    fresh.checklistRuns,
+    fresh.wearItems,
+    fresh.partsInventory
   );
   return fresh;
 }

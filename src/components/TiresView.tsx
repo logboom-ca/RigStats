@@ -39,7 +39,9 @@ import {
   type TireSeason,
   type TireSet,
   type TireSetStatus,
+  type TireTreadUnit,
 } from '../types';
+import { formatWearValue } from '../domain/wear';
 
 const SEASON_ORDER: TireSeason[] = ['all_season', 'winter', 'all_terrain', 'summer'];
 
@@ -268,6 +270,8 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   const [setWarrantyKm, setSetWarrantyKm] = useState('');
   const [setRotationIntervalKm, setSetRotationIntervalKm] = useState('10000');
   const [setInitialTread, setSetInitialTread] = useState('');
+  const [setMinTread, setSetMinTread] = useState('');
+  const [setTreadUnit, setSetTreadUnit] = useState<TireTreadUnit>('mm');
   const [setInstalledDate, setSetInstalledDate] = useState('');
   const [setInstalledTime, setSetInstalledTime] = useState('');
   const [setInstalledOdometer, setSetInstalledOdometer] = useState('');
@@ -275,6 +279,13 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   const [setNotes, setSetNotes] = useState('');
   const [savingSet, setSavingSet] = useState(false);
   const [setError, setSetError] = useState<string | null>(null);
+
+  const getDefaultMinTread = (season: TireSeason, unit: TireTreadUnit): string => {
+    if (unit === '32nds') {
+      return !isTrailerActive && season === 'winter' ? '5' : '3';
+    }
+    return !isTrailerActive && season === 'winter' ? '4.0' : '2.5';
+  };
 
   const openAddSetModal = (presetSeason: TireSeason = 'all_season') => {
     const defaultMounted = !mountedSet;
@@ -289,7 +300,9 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     setSetPurchaseCost('');
     setSetWarrantyKm('');
     setSetRotationIntervalKm(presetSeason === 'winter' ? '8000' : '10000');
+    setSetTreadUnit('mm');
     setSetInitialTread('');
+    setSetMinTread(getDefaultMinTread(presetSeason, 'mm'));
     const today = getLocalDateString();
     const nowTime = getLocalTimeString();
     const initialSuggestedOdo =
@@ -311,6 +324,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
 
   const openEditSetModal = (set: TireSet) => {
     const stats = statsBySetId.get(set.id);
+    const unit: TireTreadUnit = set.treadUnit === '32nds' ? '32nds' : 'mm';
     setEditingSet(set);
     setSetName(set.name);
     setSetSeason(set.season);
@@ -322,7 +336,14 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     setSetPurchaseCost(set.purchaseCost !== undefined ? String(set.purchaseCost) : '');
     setSetWarrantyKm(set.warrantyKm !== undefined ? String(set.warrantyKm) : '');
     setSetRotationIntervalKm(String(set.rotationIntervalKm || 10000));
-    setSetInitialTread(set.initialTreadDepthMm !== undefined ? String(set.initialTreadDepthMm) : '');
+    setSetTreadUnit(unit);
+    const existingStart = set.startingTreadDepth ?? set.initialTreadDepthMm;
+    setSetInitialTread(existingStart !== undefined ? String(existingStart) : '');
+    setSetMinTread(
+      set.minTreadDepth !== undefined
+        ? String(set.minTreadDepth)
+        : getDefaultMinTread(set.season, unit)
+    );
     setSetInstalledDate(set.installedDate || stats?.lastMountEvent?.date || '');
     setSetInstalledTime(set.installedTime || stats?.lastMountEvent?.time || '');
     const effectiveInstalledOdo =
@@ -362,6 +383,15 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     const costNum = setPurchaseCost.trim() ? parseFloat(setPurchaseCost) : undefined;
     const warrantyNum = setWarrantyKm.trim() ? parseInt(setWarrantyKm, 10) : undefined;
     const initTreadNum = parseOptionalFloat(setInitialTread);
+    const minTreadNum = parseOptionalFloat(setMinTread);
+    if (
+      initTreadNum !== undefined &&
+      minTreadNum !== undefined &&
+      minTreadNum >= initTreadNum
+    ) {
+      setSetError('Minimum replace threshold must be less than starting tread depth.');
+      return;
+    }
     const installedOdoNum = setInstalledOdometer.trim()
       ? Math.round(Number(setInstalledOdometer))
       : undefined;
@@ -389,7 +419,10 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
         ? { warrantyKm: warrantyNum }
         : {}),
       rotationIntervalKm: rotInterval,
-      ...(initTreadNum !== undefined ? { initialTreadDepthMm: initTreadNum } : {}),
+      initialTreadDepthMm: initTreadNum,
+      startingTreadDepth: initTreadNum,
+      minTreadDepth: minTreadNum,
+      treadUnit: setTreadUnit,
       installedDate: setInstalledDate.trim() || undefined,
       installedTime: setInstalledTime.trim() || undefined,
       installedOdometer: installedOdoNum,
@@ -927,18 +960,29 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                       <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
                         Tread Depth
                       </span>
-                      <span className="text-sm sm:text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                        {stats.latestTreadAvgMm !== null ? `${stats.latestTreadAvgMm} mm` : '—'}
-                      </span>
-                      <span className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
-                        {stats.wearRateMmPer10kKm !== null
-                          ? `${stats.wearRateMmPer10kKm} mm/10k`
-                          : stats.latestTreadMinMm !== null
-                          ? `Min ${stats.latestTreadMinMm} mm`
-                          : set.initialTreadDepthMm
-                          ? `New ${set.initialTreadDepthMm} mm`
-                          : 'No gauge log'}
-                      </span>
+                      {(() => {
+                        const unit: TireTreadUnit = set.treadUnit === '32nds' ? '32nds' : 'mm';
+                        const unitSuffix = unit === '32nds' ? '/32"' : ' mm';
+                        const startTread = set.startingTreadDepth ?? set.initialTreadDepthMm;
+                        return (
+                          <>
+                            <span className="text-sm sm:text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                              {stats.latestTreadAvgMm !== null
+                                ? formatWearValue(stats.latestTreadAvgMm, unit)
+                                : '—'}
+                            </span>
+                            <span className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
+                              {stats.wearRateMmPer10kKm !== null
+                                ? `${stats.wearRateMmPer10kKm}${unitSuffix}/10k`
+                                : stats.latestTreadMinMm !== null
+                                ? `Min ${formatWearValue(stats.latestTreadMinMm, unit)}`
+                                : startTread
+                                ? `New ${formatWearValue(startTread, unit)}`
+                                : 'No gauge log'}
+                            </span>
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
 
@@ -946,6 +990,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                   {(() => {
                     const wp = stats.wearProjection;
                     if (!wp) return null;
+                    const unitSuffix = wp.unit === '32nds' ? '/32"' : ' mm';
                     const barColor =
                       wp.status === 'replace'
                         ? 'bg-[#B8432E]'
@@ -972,7 +1017,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
                           <span className="font-sans text-[#555B55] dark:text-[#9FA6A0]">
-                            Usable Tread Life (min {wp.minThreshold} mm)
+                            Usable Tread Life (min {formatWearValue(wp.minThreshold, wp.unit)})
                           </span>
                           <span className={`font-semibold ${textColor}`}>
                             {wp.status === 'replace'
@@ -993,7 +1038,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                             <>
                               ~{formatNumber(wp.projectedRemainingKm)} km remaining
                               {wp.wearRatePer10kKm !== null
-                                ? ` · ${wp.wearRatePer10kKm} mm / 10k km`
+                                ? ` · ${wp.wearRatePer10kKm}${unitSuffix} / 10k km`
                                 : ''}
                             </>
                           ) : wp.hasEnoughData && wp.wearRatePer10kKm === 0 ? (
@@ -1318,8 +1363,9 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                         <>
                           <span>·</span>
                           <span>
-                            Tread (mm): FL {ev.treadDepthFL ?? '—'} / FR {ev.treadDepthFR ?? '—'} /
-                            RL {ev.treadDepthRL ?? '—'} / RR {ev.treadDepthRR ?? '—'}
+                            Tread ({set?.treadUnit === '32nds' ? '32nds' : 'mm'}): FL{' '}
+                            {ev.treadDepthFL ?? '—'} / FR {ev.treadDepthFR ?? '—'} / RL{' '}
+                            {ev.treadDepthRL ?? '—'} / RR {ev.treadDepthRR ?? '—'}
                           </span>
                         </>
                       )}
@@ -1501,20 +1547,73 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                     className={`${inputClass} font-mono tabular-nums`}
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                    Initial Tread Depth (mm)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    max="25"
-                    step="0.1"
-                    placeholder="e.g. 10.5"
-                    value={setInitialTread}
-                    onChange={(e) => setSetInitialTread(e.target.value)}
-                    className={`${inputClass} font-mono tabular-nums`}
-                  />
+                {/* Tread Depth & Wear Threshold Settings */}
+                <div className="sm:col-span-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      Tread Depth &amp; Wear Thresholds
+                    </span>
+                    <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+                      {(['mm', '32nds'] as TireTreadUnit[]).map((u) => (
+                        <button
+                          key={u}
+                          type="button"
+                          onClick={() => {
+                            if (u === setTreadUnit) return;
+                            const prevDefaultMin = getDefaultMinTread(setSeason, setTreadUnit);
+                            setSetTreadUnit(u);
+                            if (!setMinTread.trim() || setMinTread.trim() === prevDefaultMin) {
+                              setSetMinTread(getDefaultMinTread(setSeason, u));
+                            }
+                          }}
+                          className={`min-h-[26px] px-2.5 rounded text-[11px] font-mono font-semibold transition-colors ${
+                            setTreadUnit === u
+                              ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                              : 'text-[#555B55] dark:text-[#9FA6A0]'
+                          }`}
+                        >
+                          {u === '32nds' ? '32nds"' : 'mm'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                        Starting Tread Depth ({setTreadUnit === '32nds' ? '32nds"' : 'mm'})
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max={setTreadUnit === '32nds' ? '32' : '25'}
+                        step="0.1"
+                        placeholder={setTreadUnit === '32nds' ? 'e.g. 12' : 'e.g. 10.5'}
+                        value={setInitialTread}
+                        onChange={(e) => setSetInitialTread(e.target.value)}
+                        className={`${inputClass} font-mono tabular-nums`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                        Min Replace Threshold ({setTreadUnit === '32nds' ? '32nds"' : 'mm'})
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max={setTreadUnit === '32nds' ? '20' : '15'}
+                        step="0.1"
+                        placeholder={getDefaultMinTread(setSeason, setTreadUnit)}
+                        value={setMinTread}
+                        onChange={(e) => setSetMinTread(e.target.value)}
+                        className={`${inputClass} font-mono tabular-nums`}
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    Powers the wear projection bar and Dashboard low-tread alerts. Defaults: Winter{' '}
+                    {setTreadUnit === '32nds' ? '5/32"' : '4.0 mm'}, All-Season / Trailer{' '}
+                    {setTreadUnit === '32nds' ? '3/32"' : '2.5 mm'}.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
@@ -1821,37 +1920,42 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                 </div>
               </div>
 
-              {swapRemoveSetId && (
-                <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2">
-                  <span className="block text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                    Outgoing Set Tread Depth on Removal (Optional, mm)
-                  </span>
-                  <div className="grid grid-cols-4 gap-2">
-                    {[
-                      { label: 'FL', val: swapFl, set: setSwapFl },
-                      { label: 'FR', val: swapFr, set: setSwapFr },
-                      { label: 'RL', val: swapRl, set: setSwapRl },
-                      { label: 'RR', val: swapRr, set: setSwapRr },
-                    ].map((c) => (
-                      <div key={c.label}>
-                        <label className="block text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                          {c.label}
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="25"
-                          step="0.1"
-                          placeholder="mm"
-                          value={c.val}
-                          onChange={(e) => c.set(e.target.value)}
-                          className={`${inputClass} font-mono tabular-nums px-2`}
-                        />
-                      </div>
-                    ))}
+              {swapRemoveSetId && (() => {
+                const outgoingUnit =
+                  tireSetById.get(swapRemoveSetId)?.treadUnit === '32nds' ? '32nds' : 'mm';
+                const unitLabel = outgoingUnit === '32nds' ? '32nds"' : 'mm';
+                return (
+                  <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2">
+                    <span className="block text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      Outgoing Set Tread Depth on Removal (Optional, {unitLabel})
+                    </span>
+                    <div className="grid grid-cols-4 gap-2">
+                      {[
+                        { label: 'FL', val: swapFl, set: setSwapFl },
+                        { label: 'FR', val: swapFr, set: setSwapFr },
+                        { label: 'RL', val: swapRl, set: setSwapRl },
+                        { label: 'RR', val: swapRr, set: setSwapRr },
+                      ].map((c) => (
+                        <div key={c.label}>
+                          <label className="block text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                            {c.label}
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max={outgoingUnit === '32nds' ? '32' : '25'}
+                            step="0.1"
+                            placeholder={unitLabel}
+                            value={c.val}
+                            onChange={(e) => c.set(e.target.value)}
+                            className={`${inputClass} font-mono tabular-nums px-2`}
+                          />
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2041,35 +2145,42 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                 </div>
               )}
 
-              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2">
-                <span className="block text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                  Corner Tread Depth (Optional, mm)
-                </span>
-                <div className="grid grid-cols-4 gap-2">
-                  {[
-                    { label: 'FL', val: evFl, set: setEvFl },
-                    { label: 'FR', val: evFr, set: setEvFr },
-                    { label: 'RL', val: evRl, set: setEvRl },
-                    { label: 'RR', val: evRr, set: setEvRr },
-                  ].map((c) => (
-                    <div key={c.label}>
-                      <label className="block text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                        {c.label}
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        max="25"
-                        step="0.1"
-                        placeholder="mm"
-                        value={c.val}
-                        onChange={(e) => c.set(e.target.value)}
-                        className={`${inputClass} font-mono tabular-nums px-2`}
-                      />
+              {(() => {
+                const evUnit =
+                  tireSetById.get(evTireSetId)?.treadUnit === '32nds' ? '32nds' : 'mm';
+                const unitLabel = evUnit === '32nds' ? '32nds"' : 'mm';
+                return (
+                  <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2">
+                    <span className="block text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                      Corner Tread Depth (Optional, {unitLabel})
+                    </span>
+                    <div className="grid grid-cols-4 gap-2">
+                      {[
+                        { label: 'FL', val: evFl, set: setEvFl },
+                        { label: 'FR', val: evFr, set: setEvFr },
+                        { label: 'RL', val: evRl, set: setEvRl },
+                        { label: 'RR', val: evRr, set: setEvRr },
+                      ].map((c) => (
+                        <div key={c.label}>
+                          <label className="block text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                            {c.label}
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max={evUnit === '32nds' ? '32' : '25'}
+                            step="0.1"
+                            placeholder={unitLabel}
+                            value={c.val}
+                            onChange={(e) => c.set(e.target.value)}
+                            className={`${inputClass} font-mono tabular-nums px-2`}
+                          />
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              </div>
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">

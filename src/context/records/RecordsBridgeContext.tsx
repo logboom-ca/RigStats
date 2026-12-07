@@ -15,11 +15,13 @@ import {
   putChecklistTemplatesBulkLocal,
   putExpensesBulkLocal,
   putMaintenancePlansBulkLocal,
+  putPartsInventoryBulkLocal,
   putTireEventsBulkLocal,
   putTireSetsBulkLocal,
   putTripsBulkLocal,
   putVehicleIssuesBulkLocal,
   putVehiclesBulkLocal,
+  putWearItemsBulkLocal,
 } from '../../services/localDb';
 import type {
   Attachment,
@@ -27,10 +29,12 @@ import type {
   ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
+  PartInventoryItem,
   TireEvent,
   TireSet,
   Trip,
   VehicleIssue,
+  WearItem,
 } from '../../types';
 import { useSyncBridge, useUiPreferences } from '../SyncContext';
 
@@ -55,6 +59,8 @@ export interface RecordsBridgeApi {
   registerChecklistTemplatesSlice: (slice: EntitySliceHandle<ChecklistTemplate>) => void;
   registerChecklistRunsSlice: (slice: EntitySliceHandle<ChecklistRun>) => void;
   registerAttachmentsSlice: (slice: EntitySliceHandle<Attachment>) => void;
+  registerWearItemsSlice: (slice: EntitySliceHandle<WearItem>) => void;
+  registerPartsInventorySlice: (slice: EntitySliceHandle<PartInventoryItem>) => void;
 
   // Cross-entity hook registration
   registerMaintenancePlanSyncer: (
@@ -84,6 +90,10 @@ export interface RecordsBridgeApi {
   setChecklistRuns: (next: ChecklistRun[]) => void;
   getAttachments: () => Attachment[];
   setAttachments: (next: Attachment[]) => void;
+  getWearItems: () => WearItem[];
+  setWearItems: (next: WearItem[]) => void;
+  getPartsInventory: () => PartInventoryItem[];
+  setPartsInventory: (next: PartInventoryItem[]) => void;
 
   // Cross-entity side effects
   syncMaintenancePlansForExpense: (expense: Expense) => Promise<MaintenancePlanItem[]>;
@@ -117,6 +127,8 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
   const checklistTemplatesSliceRef = useRef<EntitySliceHandle<ChecklistTemplate> | null>(null);
   const checklistRunsSliceRef = useRef<EntitySliceHandle<ChecklistRun> | null>(null);
   const attachmentsSliceRef = useRef<EntitySliceHandle<Attachment> | null>(null);
+  const wearItemsSliceRef = useRef<EntitySliceHandle<WearItem> | null>(null);
+  const partsInventorySliceRef = useRef<EntitySliceHandle<PartInventoryItem> | null>(null);
 
   const syncPlansFnRef = useRef<((expense: Expense) => Promise<MaintenancePlanItem[]>) | null>(
     null
@@ -155,6 +167,12 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       registerAttachmentsSlice: (slice) => {
         attachmentsSliceRef.current = slice;
       },
+      registerWearItemsSlice: (slice) => {
+        wearItemsSliceRef.current = slice;
+      },
+      registerPartsInventorySlice: (slice) => {
+        partsInventorySliceRef.current = slice;
+      },
       registerMaintenancePlanSyncer: (fn) => {
         syncPlansFnRef.current = fn;
       },
@@ -182,6 +200,10 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       setChecklistRuns: (next) => checklistRunsSliceRef.current?.set(next),
       getAttachments: () => attachmentsSliceRef.current?.get() ?? [],
       setAttachments: (next) => attachmentsSliceRef.current?.set(next),
+      getWearItems: () => wearItemsSliceRef.current?.get() ?? [],
+      setWearItems: (next) => wearItemsSliceRef.current?.set(next),
+      getPartsInventory: () => partsInventorySliceRef.current?.get() ?? [],
+      setPartsInventory: (next) => partsInventorySliceRef.current?.set(next),
       syncMaintenancePlansForExpense: async (expense) =>
         syncPlansFnRef.current
           ? syncPlansFnRef.current(expense)
@@ -210,6 +232,8 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       api.setChecklistTemplates(bundle.checklistTemplates);
       api.setChecklistRuns(bundle.checklistRuns);
       api.setAttachments(bundle.attachments);
+      api.setWearItems(bundle.wearItems);
+      api.setPartsInventory(bundle.partsInventory);
     },
     getRecordsBundle: () => ({
       expenses: api.getExpenses(),
@@ -221,6 +245,8 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       checklistTemplates: api.getChecklistTemplates(),
       checklistRuns: api.getChecklistRuns(),
       attachments: api.getAttachments(),
+      wearItems: api.getWearItems(),
+      partsInventory: api.getPartsInventory(),
     }),
     getRecordByTypeAndId: (entityType, id) => {
       if (entityType === 'trip') return api.getTrips().find((t) => t.id === id);
@@ -238,6 +264,12 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       if (entityType === 'checklistRun') {
         return api.getChecklistRuns().find((r) => r.id === id);
+      }
+      if (entityType === 'wearItem') {
+        return api.getWearItems().find((w) => w.id === id);
+      }
+      if (entityType === 'partInventory') {
+        return api.getPartsInventory().find((p) => p.id === id);
       }
       return undefined;
     },
@@ -263,6 +295,8 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const currentExpenses = api.getExpenses();
       const currentTemplates = api.getChecklistTemplates();
       const currentRuns = api.getChecklistRuns();
+      const currentWearItems = api.getWearItems();
+      const currentPartsInventory = api.getPartsInventory();
 
       const removedIssueIds = new Set(
         currentIssues.filter((i) => i.vehicleId === vehicleId).map((i) => i.id)
@@ -279,6 +313,10 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       const nextChecklistRuns = currentRuns.filter((r) => r.vehicleId !== vehicleId);
       const nextChecklistTemplates = currentTemplates.map((t) =>
         t.vehicleId === vehicleId ? { ...t, vehicleId: undefined } : t
+      );
+      const nextWearItems = currentWearItems.filter((w) => w.vehicleId !== vehicleId);
+      const nextPartsInventory = currentPartsInventory.map((p) =>
+        p.vehicleId === vehicleId ? { ...p, vehicleId: undefined } : p
       );
       const nextAttachments = currentAttachments.filter(
         (a) =>
@@ -302,6 +340,8 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
       api.setChecklistTemplates(nextChecklistTemplates);
       api.setChecklistRuns(nextChecklistRuns);
       api.setAttachments(nextAttachments);
+      api.setWearItems(nextWearItems);
+      api.setPartsInventory(nextPartsInventory);
 
       syncBridge.persistDemoSnapshot({
         trips: nextTrips,
@@ -310,6 +350,8 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         checklistTemplates: nextChecklistTemplates,
         checklistRuns: nextChecklistRuns,
         attachments: nextAttachments,
+        wearItems: nextWearItems,
+        partsInventory: nextPartsInventory,
       });
     },
   });
@@ -352,6 +394,8 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
         await putChecklistTemplatesBulkLocal(migrated.checklistTemplates);
         await putChecklistRunsBulkLocal(migrated.checklistRuns);
         await putAttachmentsBulkLocal(migrated.attachments);
+        await putWearItemsBulkLocal(migrated.wearItems);
+        await putPartsInventoryBulkLocal(migrated.partsInventory);
         await syncBridge.refreshFromIndexedDb();
         if (isOnline && isConnected) {
           void syncBridge.triggerBackgroundSync({ silent: true });
@@ -365,6 +409,8 @@ export const RecordsBridgeProvider: React.FC<{ children: React.ReactNode }> = ({
           counts.checklistTemplates > 0 || counts.checklistRuns > 0
             ? `, ${counts.checklistTemplates} checklists`
             : ''
+        }${counts.wearItems > 0 ? `, ${counts.wearItems} wear trackers` : ''}${
+          counts.partsInventory > 0 ? `, ${counts.partsInventory} parts` : ''
         }${counts.attachments > 0 ? `, ${counts.attachments} attachments` : ''}.`
       );
 

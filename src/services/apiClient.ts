@@ -5,6 +5,7 @@ import type {
   ChecklistTemplate,
   Expense,
   MaintenancePlanItem,
+  PartInventoryItem,
   RemoteFetchResult,
   RemoteUpsertResult,
   ScannedReceiptData,
@@ -14,6 +15,7 @@ import type {
   Trip,
   Vehicle,
   VehicleIssue,
+  WearItem,
 } from '../types';
 
 export interface ApiErrorOptions {
@@ -856,7 +858,9 @@ export type SyncBatchBucketKey =
   | 'tireEvents'
   | 'checklistTemplates'
   | 'checklistRuns'
-  | 'vehicleIssues';
+  | 'vehicleIssues'
+  | 'wearItems'
+  | 'partsInventory';
 
 export interface SyncBatchPayload {
   updatedAfter?: string;
@@ -871,6 +875,8 @@ export interface SyncBatchPayload {
     checklistTemplates?: ChecklistTemplate[];
     checklistRuns?: ChecklistRun[];
     vehicleIssues?: VehicleIssue[];
+    wearItems?: WearItem[];
+    partsInventory?: PartInventoryItem[];
   };
   deletes?: Partial<Record<SyncBatchBucketKey | 'attachments', string[]>>;
   forceOverwriteIds?: Partial<Record<SyncBatchBucketKey, string[]>>;
@@ -886,6 +892,8 @@ export interface SyncBatchDeltas {
   checklistTemplates: RemoteFetchResult<ChecklistTemplate>;
   checklistRuns: RemoteFetchResult<ChecklistRun>;
   vehicleIssues: RemoteFetchResult<VehicleIssue>;
+  wearItems: RemoteFetchResult<WearItem>;
+  partsInventory: RemoteFetchResult<PartInventoryItem>;
   attachments: RemoteFetchResult<Attachment>;
 }
 
@@ -909,6 +917,8 @@ function emptyBucketList(): Record<SyncBatchBucketKey, string[]> {
     checklistTemplates: [],
     checklistRuns: [],
     vehicleIssues: [],
+    wearItems: [],
+    partsInventory: [],
   };
 }
 
@@ -923,6 +933,8 @@ function emptyVersionMap(): Record<SyncBatchBucketKey, Record<string, number>> {
     checklistTemplates: {},
     checklistRuns: {},
     vehicleIssues: {},
+    wearItems: {},
+    partsInventory: {},
   };
 }
 
@@ -995,6 +1007,8 @@ export async function syncBatchRemote(
         checklistTemplates: normalizeDeltaSlice<ChecklistTemplate>(rawDeltas.checklistTemplates),
         checklistRuns: normalizeDeltaSlice<ChecklistRun>(rawDeltas.checklistRuns),
         vehicleIssues: normalizeDeltaSlice<VehicleIssue>(rawDeltas.vehicleIssues),
+        wearItems: normalizeDeltaSlice<WearItem>(rawDeltas.wearItems),
+        partsInventory: normalizeDeltaSlice<PartInventoryItem>(rawDeltas.partsInventory),
         attachments: normalizeDeltaSlice<Attachment>(rawDeltas.attachments),
       }
     : null;

@@ -16,7 +16,7 @@ interface MaintenanceNotificationManagerProps {
 export const MaintenanceNotificationManager: React.FC<MaintenanceNotificationManagerProps> = ({
   onOpenReport,
 }) => {
-  const { vehicles, expenses, tireSets, tireEvents, maintenancePlans, dataLoading } = useApp();
+  const { vehicles, expenses, tireSets, tireEvents, maintenancePlans, wearItems, trips, dataLoading } = useApp();
   const [prefs, setPrefs] = useState<MaintenanceNotificationPrefs>(() => loadNotificationPrefs());
 
   useEffect(() => {
@@ -40,9 +40,11 @@ export const MaintenanceNotificationManager: React.FC<MaintenanceNotificationMan
       tireEvents,
       'all',
       undefined,
-      maintenancePlans
+      maintenancePlans,
+      wearItems,
+      trips
     );
-  }, [vehicles, expenses, tireSets, tireEvents, maintenancePlans, dataLoading]);
+  }, [vehicles, expenses, tireSets, tireEvents, maintenancePlans, wearItems, trips, dataLoading]);
 
   // Evaluate and pop up browser notifications whenever alerts change or preferences enable
   useEffect(() => {

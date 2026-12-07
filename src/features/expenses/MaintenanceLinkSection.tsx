@@ -1,5 +1,5 @@
 import React from 'react';
-import { CalendarClock, ChevronDown, ChevronUp } from 'lucide-react';
+import { CalendarClock, ChevronDown, ChevronUp, Gauge, Minus, Package, Plus, RotateCcw } from 'lucide-react';
 import { IsoDateInput } from '../../components/IsoDateInput';
 import {
   addMonthsToIsoDate,
@@ -7,6 +7,7 @@ import {
   isQuickFillPresetSelected,
   toggleQuickFillPresetInNotes,
 } from '../../utils/calculations';
+import { formatWearValue, parseWearReadings } from '../../domain/wear';
 import {
   INSURANCE_SUBCATEGORIES,
   OPERATING_SUBCATEGORIES,
@@ -21,7 +22,9 @@ import {
   type CurrencyCode,
   type ExpenseType,
   type MaintenancePlanItem,
+  type PartInventoryItem,
   type VehicleIssue,
+  type WearItem,
   type WheelPosition,
 } from '../../types';
 import { MaintenanceTaxonomyPicker } from './MaintenanceTaxonomyPicker';
@@ -68,6 +71,21 @@ interface MaintenanceLinkSectionProps {
   onRemoveLineItem: (id: string) => void;
   autoSumTotal: boolean;
   onSyncTotalToSum: () => void;
+  isEditing?: boolean;
+  activeWearItemsForVehicle?: WearItem[];
+  showWearCheckInSection?: boolean;
+  resettableWearItems?: WearItem[];
+  showWearMeasurements?: boolean;
+  setShowWearMeasurements?: React.Dispatch<React.SetStateAction<boolean>>;
+  wearReadingInputs?: Record<string, string>;
+  setWearReadingInputs?: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  resetWearItemIds?: string[];
+  setResetWearItemIds?: React.Dispatch<React.SetStateAction<string[]>>;
+  availableShelfParts?: PartInventoryItem[];
+  showPartsShelfPicker?: boolean;
+  setShowPartsShelfPicker?: React.Dispatch<React.SetStateAction<boolean>>;
+  selectedShelfParts?: Record<string, number>;
+  setSelectedShelfParts?: React.Dispatch<React.SetStateAction<Record<string, number>>>;
 }
 
 export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
@@ -111,6 +129,21 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
   onRemoveLineItem,
   autoSumTotal,
   onSyncTotalToSum,
+  isEditing = false,
+  activeWearItemsForVehicle = [],
+  showWearCheckInSection = false,
+  resettableWearItems = [],
+  showWearMeasurements = false,
+  setShowWearMeasurements,
+  wearReadingInputs = {},
+  setWearReadingInputs,
+  resetWearItemIds = [],
+  setResetWearItemIds,
+  availableShelfParts = [],
+  showPartsShelfPicker = false,
+  setShowPartsShelfPicker,
+  selectedShelfParts = {},
+  setSelectedShelfParts,
 }) => {
   const flatSubCategories =
     type === 'insurance' ? INSURANCE_SUBCATEGORIES : OPERATING_SUBCATEGORIES;
@@ -373,6 +406,262 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
           </div>
         </div>
       )}
+
+      {/* Wave 2: One-Tap Reset Wear to New (Brake Pads / Trailer Electric Brakes Replacement) */}
+      {type === 'maintenance' && resettableWearItems.length > 0 && setResetWearItemIds && (
+        <div className="rounded-lg border border-[#C96F43]/45 bg-[#C96F43]/8 p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              <RotateCcw className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+              Reset Wear to New (Archives Previous Set)
+            </span>
+            {resetWearItemIds.length > 0 && (
+              <span className="text-[11px] font-mono text-[#C96F43] font-semibold">
+                {resetWearItemIds.length} resetting
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+            Check replaced brake wear trackers to archive the worn set and start a fresh baseline at
+            this service date &amp; odometer.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+            {resettableWearItems.map((item) => {
+              const checked = resetWearItemIds.includes(item.id);
+              return (
+                <label
+                  key={item.id}
+                  className={`flex items-center gap-2 min-h-[40px] px-2.5 py-2 rounded-md border text-xs cursor-pointer transition-colors ${
+                    checked
+                      ? 'border-[#C96F43] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                      : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[#555B55] dark:text-[#9FA6A0]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setResetWearItemIds((prev) =>
+                        prev.includes(item.id)
+                          ? prev.filter((id) => id !== item.id)
+                          : [...prev, item.id]
+                      )
+                    }
+                    className="w-4 h-4 accent-[#C96F43] shrink-0"
+                  />
+                  <span className="truncate font-medium flex-1">{item.name}</span>
+                  <span className="text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                    → {formatWearValue(item.startingValue, item.unit)}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Wave 2: Optional Collapsible Wear Measurements Check-In (Brakes & Inspections) */}
+      {type === 'maintenance' &&
+        showWearCheckInSection &&
+        activeWearItemsForVehicle.length > 0 &&
+        setShowWearMeasurements &&
+        setWearReadingInputs && (() => {
+          const filledCount = Object.entries(wearReadingInputs).filter(
+            ([id, val]) => !resetWearItemIds.includes(id) && val.trim() !== ''
+          ).length;
+          return (
+            <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setShowWearMeasurements((prev) => !prev)}
+                className="w-full min-h-[36px] flex items-center justify-between gap-2 text-left"
+              >
+                <div className="min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                    <Gauge className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                    Record Wear Measurements (Optional)
+                  </span>
+                  <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    {filledCount > 0
+                      ? `${filledCount} ${filledCount === 1 ? 'reading' : 'readings'} queued to append on save`
+                      : 'Log brake pad or consumable thickness directly from this inspection'}
+                  </span>
+                </div>
+                {showWearMeasurements ? (
+                  <ChevronUp className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] shrink-0" />
+                )}
+              </button>
+
+              {showWearMeasurements && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+                  {activeWearItemsForVehicle.map((item) => {
+                    const isResetting = resetWearItemIds.includes(item.id);
+                    const readings = parseWearReadings(item.readingsJson);
+                    const latest = readings.length > 0 ? readings[readings.length - 1] : null;
+                    return (
+                      <div key={item.id} className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            htmlFor={`exp-wear-${item.id}`}
+                            className="text-[11px] font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate"
+                          >
+                            {item.name}
+                            <span className="ml-1 text-[#555B55] dark:text-[#9FA6A0]">
+                              ({item.unit === '32nds' ? '32nds"' : item.unit})
+                            </span>
+                          </label>
+                          <span className="text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                            {latest
+                              ? `Last ${formatWearValue(latest.value, item.unit)}`
+                              : `New ${formatWearValue(item.startingValue, item.unit)}`}
+                          </span>
+                        </div>
+                        <input
+                          id={`exp-wear-${item.id}`}
+                          type="number"
+                          inputMode="decimal"
+                          step="0.1"
+                          min="0"
+                          disabled={isResetting}
+                          placeholder={
+                            isResetting
+                              ? `Resetting to ${formatWearValue(item.startingValue, item.unit)}`
+                              : `e.g. ${item.minThreshold + Math.round((item.startingValue - item.minThreshold) * 0.5)}`
+                          }
+                          value={isResetting ? '' : wearReadingInputs[item.id] ?? ''}
+                          onChange={(e) =>
+                            setWearReadingInputs((prev) => ({
+                              ...prev,
+                              [item.id]: e.target.value,
+                            }))
+                          }
+                          className={`${inputClass} min-h-[40px] text-sm font-mono tabular-nums disabled:opacity-55`}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+      {/* Wave 2: Optional Collapsible Use Parts from Shelf (DIY Inventory Deduction) */}
+      {type === 'maintenance' &&
+        !isEditing &&
+        availableShelfParts.length > 0 &&
+        setShowPartsShelfPicker &&
+        setSelectedShelfParts && (() => {
+          const pickedEntries = Object.entries(selectedShelfParts).filter(([, q]) => q > 0);
+          return (
+            <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setShowPartsShelfPicker((prev) => !prev)}
+                className="w-full min-h-[36px] flex items-center justify-between gap-2 text-left"
+              >
+                <div className="min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                    <Package className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                    Use Parts from Shelf (Optional)
+                  </span>
+                  <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    {pickedEntries.length > 0
+                      ? `${pickedEntries.length} ${pickedEntries.length === 1 ? 'item' : 'items'} selected · deducts stock without double-counting cost`
+                      : `${availableShelfParts.length} in-stock ${availableShelfParts.length === 1 ? 'part' : 'parts'} available · deducts stock & logs part numbers in notes`}
+                  </span>
+                </div>
+                {showPartsShelfPicker ? (
+                  <ChevronUp className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] shrink-0" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[#555B55] dark:text-[#9FA6A0] shrink-0" />
+                )}
+              </button>
+
+              {showPartsShelfPicker && (
+                <div className="space-y-1.5 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 max-h-52 overflow-y-auto pr-1">
+                  {availableShelfParts.map((part) => {
+                    const qty = selectedShelfParts[part.id] || 0;
+                    const maxQty = part.quantityOnHand;
+                    const step = Number.isInteger(maxQty) ? 1 : 0.5;
+                    return (
+                      <div
+                        key={part.id}
+                        className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-xs transition-colors ${
+                          qty > 0
+                            ? 'border-[#C96F43] bg-[#C96F43]/8'
+                            : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                            {part.name}
+                          </p>
+                          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
+                            {part.partNumber ? (
+                              <span className="font-mono">{part.partNumber}</span>
+                            ) : (
+                              <span>No part #</span>
+                            )}
+                            <span> · {maxQty} on hand</span>
+                            {!part.vehicleId && <span> · Universal</span>}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={qty <= 0}
+                            aria-label={`Decrease ${part.name} quantity`}
+                            onClick={() =>
+                              setSelectedShelfParts((prev) => {
+                                const next = Math.max(0, Number(((prev[part.id] || 0) - step).toFixed(2)));
+                                if (next <= 0) {
+                                  const copy = { ...prev };
+                                  delete copy[part.id];
+                                  return copy;
+                                }
+                                return { ...prev, [part.id]: next };
+                              })
+                            }
+                            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF] dark:bg-[#1E211F] disabled:opacity-40 text-[#1A1D1A] dark:text-[#F2EFE9]"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="w-8 text-center font-mono text-xs font-semibold tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9]">
+                            {qty}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={qty >= maxQty}
+                            aria-label={`Increase ${part.name} quantity`}
+                            onClick={() =>
+                              setSelectedShelfParts((prev) => {
+                                const next = Math.min(
+                                  maxQty,
+                                  Number(((prev[part.id] || 0) + step).toFixed(2))
+                                );
+                                return { ...prev, [part.id]: next };
+                              })
+                            }
+                            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF] dark:bg-[#1E211F] disabled:opacity-40 text-[#1A1D1A] dark:text-[#F2EFE9]"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] pt-1">
+                    Deducts selected quantities from your Parts Shelf and appends part numbers to
+                    notes without adding cost to this entry.
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
       {/* Interval & Warranty Tracking */}
       {type === 'maintenance' && (
