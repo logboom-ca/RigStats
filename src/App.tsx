@@ -237,6 +237,10 @@ export default function App() {
     tab: VehicleReportTab;
     seq: number;
   }>({ vehicleId: null, tab: 'overview', seq: 0 });
+  const [tripNav, setTripNav] = useState<{
+    tripId: string | null;
+    seq: number;
+  }>({ tripId: null, seq: 0 });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [quickAddDefaults, setQuickAddDefaults] = useState<QuickAddDefaults | null>(null);
@@ -296,6 +300,14 @@ export default function App() {
       seq: prev.seq + 1,
     }));
     setActiveView('checklists');
+  };
+
+  const openTrip = (tripId: string) => {
+    setTripNav((prev) => ({
+      tripId,
+      seq: prev.seq + 1,
+    }));
+    setActiveView('trips');
   };
 
   const handleLogRepairForIssue = (issue: VehicleIssue) => {
@@ -658,12 +670,15 @@ export default function App() {
                   onOpenReport={openVehicleReport}
                   onOpenIssues={openIssuesView}
                   onOpenChecklists={openChecklistsView}
+                  onOpenTrip={openTrip}
                   onLogRepairForIssue={handleLogRepairForIssue}
                 />
               )}
               {activeView === 'fleet' && (
                 <FleetView
                   onOpenVehicleSpecs={(vehicleId) => openVehicleReport(vehicleId, 'specs')}
+                  onOpenTrip={openTrip}
+                  onEditExpense={openEditExpense}
                 />
               )}
               {activeView === 'reports' && (
@@ -672,6 +687,7 @@ export default function App() {
                   initialTab={reportNav.tab}
                   navigationSeq={reportNav.seq}
                   onEditExpense={openEditExpense}
+                  onOpenTrip={openTrip}
                   onQuickLogExpense={(opts) => openQuickAdd(opts)}
                   onLogRepairForIssue={handleLogRepairForIssue}
                 />
@@ -694,7 +710,13 @@ export default function App() {
               )}
               {activeView === 'parts' && <PartsShelfView />}
               {activeView === 'entry' && <BatchEntryView />}
-              {activeView === 'trips' && <TripsView onEditExpense={openEditExpense} />}
+              {activeView === 'trips' && (
+                <TripsView
+                  onEditExpense={openEditExpense}
+                  initialTripId={tripNav.tripId}
+                  navigationSeq={tripNav.seq}
+                />
+              )}
               {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
               {activeView === 'settings' && <SettingsView onOpenChangelog={openChangelog} />}
             </Suspense>

@@ -464,6 +464,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
           setShowPartsShelfPicker={state.setShowPartsShelfPicker}
           selectedShelfParts={state.selectedShelfParts}
           setSelectedShelfParts={state.setSelectedShelfParts}
+          assetType={state.selectedVehicle?.vehicleType || 'vehicle'}
+          trailerType={state.selectedVehicle?.trailerType}
         />
       )}
 

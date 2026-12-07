@@ -62,7 +62,10 @@ import {
   getEffectiveAssetOdometer,
   isReminderSnoozed,
   lPer100KmToMpgUs,
+  loadLocalAlertSnoozes,
+  saveLocalAlertSnoozes,
 } from '../utils/calculations';
+import { TrailerMileageHistoryPanel } from './TrailerMileageHistoryPanel';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
 import type { PrimaryChartMode } from './charts/DashboardAnalyticsCharts';
 import {
@@ -101,6 +104,7 @@ interface DashboardViewProps {
   onOpenReport?: (vehicleId?: string, tab?: VehicleReportTab) => void;
   onOpenIssues?: (vehicleId?: string) => void;
   onOpenChecklists?: (opts?: { vehicleId?: string; runId?: string; templateId?: string }) => void;
+  onOpenTrip?: (tripId: string) => void;
   onLogRepairForIssue?: (issue: VehicleIssue) => void;
 }
 
@@ -110,6 +114,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenReport,
   onOpenIssues,
   onOpenChecklists,
+  onOpenTrip,
   onLogRepairForIssue,
 }) => {
   const {
@@ -136,8 +141,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const dataLoading = useDataLoading();
 
   const [chartMode, setChartMode] = useState<PrimaryChartMode>('economy');
+  const [localAlertSnoozes, setLocalAlertSnoozes] = useState<Record<string, string>>(() =>
+    loadLocalAlertSnoozes()
+  );
   const [snoozeTarget, setSnoozeTarget] = useState<{
-    kind: 'plan' | 'checklist';
+    kind: 'plan' | 'checklist' | 'local';
     id: string;
     key: string;
   } | null>(null);
@@ -146,7 +154,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const todayIso = getLocalDateString();
 
   const handleSnoozeReminder = async (
-    kind: 'plan' | 'checklist',
+    kind: 'plan' | 'checklist' | 'local',
     id: string,
     untilDate: string
   ) => {
@@ -154,18 +162,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return;
     if (kind === 'plan') {
       await editMaintenancePlanItem(id, { snoozedUntil: trimmed });
-    } else {
+    } else if (kind === 'checklist') {
       await editChecklistTemplate(id, { snoozedUntil: trimmed });
+    } else {
+      setLocalAlertSnoozes((prev) => {
+        const next = { ...prev, [id]: trimmed };
+        saveLocalAlertSnoozes(next);
+        return next;
+      });
     }
     setSnoozeTarget(null);
     setCustomSnoozeDate('');
   };
 
-  const handleUnsnoozeReminder = async (kind: 'plan' | 'checklist', id: string) => {
+  const handleUnsnoozeReminder = async (kind: 'plan' | 'checklist' | 'local', id: string) => {
     if (kind === 'plan') {
       await editMaintenancePlanItem(id, { snoozedUntil: null });
-    } else {
+    } else if (kind === 'checklist') {
       await editChecklistTemplate(id, { snoozedUntil: null });
+    } else {
+      setLocalAlertSnoozes((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        saveLocalAlertSnoozes(next);
+        return next;
+      });
     }
   };
 
@@ -386,10 +408,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         tireEvents,
         activeLatestOdometer,
         expenses,
-        maintenancePlans
+        maintenancePlans,
+        { trailer: activeVehicle, trips, vehicles }
       ),
     };
-  }, [activeVehicle, isTrailerActive, tireSets, tireEvents, activeLatestOdometer, expenses, maintenancePlans]);
+  }, [
+    activeVehicle,
+    isTrailerActive,
+    tireSets,
+    tireEvents,
+    activeLatestOdometer,
+    expenses,
+    maintenancePlans,
+    trips,
+    vehicles,
+  ]);
 
   const allMaintenanceAlerts = useMemo(() => {
     const trailerIdSet = new Set(trailers.map((t) => t.id));
@@ -401,7 +434,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         : allFleetVehicles.filter(
             (v) => v.id === effectiveVehicleScope || trailerIdSet.has(v.id)
           );
-    return calculateUpcomingMaintenanceAlerts(
+    const computed = calculateUpcomingMaintenanceAlerts(
       alertAssets,
       expenses,
       tireSets,
@@ -413,6 +446,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       trips,
       { includeSnoozed: true }
     );
+    return computed.map((alert) => {
+      if (alert.snoozedUntil) return alert;
+      const localUntil = localAlertSnoozes[alert.id];
+      return localUntil ? { ...alert, snoozedUntil: localUntil } : alert;
+    });
   }, [
     allFleetVehicles,
     trailers,
@@ -425,6 +463,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     maintenancePlans,
     wearItems,
     trips,
+    localAlertSnoozes,
   ]);
 
   const maintenanceAlerts = useMemo(
@@ -1342,10 +1381,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       const isExpiryAlert = isWarranty || isRenewal;
                       const isTireRot = alert.source === 'tire_rotation';
                       const isTireWear = alert.source === 'tire_wear';
+                      const isTireAge = alert.source === 'tire_age';
                       const isWearItem = alert.source === 'wear_item';
-                      const isWearAlert = isTireWear || isWearItem;
+                      const isAgeAlert = isTireAge;
+                      const isWearAlert = isTireWear || isWearItem || isTireAge;
                       const isPlan = alert.source === 'plan';
-                      const statusLabel = isWearAlert
+                      const canSnoozeLocal =
+                        !isPlan && (isTireAge || isTireWear || isTireRot || isWearItem);
+                      const statusLabel = isAgeAlert
+                        ? alert.status === 'overdue'
+                          ? 'Past Age Limit'
+                          : 'Age Warning'
+                        : isWearAlert
                         ? alert.status === 'overdue'
                           ? 'Replace Now'
                           : 'Low Wear'
@@ -1437,12 +1484,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         : undefined;
                       const clickable = Boolean(
                         (linkedExpense && onEditExpense) ||
-                          ((isTireRot || isTireWear || isWearItem || isPlan) && onOpenReport)
+                          ((isTireRot || isTireWear || isTireAge || isWearItem || isPlan) &&
+                            onOpenReport)
                       );
+                      const snoozeKind: 'plan' | 'local' | null =
+                        isPlan && alert.planItemId
+                          ? 'plan'
+                          : canSnoozeLocal
+                          ? 'local'
+                          : null;
+                      const snoozeItemId =
+                        snoozeKind === 'plan' ? alert.planItemId! : alert.id;
                       const isSnoozePickerOpen =
-                        isPlan &&
-                        Boolean(alert.planItemId) &&
-                        snoozeTarget?.kind === 'plan' &&
+                        Boolean(snoozeKind) &&
+                        snoozeTarget?.kind === snoozeKind &&
                         snoozeTarget.key === alert.id;
 
                       return (
@@ -1456,7 +1511,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                   <ClipboardCheck className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
                                 ) : isWarranty ? (
                                   <ShieldCheck className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
-                                ) : isTireRot || isTireWear ? (
+                                ) : isTireRot || isTireWear || isTireAge ? (
                                   <CircleDot className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
                                 ) : isWearItem ? (
                                   <Gauge className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
@@ -1471,7 +1526,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                     onClick={() => {
                                       if ((isPlan || isWearItem) && onOpenReport) {
                                         onOpenReport(alert.vehicleId, 'overview');
-                                      } else if ((isTireRot || isTireWear) && onOpenReport) {
+                                      } else if ((isTireRot || isTireWear || isTireAge) && onOpenReport) {
                                         onOpenReport(alert.vehicleId, 'tires');
                                       } else if (linkedExpense && onEditExpense) {
                                         onEditExpense(linkedExpense);
@@ -1493,18 +1548,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
-                              {isPlan && alert.planItemId && (
+                              {snoozeKind && (
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setSnoozeTarget(
                                       isSnoozePickerOpen
                                         ? null
-                                        : { kind: 'plan', id: alert.planItemId!, key: alert.id }
+                                        : { kind: snoozeKind, id: snoozeItemId, key: alert.id }
                                     );
                                     setCustomSnoozeDate(computeSnoozeUntilDate(todayIso, 14));
                                   }}
-                                  title="Snooze reminder across devices"
+                                  title={
+                                    snoozeKind === 'plan'
+                                      ? 'Snooze reminder across devices'
+                                      : 'Snooze alert on this device'
+                                  }
                                   aria-label={`Snooze ${alert.title}`}
                                   className={`min-h-[26px] min-w-[26px] inline-flex items-center justify-center px-1.5 rounded border text-[10px] font-medium transition-colors ${
                                     isSnoozePickerOpen
@@ -1523,7 +1582,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             </div>
                           </div>
 
-                          {isSnoozePickerOpen && alert.planItemId && (
+                          {isSnoozePickerOpen && snoozeKind && (
                             <div className="rounded-md border border-[#C96F43]/40 bg-[#F7F5F0] dark:bg-[#242825] p-2 flex flex-wrap items-center gap-1.5 text-[11px]">
                               <span className="font-medium text-[#555B55] dark:text-[#9FA6A0]">
                                 Snooze:
@@ -1532,8 +1591,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 type="button"
                                 onClick={() =>
                                   void handleSnoozeReminder(
-                                    'plan',
-                                    alert.planItemId!,
+                                    snoozeKind,
+                                    snoozeItemId,
                                     computeSnoozeUntilDate(todayIso, 7)
                                   )
                                 }
@@ -1545,8 +1604,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 type="button"
                                 onClick={() =>
                                   void handleSnoozeReminder(
-                                    'plan',
-                                    alert.planItemId!,
+                                    snoozeKind,
+                                    snoozeItemId,
                                     computeSnoozeUntilDate(todayIso, 30)
                                   )
                                 }
@@ -1565,8 +1624,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                 disabled={!customSnoozeDate || customSnoozeDate <= todayIso}
                                 onClick={() =>
                                   void handleSnoozeReminder(
-                                    'plan',
-                                    alert.planItemId!,
+                                    snoozeKind,
+                                    snoozeItemId,
                                     customSnoozeDate
                                   )
                                 }
@@ -1592,7 +1651,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
 
-          {/* Collapsible Snoozed Reminders Drawer (Maintenance Plans & Checklists) */}
+          {/* Collapsible Snoozed Reminders Drawer (Maintenance Plans, Tire/Wear Alerts & Checklists) */}
           {totalSnoozedCount > 0 && (
             <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50">
               <button
@@ -1614,34 +1673,50 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
               {showSnoozedDrawer && (
                 <div className="px-3.5 pb-3 pt-1 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 divide-y divide-[#D4CEC2]/60 dark:divide-[#343A35]/60">
-                  {snoozedMaintenanceAlerts.map((alert) => (
-                    <div
-                      key={`snoozed-${alert.id}`}
-                      className="py-2 first:pt-1.5 last:pb-0 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                          {alert.title}
-                          <span className="ml-1.5 text-[11px] font-normal text-[#555B55] dark:text-[#9FA6A0]">
-                            · {alert.vehicleName}
-                          </span>
-                        </p>
-                        <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-                          Maintenance plan · Snoozed until {alert.snoozedUntil}
-                        </p>
-                      </div>
-                      {alert.planItemId && (
+                  {snoozedMaintenanceAlerts.map((alert) => {
+                    const isPlanSnooze = Boolean(alert.planItemId);
+                    const sourceDesc =
+                      alert.source === 'tire_age'
+                        ? 'Tire age'
+                        : alert.source === 'tire_wear'
+                        ? 'Tire wear'
+                        : alert.source === 'tire_rotation'
+                        ? 'Tire rotation'
+                        : alert.source === 'wear_item'
+                        ? 'Wear / battery item'
+                        : 'Maintenance plan';
+                    return (
+                      <div
+                        key={`snoozed-${alert.id}`}
+                        className="py-2 first:pt-1.5 last:pb-0 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                            {alert.title}
+                            <span className="ml-1.5 text-[11px] font-normal text-[#555B55] dark:text-[#9FA6A0]">
+                              · {alert.vehicleName}
+                            </span>
+                          </p>
+                          <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                            {sourceDesc} · Snoozed until {alert.snoozedUntil}
+                          </p>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => void handleUnsnoozeReminder('plan', alert.planItemId!)}
+                          onClick={() =>
+                            void handleUnsnoozeReminder(
+                              isPlanSnooze ? 'plan' : 'local',
+                              isPlanSnooze ? alert.planItemId! : alert.id
+                            )
+                          }
                           className="min-h-[30px] px-2.5 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] hover:border-[#C96F43] text-[11px] font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1 shrink-0"
                         >
                           <RotateCcw className="w-3 h-3 text-[#C96F43]" />
                           Un-snooze
                         </button>
-                      )}
-                    </div>
-                  ))}
+                      </div>
+                    );
+                  })}
                   {snoozedChecklistItems.map((chk) => (
                     <div
                       key={`snoozed-chk-${chk.templateId}`}
@@ -1977,46 +2052,56 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          {isTrailerActive && activeTrailerSummary ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
-              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
-                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                  Total Towed
-                </span>
-                <span className="text-base font-bold text-[#C96F43] mt-1 block">
-                  {formatNumber(activeLatestOdometer)} km
-                </span>
+          {isTrailerActive && activeTrailerSummary && activeVehicle ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
+                <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                  <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    Total Towed
+                  </span>
+                  <span className="text-base font-bold text-[#C96F43] mt-1 block">
+                    {formatNumber(activeLatestOdometer)} km
+                  </span>
+                </div>
+                <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                  <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    Paved Towed
+                  </span>
+                  <span className="text-base font-bold text-[#87968D] mt-1 block">
+                    {formatNumber(
+                      Math.max(
+                        0,
+                        activeTrailerSummary.totalKm - activeTrailerSummary.offRoadDistanceKm
+                      )
+                    )}{' '}
+                    km
+                  </span>
+                </div>
+                <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                  <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    Off-Road Towed
+                  </span>
+                  <span className="text-base font-bold text-[#4B6B7A] mt-1 block">
+                    {formatNumber(activeTrailerSummary.offRoadDistanceKm)} km
+                  </span>
+                </div>
+                <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                  <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    Linked Trips
+                  </span>
+                  <span className="text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] mt-1 block">
+                    {activeTrailerSummary.tripCount}
+                  </span>
+                </div>
               </div>
-              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
-                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                  Paved Towed
-                </span>
-                <span className="text-base font-bold text-[#87968D] mt-1 block">
-                  {formatNumber(
-                    Math.max(
-                      0,
-                      activeTrailerSummary.totalKm - activeTrailerSummary.offRoadDistanceKm
-                    )
-                  )}{' '}
-                  km
-                </span>
-              </div>
-              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
-                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                  Off-Road Towed
-                </span>
-                <span className="text-base font-bold text-[#4B6B7A] mt-1 block">
-                  {formatNumber(activeTrailerSummary.offRoadDistanceKm)} km
-                </span>
-              </div>
-              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
-                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                  Linked Trips
-                </span>
-                <span className="text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] mt-1 block">
-                  {activeTrailerSummary.tripCount}
-                </span>
-              </div>
+              <TrailerMileageHistoryPanel
+                trailer={activeVehicle}
+                trips={trips}
+                expenses={expenses}
+                vehicles={vehicles}
+                onOpenTrip={onOpenTrip}
+                onEditExpense={onEditExpense}
+              />
             </div>
           ) : activeMileageBreakdown ? (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">

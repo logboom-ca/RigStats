@@ -22,8 +22,12 @@ import {
   getLatestOdometer,
   parseUtcDateMs,
 } from './shared';
-import { calculateTireSetStats } from './tires';
-import { calculateWearItemProjection, formatWearValue } from './wear';
+import { calculateTireAgeStatus, calculateTireSetStats } from './tires';
+import {
+  calculateWearItemProjection,
+  formatWearValue,
+  parseBatteryPositionMetadata,
+} from './wear';
 
 /**
  * Returns true when `snoozedUntil` (YYYY-MM-DD) is strictly in the future relative
@@ -760,34 +764,86 @@ export function calculateUpcomingMaintenanceAlerts(
           kmRemaining: wp.projectedRemainingKm ?? undefined,
         });
       }
+
+      // Tire Age Expectancy (5 yrs trailer / 10 yrs motorized vehicle)
+      const tireAge = calculateTireAgeStatus(set, tireEvents, vehicle, todayIso);
+      if (tireAge && (tireAge.status === 'replace' || tireAge.status === 'low')) {
+        alerts.push({
+          id: `tire-age:${set.id}`,
+          vehicleId: vehicle.id,
+          vehicleName: vehicle.name,
+          vehicleColor: vehicle.color,
+          isTrailer,
+          source: 'tire_age',
+          title: `Tire Age · ${set.name}`,
+          subtitle: `Age ${tireAge.ageYears} / ${tireAge.maxAgeYears} yrs · Est. replace ${tireAge.replaceByDate.slice(
+            0,
+            7
+          )}`,
+          status: tireAge.status === 'replace' ? 'overdue' : 'due_soon',
+          tireSetId: set.id,
+          latestOdometer: latestOdo,
+          nextDueDate: tireAge.replaceByDate,
+          daysUntilDue: tireAge.daysUntilReplace,
+        });
+      }
     }
 
-    // Wave 2: Active Brake & Consumable Wear Items flagged as 'low' or 'replace'
+    // Wave 2: Active Brake, Battery & Consumable Wear Items flagged as 'low' or 'replace'
     const activeRigWearItems = wearItems.filter((w) => w.vehicleId === vehicle.id && w.isActive);
     for (const wearItem of activeRigWearItems) {
-      const { projection } = calculateWearItemProjection(wearItem, { vehicle, trips, expenses });
-      if (projection.status !== 'replace' && projection.status !== 'low') continue;
+      const { projection, batteryAge } = calculateWearItemProjection(wearItem, {
+        vehicle,
+        trips,
+        expenses,
+        todayIso,
+      });
+      const wearFlagged = projection.status === 'replace' || projection.status === 'low';
+      const ageFlagged =
+        batteryAge !== null && (batteryAge.status === 'replace' || batteryAge.status === 'low');
+      if (!wearFlagged && !ageFlagged) continue;
 
       const subParts: string[] = [];
-      if (projection.currentValue !== null) {
+      if (ageFlagged && batteryAge) {
         subParts.push(
-          `${formatWearValue(projection.currentValue, projection.unit)} (min ${formatWearValue(
-            projection.minThreshold,
-            projection.unit
-          )})`
+          `Age ${batteryAge.ageYears} / ${batteryAge.maxAgeYears} yrs · Est. replace ${batteryAge.replaceByDate.slice(
+            0,
+            7
+          )}`
         );
       }
-      if (projection.usableLifeRemainingPct !== null) {
-        subParts.push(`${projection.usableLifeRemainingPct}% usable left`);
-      }
-      if (projection.projectedRemainingKm !== null && projection.projectedRemainingKm > 0) {
-        subParts.push(`~${formatNumber(projection.projectedRemainingKm)} km est. left`);
+      if (wearFlagged) {
+        if (projection.currentValue !== null) {
+          subParts.push(
+            `${formatWearValue(projection.currentValue, projection.unit)} (min ${formatWearValue(
+              projection.minThreshold,
+              projection.unit
+            )})`
+          );
+        }
+        if (projection.usableLifeRemainingPct !== null) {
+          subParts.push(`${projection.usableLifeRemainingPct}% usable left`);
+        }
+        if (projection.projectedRemainingKm !== null && projection.projectedRemainingKm > 0) {
+          subParts.push(`~${formatNumber(projection.projectedRemainingKm)} km est. left`);
+        }
       }
 
+      const displayPos = batteryAge
+        ? parseBatteryPositionMetadata(wearItem.position, wearItem.name).location
+        : wearItem.position;
       const posSuffix =
-        wearItem.position && wearItem.position !== 'All' && !wearItem.name.toLowerCase().includes(wearItem.position.toLowerCase())
-          ? ` (${wearItem.position})`
+        displayPos &&
+        displayPos !== 'All' &&
+        displayPos !== 'Battery' &&
+        !wearItem.name.toLowerCase().includes(displayPos.toLowerCase())
+          ? ` (${displayPos})`
           : '';
+
+      const combinedStatus: MaintenanceAlertStatus =
+        projection.status === 'replace' || batteryAge?.status === 'replace'
+          ? 'overdue'
+          : 'due_soon';
 
       alerts.push({
         id: `wear-item:${wearItem.id}`,
@@ -798,10 +854,18 @@ export function calculateUpcomingMaintenanceAlerts(
         source: 'wear_item',
         title: `${wearItem.name}${posSuffix}`,
         subtitle: subParts.join(' · ') || 'Wear threshold reached',
-        status: projection.status === 'replace' ? 'overdue' : 'due_soon',
+        status: combinedStatus,
         wearItemId: wearItem.id,
         latestOdometer: latestOdo,
-        kmRemaining: projection.projectedRemainingKm ?? undefined,
+        ...(wearFlagged && projection.projectedRemainingKm !== null
+          ? { kmRemaining: projection.projectedRemainingKm }
+          : {}),
+        ...(ageFlagged && batteryAge
+          ? {
+              nextDueDate: batteryAge.replaceByDate,
+              daysUntilDue: batteryAge.daysUntilReplace,
+            }
+          : {}),
       });
     }
 
@@ -986,6 +1050,36 @@ export function saveExcludedMaintenanceMatches(map: Record<string, string[]>): v
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(MAINTENANCE_EXCLUDED_MATCHES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export const LOCAL_ALERT_SNOOZES_STORAGE_KEY = 'rigstats_local_alert_snoozes_v1';
+
+export function loadLocalAlertSnoozes(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ALERT_SNOOZES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+        out[key] = val.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalAlertSnoozes(map: Record<string, string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_ALERT_SNOOZES_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // ignore storage errors
   }

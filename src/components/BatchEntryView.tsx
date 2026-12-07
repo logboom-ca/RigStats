@@ -6,10 +6,11 @@ import { ExpenseForm } from './ExpenseForm';
 import { getLocalDateString, getLocalTimeString } from '../utils/telemetry';
 import {
   INSURANCE_SUBCATEGORIES,
-  MAINTENANCE_SYSTEMS,
-  OPERATING_SUBCATEGORIES,
   formatMaintenanceSubCategory,
   getDefaultSubCategoryForType,
+  getMaintenanceSystemsForAsset,
+  getOperatingSubCategoriesForAsset,
+  isValidSubCategoryForType,
 } from '../data/expenseTaxonomy';
 import {
   CURRENCY_CODES,
@@ -64,7 +65,7 @@ export const BatchEntryView: React.FC = () => {
     date: getLocalDateString(),
     time: getLocalTimeString(),
     type: 'maintenance',
-    subCategory: getDefaultSubCategoryForType('maintenance'),
+    subCategory: getDefaultSubCategoryForType('maintenance', activeVehicle),
     odometer: '',
     volume: '',
     volumeUnit: 'L',
@@ -97,6 +98,8 @@ export const BatchEntryView: React.FC = () => {
   );
 
   const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
+  const assetMaintenanceSystems = getMaintenanceSystemsForAsset(activeVehicle);
+  const assetOperatingSubCategories = getOperatingSubCategoriesForAsset(activeVehicle);
 
   // Sync active vehicle to batch rows whenever activeVehicleId changes
   useEffect(() => {
@@ -104,13 +107,21 @@ export const BatchEntryView: React.FC = () => {
     setRows((prev) =>
       prev.map((r) => {
         const coercedType = isTrailerActive && r.type === 'fuel' ? 'maintenance' : r.type;
+        const needsSubReset =
+          coercedType !== r.type ||
+          (coercedType !== 'fuel' &&
+            !isValidSubCategoryForType(coercedType, r.subCategory, activeVehicle));
         return {
           ...r,
           vehicleId: activeVehicleId,
           type: coercedType,
+          ...(needsSubReset
+            ? {
+                subCategory: getDefaultSubCategoryForType(coercedType, activeVehicle),
+              }
+            : {}),
           ...(coercedType !== r.type
             ? {
-                subCategory: getDefaultSubCategoryForType('maintenance'),
                 volume: '',
                 pumpDiscountPerLitre: '',
               }
@@ -118,7 +129,7 @@ export const BatchEntryView: React.FC = () => {
         };
       })
     );
-  }, [activeVehicleId, isTrailerActive]);
+  }, [activeVehicleId, activeVehicle, isTrailerActive]);
 
   useEffect(() => {
     if (desktopMode === 'batch') {
@@ -137,7 +148,7 @@ export const BatchEntryView: React.FC = () => {
         if (row.tempId !== tempId) return row;
         const next = { ...row, ...patch };
         if (patch.type) {
-          next.subCategory = getDefaultSubCategoryForType(patch.type);
+          next.subCategory = getDefaultSubCategoryForType(patch.type, activeVehicle);
           if (patch.type !== 'insurance') {
             next.coverageMonths = '';
           }
@@ -231,7 +242,8 @@ export const BatchEntryView: React.FC = () => {
               ...(row.towing && row.trailerId ? { trailerId: row.trailerId } : {}),
             }
           : {
-              subCategory: row.subCategory || getDefaultSubCategoryForType(row.type),
+              subCategory:
+                row.subCategory || getDefaultSubCategoryForType(row.type, activeVehicle),
               ...(row.type === 'insurance' && Number.isFinite(monthsNum) && monthsNum >= 1
                 ? { coverageMonths: Math.min(60, monthsNum) }
                 : {}),
@@ -420,12 +432,14 @@ export const BatchEntryView: React.FC = () => {
                           className={cellInput}
                         >
                           {row.type === 'maintenance'
-                            ? MAINTENANCE_SYSTEMS.map((sys) => (
+                            ? assetMaintenanceSystems.map((sys) => (
                                 <optgroup key={sys.id} label={sys.label}>
                                   {sys.components.map((comp) => {
                                     const formatted = formatMaintenanceSubCategory(
                                       sys.label,
-                                      comp.label
+                                      comp.label,
+                                      undefined,
+                                      activeVehicle ?? undefined
                                     );
                                     return (
                                       <option key={formatted} value={formatted}>
@@ -437,7 +451,7 @@ export const BatchEntryView: React.FC = () => {
                               ))
                             : (row.type === 'insurance'
                                 ? INSURANCE_SUBCATEGORIES
-                                : OPERATING_SUBCATEGORIES
+                                : assetOperatingSubCategories
                               ).map((cat) => (
                                 <option key={cat} value={cat}>
                                   {cat}

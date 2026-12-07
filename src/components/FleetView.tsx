@@ -37,6 +37,7 @@ import {
   getTrailerTypeLabel,
   type Attachment,
   type CurrencyCode,
+  type Expense,
   type FuelGrade,
   type TrailerType,
   type Vehicle,
@@ -53,6 +54,7 @@ import {
 } from '../utils/calculations';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
 import { RecallsDrawer } from '../features/fleet/RecallsDrawer';
+import { TrailerMileageHistoryPanel } from './TrailerMileageHistoryPanel';
 
 const ReceiptViewerModal = React.lazy(() =>
   import('./ReceiptViewerModal').then((m) => ({ default: m.ReceiptViewerModal }))
@@ -131,9 +133,15 @@ function vehicleToFormState(v: Vehicle): AssetFormState {
 
 interface FleetViewProps {
   onOpenVehicleSpecs?: (vehicleId: string) => void;
+  onOpenTrip?: (tripId: string) => void;
+  onEditExpense?: (expense: Expense) => void;
 }
 
-export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
+export const FleetView: React.FC<FleetViewProps> = ({
+  onOpenVehicleSpecs,
+  onOpenTrip,
+  onEditExpense,
+}) => {
   const {
     vehicles,
     motorizedVehicles,
@@ -1167,6 +1175,15 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
                       </p>
                     </div>
                   </div>
+
+                  <TrailerMileageHistoryPanel
+                    trailer={tr}
+                    trips={trips}
+                    expenses={expenses}
+                    vehicles={motorizedVehicles}
+                    onOpenTrip={onOpenTrip}
+                    onEditExpense={onEditExpense}
+                  />
 
                   {(() => {
                     const ins = insuranceExpiryByAsset.get(tr.id);

@@ -2,31 +2,44 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  ArrowUpRight,
   CalendarClock,
   Caravan,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleDot,
   Clock,
   Edit3,
+  Fuel,
   Gauge,
+  History,
+  Mountain,
   Plus,
   RefreshCw,
+  Route,
   Ruler,
   Snowflake,
   Sun,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { IsoDateInput } from './IsoDateInput';
 import {
+  calculateTireAgeStatus,
   calculateTireSetStats,
   formatCurrency,
   formatNumber,
   getEffectiveAssetOdometer,
+  getTireSetMileageBreakdown,
   getTrailerOdometerAtDate,
   getUnlinkedServiceRotationsForVehicle,
   isServiceSyncedRotationEventId,
+  type AgeExpectancyStatus,
+  type TireMileageTransactionKind,
+  type TireSetMileageBreakdown,
 } from '../utils/calculations';
 import { getLocalDateString, getLocalTimeString } from '../utils/telemetry';
 import {
@@ -74,9 +87,16 @@ function parseOptionalFloat(val: string): number | undefined {
 interface TiresViewProps {
   vehicleId?: string;
   embedded?: boolean;
+  onOpenTrip?: (tripId: string) => void;
+  onEditExpense?: (expense: Expense) => void;
 }
 
-export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = false }) => {
+export const TiresView: React.FC<TiresViewProps> = ({
+  vehicleId,
+  embedded = false,
+  onOpenTrip,
+  onEditExpense,
+}) => {
   const {
     vehicles,
     motorizedVehicles,
@@ -101,6 +121,18 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   const [historySetFilter, setHistorySetFilter] = useState<string>('all');
   const [confirmDeleteSetId, setConfirmDeleteSetId] = useState<string | null>(null);
   const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<string | null>(null);
+  const [expandedBreakdownSetIds, setExpandedBreakdownSetIds] = useState<Set<string>>(
+    () => new Set()
+  );
+
+  const toggleBreakdownSet = (setId: string) => {
+    setExpandedBreakdownSetIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(setId)) next.delete(setId);
+      else next.add(setId);
+      return next;
+    });
+  };
 
   // Sync vehicle/trailer scope with parent Vehicle Report module or global active asset
   useEffect(() => {
@@ -191,6 +223,37 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     }
     return map;
   }, [vehicleTireSets, tireEvents, latestOdo, expenses, maintenancePlans, trailerTireContext]);
+
+  const todayIso = getLocalDateString();
+
+  const ageBySetId = useMemo(() => {
+    const map = new Map<string, AgeExpectancyStatus | null>();
+    for (const set of vehicleTireSets) {
+      map.set(set.id, calculateTireAgeStatus(set, tireEvents, activeVehicle, todayIso));
+    }
+    return map;
+  }, [vehicleTireSets, tireEvents, activeVehicle, todayIso]);
+
+  const breakdownBySetId = useMemo(() => {
+    const map = new Map<string, TireSetMileageBreakdown>();
+    for (const set of vehicleTireSets) {
+      map.set(
+        set.id,
+        getTireSetMileageBreakdown(
+          set,
+          tireEvents,
+          activeVehicle,
+          trips,
+          expenses,
+          motorizedVehicles,
+          latestOdo
+        )
+      );
+    }
+    return map;
+  }, [vehicleTireSets, tireEvents, activeVehicle, trips, expenses, motorizedVehicles, latestOdo]);
+
+  const expenseMap = useMemo(() => new Map(expenses.map((exp) => [exp.id, exp])), [expenses]);
 
   const tireSetById = useMemo(() => new Map(tireSets.map((s) => [s.id, s])), [tireSets]);
 
@@ -1126,6 +1189,76 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                     </div>
                   )}
 
+                  {/* Tire Age & Expiration Expectancy (5 yrs Trailer / 10 yrs Vehicle) */}
+                  {(() => {
+                    const age = ageBySetId.get(set.id);
+                    if (!age) return null;
+                    const wp = stats.wearProjection;
+                    const ageIsLimiting =
+                      (age.status === 'replace' || age.status === 'low') &&
+                      (!wp || wp.currentValue === null || wp.status === 'ok');
+                    const ageBarColor =
+                      age.status === 'replace'
+                        ? 'bg-[#B8432E]'
+                        : age.status === 'low'
+                        ? 'bg-[#C96F43]'
+                        : 'bg-[#87968D]';
+                    const ageTextColor =
+                      age.status === 'replace'
+                        ? 'text-[#B8432E] dark:text-[#F07E68]'
+                        : age.status === 'low'
+                        ? 'text-[#C96F43]'
+                        : 'text-[#4E5E55] dark:text-[#B5C4BB]';
+                    const replaceByMonth = age.replaceByDate.slice(0, 7);
+
+                    return (
+                      <div
+                        className={`space-y-1.5 rounded-lg p-2.5 border ${
+                          age.status === 'replace'
+                            ? 'border-[#B8432E]/40 bg-[#B8432E]/8'
+                            : age.status === 'low'
+                            ? 'border-[#C96F43]/40 bg-[#C96F43]/8'
+                            : 'border-[#D4CEC2]/70 dark:border-[#343A35]/70 bg-[#EBE7DF]/35 dark:bg-[#181A18]/35'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                          <span className="font-sans text-[#555B55] dark:text-[#9FA6A0] inline-flex items-center gap-1.5">
+                            <CalendarClock className="w-3.5 h-3.5 text-[#87968D] shrink-0" />
+                            <span>
+                              Age: <strong className="text-[#1A1D1A] dark:text-[#F2EFE9]">{age.ageYears.toFixed(1)}</strong> /{' '}
+                              {age.maxAgeYears} yrs
+                            </span>
+                          </span>
+                          <span className={`font-semibold ${ageTextColor}`}>
+                            {age.status === 'replace'
+                              ? 'Past Age Limit'
+                              : age.status === 'low'
+                              ? `Replace Soon (${age.remainingYears.toFixed(1)}y left)`
+                              : `Est. replace by ${replaceByMonth}`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[#E3DED4] dark:bg-[#181A18] overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${ageBarColor}`}
+                            style={{ width: `${age.remainingPct}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                          Est. replace by {replaceByMonth} ·{' '}
+                          {isTrailerActive ? '5-yr trailer tire limit' : '10-yr tire age limit'}
+                        </p>
+                        {ageIsLimiting && (
+                          <p className="text-[11px] font-medium text-[#B8432E] dark:text-[#F07E68] flex items-center gap-1.5 pt-0.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Age is the limiting factor — rubber ages out even with remaining tread.
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {/* Last Install / Removal Timestamps */}
                   <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
                     {(set.installedDate ||
@@ -1155,6 +1288,215 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                       </span>
                     )}
                   </div>
+
+                  {/* Collapsible Tire Mileage Audit Breakdown */}
+                  {(() => {
+                    const breakdown = breakdownBySetId.get(set.id);
+                    if (!breakdown) return null;
+                    const isBreakdownOpen = expandedBreakdownSetIds.has(set.id);
+                    const kindBadgeMeta: Record<
+                      TireMileageTransactionKind,
+                      { label: string; classes: string }
+                    > = {
+                      mount: {
+                        label: 'Mount',
+                        classes:
+                          'text-[#4E5E55] dark:text-[#B5C4BB] bg-[#87968D]/15 border-[#87968D]/35',
+                      },
+                      remove: {
+                        label: 'Remove',
+                        classes:
+                          'text-[#4B6B7A] dark:text-[#96B8C8] bg-[#4B6B7A]/12 border-[#4B6B7A]/30',
+                      },
+                      rotate: {
+                        label: 'Rotate',
+                        classes: 'text-[#C96F43] bg-[#C96F43]/12 border-[#C96F43]/30',
+                      },
+                      inspect: {
+                        label: 'Inspect',
+                        classes:
+                          'text-[#555B55] dark:text-[#9FA6A0] bg-[#EBE7DF] dark:bg-[#181A18] border-[#D4CEC2] dark:border-[#343A35]',
+                      },
+                      trip: {
+                        label: 'Trip',
+                        classes: 'text-[#C96F43] bg-[#C96F43]/12 border-[#C96F43]/30',
+                      },
+                      fuel: {
+                        label: 'Fuel',
+                        classes:
+                          'text-[#4E5E55] dark:text-[#B5C4BB] bg-[#87968D]/15 border-[#87968D]/35',
+                      },
+                      service: {
+                        label: 'Service',
+                        classes:
+                          'text-[#555B55] dark:text-[#9FA6A0] bg-[#EBE7DF] dark:bg-[#181A18] border-[#D4CEC2] dark:border-[#343A35]',
+                      },
+                      current: {
+                        label: 'Current',
+                        classes:
+                          'text-[#4E5E55] dark:text-[#B5C4BB] bg-[#87968D]/15 border-[#87968D]/35',
+                      },
+                    };
+
+                    return (
+                      <div className="rounded-lg border border-[#D4CEC2]/80 dark:border-[#343A35]/80 bg-[#EBE7DF]/45 dark:bg-[#181A18]/50 overflow-hidden">
+                        <button
+                          type="button"
+                          onClick={() => toggleBreakdownSet(set.id)}
+                          aria-expanded={isBreakdownOpen}
+                          className="w-full min-h-[38px] px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[#EBE7DF]/80 dark:hover:bg-[#181A18]/80 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                            <History className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                            <span>
+                              View Mileage Breakdown ({breakdown.transactionCount}{' '}
+                              {breakdown.isTrailer ? 'legs' : 'entries'} ·{' '}
+                              {breakdown.stints.length}{' '}
+                              {breakdown.stints.length === 1 ? 'stint' : 'stints'})
+                            </span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                            <span>{formatNumber(breakdown.totalKm)} km</span>
+                            {isBreakdownOpen ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </span>
+                        </button>
+
+                        {isBreakdownOpen && (
+                          <div className="border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 bg-[#F7F5F0]/80 dark:bg-[#242825]/70 divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70">
+                            {breakdown.stints.length === 0 ? (
+                              <p className="px-3 py-3 text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                                No mounted stints recorded for this tire set yet. Log a Mount event
+                                or set an installed date/odometer to audit contributing mileage.
+                              </p>
+                            ) : (
+                              breakdown.stints.map((stint) => (
+                                <div key={`${set.id}-stint-${stint.stintIndex}`} className="p-3 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                                    <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                                      Stint #{stint.stintIndex} · Mounted {stint.mountDate || '—'} →{' '}
+                                      {stint.isCurrent ? 'Current' : stint.removeDate || 'Removed'}
+                                    </span>
+                                    <span className="font-semibold text-[#C96F43]">
+                                      {formatNumber(stint.stintKm)} km
+                                    </span>
+                                  </div>
+
+                                  {stint.transactions.length === 0 ? (
+                                    <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                                      No contributing{' '}
+                                      {breakdown.isTrailer
+                                        ? 'towing legs logged during this date window.'
+                                        : 'odometer checkpoints logged during this stint.'}
+                                    </p>
+                                  ) : (
+                                    <ul className="divide-y divide-[#D4CEC2]/55 dark:divide-[#343A35]/55 border-t border-[#D4CEC2]/55 dark:border-[#343A35]/55">
+                                      {stint.transactions.map((tx) => {
+                                        const badge = kindBadgeMeta[tx.kind];
+                                        const linkedExpense =
+                                          (tx.kind === 'fuel' || tx.kind === 'service') && tx.sourceId
+                                            ? expenseMap.get(tx.sourceId)
+                                            : undefined;
+                                        const canOpenTrip =
+                                          tx.kind === 'trip' && Boolean(tx.sourceId && onOpenTrip);
+                                        const canOpenExpense =
+                                          Boolean(linkedExpense && onEditExpense);
+
+                                        return (
+                                          <li
+                                            key={tx.id}
+                                            className="py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-2 text-[11px]"
+                                          >
+                                            <div className="flex items-start sm:items-center gap-2 min-w-0">
+                                              <span className="font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] w-[74px] shrink-0">
+                                                {tx.date || '—'}
+                                              </span>
+                                              <span
+                                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${badge.classes}`}
+                                              >
+                                                {tx.kind === 'trip' && (
+                                                  <Route className="w-2.5 h-2.5" />
+                                                )}
+                                                {tx.kind === 'fuel' && (
+                                                  <Fuel className="w-2.5 h-2.5" />
+                                                )}
+                                                {tx.kind === 'service' && (
+                                                  <Wrench className="w-2.5 h-2.5" />
+                                                )}
+                                                {badge.label}
+                                              </span>
+                                              <div className="min-w-0">
+                                                <div className="flex items-center gap-1 min-w-0 flex-wrap">
+                                                  {canOpenTrip ? (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => onOpenTrip?.(tx.sourceId!)}
+                                                      className="inline-flex items-center gap-0.5 font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] text-left truncate max-w-full"
+                                                    >
+                                                      <span className="truncate">{tx.label}</span>
+                                                      <ArrowUpRight className="w-3 h-3 text-[#C96F43] shrink-0" />
+                                                    </button>
+                                                  ) : canOpenExpense ? (
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => onEditExpense?.(linkedExpense!)}
+                                                      className="inline-flex items-center gap-0.5 font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] text-left truncate max-w-full"
+                                                    >
+                                                      <span className="truncate">{tx.label}</span>
+                                                      <ArrowUpRight className="w-3 h-3 text-[#C96F43] shrink-0" />
+                                                    </button>
+                                                  ) : (
+                                                    <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                                                      {tx.label}
+                                                    </span>
+                                                  )}
+                                                  {tx.isOffRoad && (
+                                                    <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#87968D]/20 text-[#4E5E55] dark:text-[#B5C4BB] text-[9px] font-semibold">
+                                                      <Mountain className="w-2.5 h-2.5" />
+                                                      Off-Road
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                {tx.detail && (
+                                                  <p className="text-[10px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] truncate">
+                                                    {tx.detail}
+                                                  </p>
+                                                )}
+                                              </div>
+                                            </div>
+
+                                            <div className="flex items-center justify-end gap-3 font-mono tabular-nums shrink-0 pl-[82px] sm:pl-0">
+                                              <span
+                                                className={
+                                                  tx.deltaKm > 0
+                                                    ? 'font-semibold text-[#C96F43]'
+                                                    : 'text-[#555B55] dark:text-[#9FA6A0]'
+                                                }
+                                              >
+                                                {tx.deltaKm > 0
+                                                  ? `+${formatNumber(tx.deltaKm)} km`
+                                                  : '—'}
+                                              </span>
+                                              <span className="text-[#1A1D1A] dark:text-[#F2EFE9] font-semibold min-w-[68px] text-right">
+                                                {formatNumber(tx.stintCumulativeKm)} km
+                                              </span>
+                                            </div>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  )}
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {set.notes && (
                     <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">{set.notes}</p>

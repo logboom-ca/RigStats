@@ -11,6 +11,7 @@ import {
 import {
   INSURANCE_SUBCATEGORIES,
   OPERATING_SUBCATEGORIES,
+  TRAILER_OPERATING_SUBCATEGORIES,
   getMaintenanceFlatSubCategories,
 } from '../data/expenseTaxonomy';
 import {
@@ -1106,9 +1107,13 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
                         aria-label="Row Sub-category"
                         list={
                           row.type === 'maintenance'
-                            ? 'ledger-sheet-maint-subcats'
+                            ? trailers.some((t) => t.id === exp.vehicleId)
+                              ? 'ledger-sheet-trailer-maint-subcats'
+                              : 'ledger-sheet-maint-subcats'
                             : row.type === 'insurance'
                             ? 'ledger-sheet-insurance-subcats'
+                            : trailers.some((t) => t.id === exp.vehicleId)
+                            ? 'ledger-sheet-trailer-operating-subcats'
                             : 'ledger-sheet-operating-subcats'
                         }
                         placeholder="Sub-category"
@@ -1541,6 +1546,13 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
           <option key={s} value={s} />
         ))}
       </datalist>
+      <datalist id="ledger-sheet-trailer-maint-subcats">
+        {getMaintenanceFlatSubCategories({ assetType: 'trailer', trailerType: 'travel' }).map(
+          (s) => (
+            <option key={s} value={s} />
+          )
+        )}
+      </datalist>
       <datalist id="ledger-sheet-insurance-subcats">
         {INSURANCE_SUBCATEGORIES.map((s) => (
           <option key={s} value={s} />
@@ -1548,6 +1560,11 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
       </datalist>
       <datalist id="ledger-sheet-operating-subcats">
         {OPERATING_SUBCATEGORIES.map((s) => (
+          <option key={s} value={s} />
+        ))}
+      </datalist>
+      <datalist id="ledger-sheet-trailer-operating-subcats">
+        {TRAILER_OPERATING_SUBCATEGORIES.map((s) => (
           <option key={s} value={s} />
         ))}
       </datalist>

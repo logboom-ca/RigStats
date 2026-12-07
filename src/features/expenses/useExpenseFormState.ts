@@ -29,11 +29,13 @@ import {
 import {
   extractPositionsFromText,
   getDefaultSubCategoryForType,
+  isValidSubCategoryForType,
   normalizeWheelPositions,
   parseMaintenanceSubCategory,
   resolveNonFuelSubCategory,
 } from '../../data/expenseTaxonomy';
 import { appendPartsUsedToNotes, applyPartInventoryDeductions } from '../../domain/parts';
+import { isBatteryWearItem } from '../../domain/wear';
 import {
   NORTH_AMERICAN_FUEL_BRANDS,
   US_GALLON_TO_LITRES,
@@ -219,9 +221,9 @@ export function useExpenseFormState({
     if (defaultSubCategory) {
       return resolvedInitialType === 'fuel'
         ? defaultSubCategory
-        : resolveNonFuelSubCategory(resolvedInitialType, defaultSubCategory);
+        : resolveNonFuelSubCategory(resolvedInitialType, defaultSubCategory, initialAssetObj);
     }
-    return getDefaultSubCategoryForType(resolvedInitialType);
+    return getDefaultSubCategoryForType(resolvedInitialType, initialAssetObj);
   });
   const [positions, setPositions] = useState<WheelPosition[]>(() => {
     if (initialExpense?.type !== 'maintenance') return [];
@@ -249,7 +251,10 @@ export function useExpenseFormState({
       initialExpense.lineItems.length > 0
     ) {
       return initialExpense.lineItems.map((li, idx) => {
-        const sub = li.subCategory || initialExpense.subCategory || getDefaultSubCategoryForType(initialExpense.type);
+        const sub =
+          li.subCategory ||
+          initialExpense.subCategory ||
+          getDefaultSubCategoryForType(initialExpense.type, initialAssetObj);
         const explicitPos = normalizeWheelPositions(li.positions);
         const parsedPos =
           initialExpense.type === 'maintenance'
@@ -820,8 +825,11 @@ export function useExpenseFormState({
   );
 
   const parsedMaintTaxonomy = useMemo(
-    () => (type === 'maintenance' ? parseMaintenanceSubCategory(subCategory, positions) : null),
-    [type, subCategory, positions]
+    () =>
+      type === 'maintenance'
+        ? parseMaintenanceSubCategory(subCategory, positions, selectedVehicle)
+        : null,
+    [type, subCategory, positions, selectedVehicle]
   );
 
   const showWearCheckInSection = useMemo(() => {
@@ -830,16 +838,58 @@ export function useExpenseFormState({
     }
     return (
       parsedMaintTaxonomy.systemLabel === 'Brakes' ||
-      parsedMaintTaxonomy.systemLabel === 'Scheduled Service & Inspection'
+      parsedMaintTaxonomy.systemLabel === 'Running Gear & Brakes' ||
+      parsedMaintTaxonomy.systemLabel === 'Scheduled Service & Inspection' ||
+      parsedMaintTaxonomy.systemLabel === 'Electrical & Battery' ||
+      parsedMaintTaxonomy.systemLabel === 'Electrical, Solar & Battery' ||
+      parsedMaintTaxonomy.systemLabel === 'Electrical & Lighting'
     );
   }, [type, activeWearItemsForVehicle.length, parsedMaintTaxonomy]);
 
   const resettableWearItems = useMemo(() => {
     if (type !== 'maintenance' || !parsedMaintTaxonomy) return [];
-    if (parsedMaintTaxonomy.systemLabel !== 'Brakes') return [];
-    const isPads = parsedMaintTaxonomy.componentLabel === 'Brake Pads';
+    const comp = parsedMaintTaxonomy.componentLabel;
+    const compLower = comp.toLowerCase();
+    const subLower = subCategory.toLowerCase();
+
+    // 1. Battery replacement → offer one-tap reset of matching active battery wear tracker(s)
+    const isBatteryReplacement =
+      compLower.includes('battery') ||
+      /\b(12v starter battery|house \/ agm battery|house battery|breakaway switch & battery)\b/i.test(
+        subLower
+      );
+    if (isBatteryReplacement) {
+      const batteryItems = activeWearItemsForVehicle.filter((w) => isBatteryWearItem(w));
+      if (batteryItems.length === 0) return [];
+      if (compLower.includes('breakaway')) {
+        const breakawayMatches = batteryItems.filter((w) =>
+          /breakaway/i.test(`${w.name} ${w.position}`)
+        );
+        if (breakawayMatches.length > 0) return breakawayMatches;
+      } else if (compLower.includes('house') || compLower.includes('agm') || compLower.includes('lithium')) {
+        const houseMatches = batteryItems.filter((w) =>
+          /house|coach|deep[- ]cycle|agm|lithium|lifepo4/i.test(`${w.name} ${w.position}`)
+        );
+        if (houseMatches.length > 0) return houseMatches;
+      } else if (compLower.includes('starter')) {
+        const starterMatches = batteryItems.filter((w) =>
+          /starter|cranking|engine/i.test(`${w.name} ${w.position}`)
+        );
+        if (starterMatches.length > 0) return starterMatches;
+      }
+      return batteryItems;
+    }
+
+    // 2. Brake pads / Trailer electric brake shoes replacement
+    const isBrakeSystem =
+      parsedMaintTaxonomy.systemLabel === 'Brakes' ||
+      parsedMaintTaxonomy.systemLabel === 'Running Gear & Brakes';
+    if (!isBrakeSystem) return [];
+
+    const isPads = comp === 'Brake Pads';
     const isTrailerBrakes =
-      parsedMaintTaxonomy.componentLabel === 'Trailer Electric Brakes / Magnets';
+      comp === 'Trailer Electric Brakes / Magnets' ||
+      comp === 'Electric Brake Shoes / Assemblies';
     if (!isPads && !isTrailerBrakes) return [];
 
     const brakeItems = activeWearItemsForVehicle.filter(
@@ -864,7 +914,7 @@ export function useExpenseFormState({
       }
     }
     return brakeItems;
-  }, [type, parsedMaintTaxonomy, activeWearItemsForVehicle, positions]);
+  }, [type, parsedMaintTaxonomy, subCategory, activeWearItemsForVehicle, positions]);
 
   const availableShelfParts = useMemo(
     () =>
@@ -1115,7 +1165,7 @@ export function useExpenseFormState({
       if (nextType === 'fuel') {
         setSubCategory('');
       } else {
-        setSubCategory(getDefaultSubCategoryForType(nextType));
+        setSubCategory(getDefaultSubCategoryForType(nextType, selectedVehicle));
         if (nextType === 'insurance' && !coverageMonths) {
           setCoverageMonths('12');
         }
@@ -1123,7 +1173,7 @@ export function useExpenseFormState({
 
       // Reset any open split line items to valid sub-categories for the new type
       if (prevType !== nextType && (nextType === 'maintenance' || nextType === 'operating')) {
-        const nextDefault = getDefaultSubCategoryForType(nextType);
+        const nextDefault = getDefaultSubCategoryForType(nextType, selectedVehicle);
         setLineItems((prev) =>
           prev.map((row) => ({
             ...row,
@@ -1134,7 +1184,7 @@ export function useExpenseFormState({
         );
       }
     },
-    [type, coverageMonths]
+    [type, coverageMonths, selectedVehicle]
   );
 
   // Ensure new trailer entries never remain on the 'fuel' category tab
@@ -1143,6 +1193,30 @@ export function useExpenseFormState({
       handleTypeChange('maintenance');
     }
   }, [initialExpense, isTrailerAsset, type, handleTypeChange]);
+
+  // Reset invalid subCategory & split line items when switching activeVehicleId between vehicle and trailer
+  useEffect(() => {
+    if (initialExpense || type === 'fuel' || !selectedVehicle) return;
+    if (!isValidSubCategoryForType(type, subCategory, selectedVehicle)) {
+      const nextDefault = getDefaultSubCategoryForType(type, selectedVehicle);
+      setSubCategory(nextDefault);
+      setPositions([]);
+    }
+    if (type === 'maintenance' || type === 'operating') {
+      const nextDefault = getDefaultSubCategoryForType(type, selectedVehicle);
+      setLineItems((prev) => {
+        const needsUpdate = prev.some(
+          (row) => !isValidSubCategoryForType(type, row.subCategory, selectedVehicle)
+        );
+        if (!needsUpdate) return prev;
+        return prev.map((row) =>
+          isValidSubCategoryForType(type, row.subCategory, selectedVehicle)
+            ? row
+            : { ...row, subCategory: nextDefault, positions: [] }
+        );
+      });
+    }
+  }, [initialExpense, selectedVehicle, type, subCategory]);
 
   const handleSwitchToTowVehicleForFuel = useCallback(() => {
     if (!primaryTowVehicle) return;
@@ -1170,8 +1244,8 @@ export function useExpenseFormState({
       const resolvedSub =
         defaultSub ||
         (type === 'maintenance'
-          ? subCategory || getDefaultSubCategoryForType('maintenance')
-          : subCategory || getDefaultSubCategoryForType('operating'));
+          ? subCategory || getDefaultSubCategoryForType('maintenance', selectedVehicle)
+          : subCategory || getDefaultSubCategoryForType('operating', selectedVehicle));
       return {
         id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         label: '',
@@ -1183,7 +1257,7 @@ export function useExpenseFormState({
         notes: '',
       };
     },
-    [type, subCategory]
+    [type, subCategory, selectedVehicle]
   );
 
   const recomputeAutoSumFromRows = useCallback(

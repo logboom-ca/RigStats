@@ -22,9 +22,10 @@ import { getLocalDateString, getLocalTimeString } from '../utils/telemetry';
 import type { PreparedReceiptFile } from '../utils/receiptMedia';
 import {
   INSURANCE_SUBCATEGORIES,
-  OPERATING_SUBCATEGORIES,
   extractPositionsFromText,
   getDefaultSubCategoryForType,
+  getOperatingSubCategoriesForAsset,
+  isValidSubCategoryForType,
   normalizeWheelPositions,
   resolveNonFuelSubCategory,
 } from '../data/expenseTaxonomy';
@@ -275,7 +276,9 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
     if (prevType === 'insurance' && nextType !== 'insurance') {
       setNextDueDate('');
     }
-    setSubCategory(nextType === 'fuel' ? '' : getDefaultSubCategoryForType(nextType));
+    setSubCategory(
+      nextType === 'fuel' ? '' : getDefaultSubCategoryForType(nextType, selectedVehicle)
+    );
   };
 
   const handleFuelNumberChange = (field: FuelCalcField, raw: string) => {
@@ -494,7 +497,9 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   ];
 
   const flatSubCategories =
-    type === 'insurance' ? INSURANCE_SUBCATEGORIES : OPERATING_SUBCATEGORIES;
+    type === 'insurance'
+      ? INSURANCE_SUBCATEGORIES
+      : getOperatingSubCategoriesForAsset(selectedVehicle);
   const hasLegacyFlatSub =
     type !== 'maintenance' &&
     type !== 'fuel' &&
@@ -646,7 +651,14 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
                   const nextAsset = allFleetVehicles.find((v) => v.id === nextId);
                   if (nextAsset?.vehicleType === 'trailer' && type === 'fuel') {
                     setType('maintenance');
-                    setSubCategory(getDefaultSubCategoryForType('maintenance'));
+                    setSubCategory(getDefaultSubCategoryForType('maintenance', nextAsset));
+                  } else if (
+                    nextAsset &&
+                    type !== 'fuel' &&
+                    !isValidSubCategoryForType(type, subCategory, nextAsset)
+                  ) {
+                    setSubCategory(getDefaultSubCategoryForType(type, nextAsset));
+                    setPositions([]);
                   }
                 }}
                 required
@@ -917,6 +929,8 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
                   inputClass={inputClass}
                   compact
                   idPrefix="review-maint"
+                  assetType={selectedVehicle?.vehicleType || 'vehicle'}
+                  trailerType={selectedVehicle?.trailerType}
                 />
               )}
               <div className={type === 'maintenance' ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>

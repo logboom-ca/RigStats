@@ -38,6 +38,36 @@ interface PartFormState {
 const inputClass =
   'w-full rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 text-sm text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43] focus:ring-2 focus:ring-[#C96F43]/20 transition-colors';
 
+interface PartQuickPreset {
+  name: string;
+  category: string;
+  notes?: string;
+}
+
+const TRAILER_PART_PRESETS: readonly PartQuickPreset[] = [
+  { name: 'Wheel Bearing & Seal Kit', category: 'trailer', notes: 'Inner/outer bearings, races & grease seals' },
+  { name: 'Electric Brake Shoes / Magnets', category: 'brakes', notes: 'Left/right backing plate or shoe kit' },
+  { name: 'Roof / Lap Sealant (Dicor / Sikaflex)', category: 'trailer', notes: 'Self-leveling / non-sag exterior sealant' },
+  { name: 'RV Antifreeze (-50°C)', category: 'fluids', notes: 'Non-toxic propylene glycol plumbing antifreeze' },
+  { name: 'Water Heater Anode Rod', category: 'trailer', notes: 'Magnesium/aluminum sacrificial rod + Teflon tape' },
+  { name: '12V Marker / LED Bulbs & Fuses', category: 'electrical', notes: 'Spare clearance lamps & ATC blade fuses' },
+  { name: 'Sewer Caps / Seals', category: 'trailer', notes: 'Bayonet cap, gaskets & hose seals' },
+  { name: 'Breakaway Pin / Lanyard', category: 'trailer', notes: 'Spare emergency breakaway switch pin/cable' },
+  { name: 'Hitch Pins & Grease', category: 'hardware', notes: 'Locking pins, clips & marine axle grease' },
+];
+
+const TRAILER_PART_CATEGORY_ORDER = [
+  'trailer',
+  'brakes',
+  'electrical',
+  'hardware',
+  'fluids',
+  'other',
+  'filters',
+  'wipers_bulbs',
+  'belts_hoses',
+] as const;
+
 function formatMoney(amount: number, currency: CurrencyCode = 'CAD'): string {
   const prefix = currency === 'USD' ? 'US$' : '$';
   return `${prefix}${amount.toLocaleString(undefined, {
@@ -150,19 +180,48 @@ export const PartsShelfView: React.FC = () => {
     };
   }, [partsInventory]);
 
-  const openAddModal = () => {
+  const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
+  const formSelectedVehicle = form.vehicleId ? vehicleMap.get(form.vehicleId) || null : null;
+  const isTrailerFormContext =
+    formSelectedVehicle?.vehicleType === 'trailer' ||
+    (!formSelectedVehicle && isTrailerActive);
+
+  const orderedPartCategories = useMemo(() => {
+    if (!isTrailerActive && !isTrailerFormContext) return PART_CATEGORIES;
+    const rank = new Map<string, number>(
+      TRAILER_PART_CATEGORY_ORDER.map((id, idx) => [id, idx])
+    );
+    return [...PART_CATEGORIES].sort(
+      (a, b) => (rank.get(a.id) ?? 99) - (rank.get(b.id) ?? 99)
+    );
+  }, [isTrailerActive, isTrailerFormContext]);
+
+  const openAddModal = (preset?: PartQuickPreset) => {
     setEditingPart(null);
     setFormError(null);
+    const defaultVehId =
+      preset && isTrailerActive && activeVehicle
+        ? activeVehicle.id
+        : scope === 'active_rig' && activeVehicle
+        ? activeVehicle.id
+        : '';
+    const defaultCat = preset
+      ? preset.category
+      : categoryFilter !== 'all'
+      ? categoryFilter
+      : isTrailerActive
+      ? 'trailer'
+      : 'filters';
     setForm({
-      vehicleId: scope === 'active_rig' && activeVehicle ? activeVehicle.id : '',
-      name: '',
+      vehicleId: defaultVehId,
+      name: preset?.name || '',
       partNumber: '',
-      category: categoryFilter !== 'all' ? categoryFilter : 'filters',
+      category: defaultCat,
       quantityOnHand: '1',
       unitCost: '',
       currency: 'CAD',
       vendor: '',
-      notes: '',
+      notes: preset?.notes || '',
     });
     setModalOpen(true);
   };
@@ -251,13 +310,41 @@ export const PartsShelfView: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={openAddModal}
+          onClick={() => openAddModal()}
           className="min-h-[42px] px-4 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0"
         >
           <Plus className="w-4 h-4" />
           <span>Add Part / Supply</span>
         </button>
       </div>
+
+      {/* Trailer Quick-Add Supplies Strip (when active rig is a trailer) */}
+      {isTrailerActive && activeVehicle && (
+        <div className="rounded-xl border border-dashed border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+              <Caravan className="w-3.5 h-3.5 text-[#C96F43]" />
+              Trailer Quick-Add Supplies for {activeVehicle.name}
+            </span>
+            <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+              Tap a preset to prefill your shelf
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {TRAILER_PART_PRESETS.map((preset) => (
+              <button
+                key={preset.name}
+                type="button"
+                onClick={() => openAddModal(preset)}
+                className="min-h-[34px] px-2.5 py-1 rounded-md border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#181A18]/60 hover:border-[#C96F43] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-3 h-3 text-[#C96F43]" />
+                <span>{preset.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -364,7 +451,7 @@ export const PartsShelfView: React.FC = () => {
           className={`${inputClass} h-10 lg:w-56 shrink-0`}
         >
           <option value="all">All Categories</option>
-          {PART_CATEGORIES.map((cat) => (
+          {orderedPartCategories.map((cat) => (
             <option key={cat.id} value={cat.id}>
               {cat.label}
             </option>
@@ -413,7 +500,7 @@ export const PartsShelfView: React.FC = () => {
           {partsInventory.length === 0 && (
             <button
               type="button"
-              onClick={openAddModal}
+              onClick={() => openAddModal()}
               className="min-h-[40px] px-4 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs font-semibold inline-flex items-center gap-1.5"
             >
               <Plus className="w-4 h-4" />
@@ -628,7 +715,11 @@ export const PartsShelfView: React.FC = () => {
                   type="text"
                   required
                   maxLength={120}
-                  placeholder="e.g. OEM Oil Filter, 0W-20 Synthetic (5L), Water Heater Anode Rod"
+                  placeholder={
+                    isTrailerFormContext
+                      ? 'e.g. Wheel Bearing & Seal Kit, Dicor Lap Sealant, Water Heater Anode Rod'
+                      : 'e.g. OEM Oil Filter, 0W-20 Synthetic (5L), Wiper Blades'
+                  }
                   value={form.name}
                   onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                   className={`${inputClass} h-11`}
@@ -647,7 +738,7 @@ export const PartsShelfView: React.FC = () => {
                     id="part-number"
                     type="text"
                     maxLength={80}
-                    placeholder="e.g. 90915-YZZD3"
+                    placeholder={isTrailerFormContext ? 'e.g. L68149 / 501LSW' : 'e.g. 90915-YZZD3'}
                     value={form.partNumber}
                     onChange={(e) => setForm((f) => ({ ...f, partNumber: e.target.value }))}
                     className={`${inputClass} h-11 font-mono`}
@@ -667,7 +758,7 @@ export const PartsShelfView: React.FC = () => {
                     onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
                     className={`${inputClass} h-11`}
                   >
-                    {PART_CATEGORIES.map((cat) => (
+                    {orderedPartCategories.map((cat) => (
                       <option key={cat.id} value={cat.id}>
                         {cat.label}
                       </option>
@@ -805,7 +896,11 @@ export const PartsShelfView: React.FC = () => {
                   id="part-notes"
                   rows={2}
                   maxLength={500}
-                  placeholder="e.g. Fits 15mm drain plug, stored in garage bin #2"
+                  placeholder={
+                    isTrailerFormContext
+                      ? 'e.g. Stored in tongue box or trailer pass-through bin'
+                      : 'e.g. Fits 15mm drain plug, stored in garage bin #2'
+                  }
                   value={form.notes}
                   onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
                   className={`${inputClass} py-2.5`}

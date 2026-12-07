@@ -22,7 +22,9 @@ import { formatCoordinates } from '../utils/telemetry';
 import {
   INSURANCE_SUBCATEGORIES,
   OPERATING_SUBCATEGORIES,
+  TRAILER_OPERATING_SUBCATEGORIES,
   getMaintenanceFlatSubCategories,
+  getOperatingSubCategoriesForAsset,
 } from '../data/expenseTaxonomy';
 import {
   CATEGORY_META,
@@ -185,18 +187,59 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [allExpenses]);
 
+  const targetAssetScope = useMemo(() => {
+    const allAssets = [...vehicles, ...trailers];
+    const assetById = new Map(allAssets.map((a) => [a.id, a]));
+    if (enableVehicle && vehicleId) {
+      const target = assetById.get(vehicleId);
+      if (target) {
+        return {
+          mode: target.vehicleType === 'trailer' ? ('trailer' as const) : ('vehicle' as const),
+          asset: target,
+        };
+      }
+    }
+    const matchedAssets = selectedExpenses
+      .map((e) => assetById.get(e.vehicleId))
+      .filter((a): a is Vehicle => Boolean(a));
+    if (matchedAssets.length > 0 && matchedAssets.every((a) => a.vehicleType === 'trailer')) {
+      const distinctTrailerTypes = new Set(matchedAssets.map((a) => a.trailerType || 'travel'));
+      return {
+        mode: 'trailer' as const,
+        asset:
+          distinctTrailerTypes.size === 1
+            ? matchedAssets[0]
+            : ({ vehicleType: 'trailer', trailerType: 'travel' } as const),
+      };
+    }
+    if (matchedAssets.length > 0 && matchedAssets.every((a) => a.vehicleType !== 'trailer')) {
+      return { mode: 'vehicle' as const, asset: matchedAssets[0] };
+    }
+    return { mode: 'mixed' as const, asset: null };
+  }, [vehicles, trailers, enableVehicle, vehicleId, selectedExpenses]);
+
   const subCategoryOptions = useMemo(() => {
-    if (enableType && expenseType === 'maintenance') return getMaintenanceFlatSubCategories();
+    const maintOptions =
+      targetAssetScope.mode === 'mixed'
+        ? Array.from(
+            new Set([
+              ...getMaintenanceFlatSubCategories(),
+              ...getMaintenanceFlatSubCategories({ assetType: 'trailer', trailerType: 'travel' }),
+            ])
+          )
+        : getMaintenanceFlatSubCategories(targetAssetScope.asset);
+    const operatingOptions =
+      targetAssetScope.mode === 'mixed'
+        ? Array.from(new Set([...OPERATING_SUBCATEGORIES, ...TRAILER_OPERATING_SUBCATEGORIES]))
+        : [...getOperatingSubCategoriesForAsset(targetAssetScope.asset)];
+
+    if (enableType && expenseType === 'maintenance') return maintOptions;
     if (enableType && expenseType === 'insurance') return [...INSURANCE_SUBCATEGORIES];
-    if (enableType && expenseType === 'operating') return [...OPERATING_SUBCATEGORIES];
+    if (enableType && expenseType === 'operating') return operatingOptions;
     return Array.from(
-      new Set([
-        ...getMaintenanceFlatSubCategories(),
-        ...INSURANCE_SUBCATEGORIES,
-        ...OPERATING_SUBCATEGORIES,
-      ])
+      new Set([...maintOptions, ...INSURANCE_SUBCATEGORIES, ...operatingOptions])
     );
-  }, [enableType, expenseType]);
+  }, [enableType, expenseType, targetAssetScope]);
 
   const locationSuggestions = useMemo(() => {
     if (!enableLocation || locationAction !== 'set') return [];

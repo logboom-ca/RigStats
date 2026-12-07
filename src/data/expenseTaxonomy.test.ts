@@ -4,6 +4,8 @@ import {
   INSURANCE_SUBCATEGORIES,
   MAINTENANCE_SYSTEMS,
   OPERATING_SUBCATEGORIES,
+  TRAILER_MAINTENANCE_SYSTEMS,
+  TRAILER_OPERATING_SUBCATEGORIES,
   WHEEL_POSITIONS,
   extractPositionsFromText,
   formatExpenseSubCategoryDisplay,
@@ -11,6 +13,8 @@ import {
   formatPositionTag,
   getDefaultSubCategoryForType,
   getMaintenanceFlatSubCategories,
+  getMaintenanceSystemsForAsset,
+  getOperatingSubCategoriesForAsset,
   isAxlePresetActive,
   isPositionSensitiveComponent,
   isValidSubCategoryForType,
@@ -179,10 +183,17 @@ describe('expenseTaxonomy', () => {
     expect(extractPositionsFromText('Brakes · Brake Pads (Front: FL, FR)')).toEqual({
       baseText: 'Brakes · Brake Pads',
       positions: ['FL', 'FR'],
+      axleStyle: 'tandem',
     });
     expect(extractPositionsFromText('Tires · Wheel Bearings / Hubs (FR)')).toEqual({
       baseText: 'Tires · Wheel Bearings / Hubs',
       positions: ['FR'],
+      axleStyle: 'tandem',
+    });
+    expect(extractPositionsFromText('Running Gear · Brake Magnets (Both)')).toEqual({
+      baseText: 'Running Gear · Brake Magnets',
+      positions: ['FL', 'FR'],
+      axleStyle: 'single',
     });
     expect(extractPositionsFromText('Engine · Transmission Fluid (ATF)')).toEqual({
       baseText: 'Engine · Transmission Fluid (ATF)',
@@ -198,5 +209,73 @@ describe('expenseTaxonomy', () => {
     expect(isValidSubCategoryForType('operating', 'Auto / Trailer Insurance')).toBe(false);
     expect(isValidSubCategoryForType('insurance', 'Auto / Trailer Insurance')).toBe(true);
     expect(isValidSubCategoryForType('operating', 'Parking & Tolls')).toBe(true);
+  });
+
+  it('branches maintenance and operating taxonomies for travel vs utility trailers and keeps all formatted strings <= 60 chars', () => {
+    const travelTrailer = { vehicleType: 'trailer' as const, trailerType: 'travel' as const };
+    const utilityTrailer = { vehicleType: 'trailer' as const, trailerType: 'utility' as const };
+
+    const travelSystems = getMaintenanceSystemsForAsset(travelTrailer);
+    const utilitySystems = getMaintenanceSystemsForAsset(utilityTrailer);
+
+    expect(TRAILER_MAINTENANCE_SYSTEMS.length).toBeGreaterThanOrEqual(7);
+    expect(travelSystems.map((s) => s.label)).toContain('Running Gear & Brakes');
+    expect(travelSystems.map((s) => s.label)).toContain('Plumbing & Water');
+    expect(travelSystems.map((s) => s.label)).toContain('Propane & Heating');
+    expect(travelSystems.map((s) => s.label)).toContain('Electrical, Solar & Battery');
+    expect(travelSystems.map((s) => s.label)).not.toContain('Engine & Drivetrain');
+
+    // Utility trailers hide travel-trailer living systems
+    expect(utilitySystems.map((s) => s.label)).toContain('Running Gear & Brakes');
+    expect(utilitySystems.map((s) => s.label)).not.toContain('Plumbing & Water');
+    expect(utilitySystems.map((s) => s.label)).not.toContain('Propane & Heating');
+    expect(utilitySystems.map((s) => s.label)).not.toContain('Interior & Appliances');
+
+    const travelOperating = getOperatingSubCategoriesForAsset(travelTrailer);
+    const utilityOperating = getOperatingSubCategoriesForAsset(utilityTrailer);
+    expect(travelOperating).toEqual(TRAILER_OPERATING_SUBCATEGORIES);
+    expect(travelOperating).toContain('Camping / Site / Ferry Fees');
+    expect(travelOperating).toContain('Propane Refills & Cylinders');
+    expect(utilityOperating).toContain('Storage / Moorage / Winter Parking');
+
+    expect(getDefaultSubCategoryForType('maintenance', travelTrailer)).toContain('Running Gear');
+    expect(getDefaultSubCategoryForType('operating', travelTrailer)).toBe(
+      'Trailer Accessories & Upgrades'
+    );
+
+    // Single-axle and tandem-axle position tag formatting + lossless round-trip for every trailer component
+    expect(formatPositionTag(['FL'], { singleAxle: true })).toBe('Left');
+    expect(formatPositionTag(['FR'], { singleAxle: true })).toBe('Right');
+    expect(formatPositionTag(['FL', 'FR'], { singleAxle: true })).toBe('Both');
+    expect(formatPositionTag(['FL', 'FR', 'RL', 'RR'], { singleAxle: false })).toBe('All 4');
+
+    const trailerCombos: WheelPosition[][] = [
+      [],
+      ['FL'],
+      ['FR'],
+      ['FL', 'FR'],
+      ['FL', 'FR', 'RL', 'RR'],
+    ];
+
+    for (const sys of travelSystems) {
+      for (const comp of sys.components) {
+        const combos = comp.supportsPositions ? trailerCombos : [[]];
+        for (const combo of combos) {
+          const formatted = formatMaintenanceSubCategory(
+            sys.label,
+            comp.label,
+            combo,
+            travelTrailer
+          );
+          expect(formatted.length).toBeLessThanOrEqual(60);
+
+          const parsed = parseMaintenanceSubCategory(formatted, undefined, travelTrailer);
+          expect(parsed.isLegacy).toBe(false);
+          expect(parsed.systemLabel).toBe(sys.label);
+          expect(parsed.componentLabel).toBe(comp.label);
+          expect(parsed.positions).toEqual(combo);
+        }
+      }
+    }
   });
 });

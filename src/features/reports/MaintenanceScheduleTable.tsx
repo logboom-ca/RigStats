@@ -15,9 +15,10 @@ import {
   X,
 } from 'lucide-react';
 import {
-  MAINTENANCE_SYSTEMS,
   formatMaintenanceSubCategory,
+  getDefaultSubCategoryForType,
   getMaintenanceFlatSubCategories,
+  getMaintenanceSystemsForAsset,
 } from '../../data/expenseTaxonomy';
 import {
   MAINTENANCE_TRIGGER_MODES,
@@ -34,6 +35,7 @@ import {
 } from '../../types';
 import {
   MANUFACTURER_MAINTENANCE_PRESETS,
+  getMaintenancePresetsForVehicle,
   getToyotaDutyPair,
   isPresetRecommendedForVehicle,
   suggestPresetForVehicle,
@@ -171,6 +173,20 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
   const [svcWarrantyExpires, setSvcWarrantyExpires] = useState('');
   const [svcError, setSvcError] = useState('');
   const [savingSvc, setSavingSvc] = useState(false);
+
+  const isTrailer = selectedVehicle.vehicleType === 'trailer';
+  const availablePresets = useMemo(
+    () => getMaintenancePresetsForVehicle(selectedVehicle),
+    [selectedVehicle]
+  );
+  const assetMaintenanceSystems = useMemo(
+    () => getMaintenanceSystemsForAsset(selectedVehicle),
+    [selectedVehicle]
+  );
+  const assetFlatSubCategories = useMemo(
+    () => getMaintenanceFlatSubCategories(selectedVehicle),
+    [selectedVehicle]
+  );
 
   const suggestedPreset = useMemo(
     () => suggestPresetForVehicle(selectedVehicle),
@@ -507,10 +523,10 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
   function openAddItemModal() {
     setEditingItem(null);
     setItemTitle('');
-    setItemSubCategory('Scheduled Service');
+    setItemSubCategory(getDefaultSubCategoryForType('maintenance', selectedVehicle));
     setItemTriggerMode('whichever_first');
-    setItemIntervalKm('8000');
-    setItemIntervalMonths('6');
+    setItemIntervalKm(isTrailer ? '15000' : '8000');
+    setItemIntervalMonths(isTrailer ? '12' : '6');
     setItemLastDoneOdo('');
     setItemLastDoneDate('');
     setItemOverrideNextOdo('');
@@ -758,10 +774,14 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
           <div className="space-y-1.5">
             <div>
               <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                Manufacturer Recommended Maintenance Schedule
+                {isTrailer
+                  ? 'Trailer Maintenance Schedule'
+                  : 'Manufacturer Recommended Maintenance Schedule'}
               </h2>
               <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                Automatically matched against your logged maintenance expenses &amp; tire rotations
+                {isTrailer
+                  ? 'Automatically matched against logged trailer maintenance expenses & towed mileage'
+                  : 'Automatically matched against your logged maintenance expenses & tire rotations'}
               </p>
             </div>
 
@@ -981,12 +1001,16 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
             <Wrench className="w-7 h-7 text-[#87968D] mx-auto" />
             <div className="space-y-1 max-w-md mx-auto">
               <h3 className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                No Manufacturer Maintenance Plan Yet
+                {isTrailer ? 'No Trailer Maintenance Plan Yet' : 'No Manufacturer Maintenance Plan Yet'}
               </h3>
               <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
-                Apply a factory schedule for your {selectedVehicle.year} {selectedVehicle.make}{' '}
-                {selectedVehicle.model} to track distance and time to your next oil change, tire
-                rotation, fluid flushes, and brake service.
+                {isTrailer
+                  ? `Apply a trailer maintenance pack for ${selectedVehicle.name} to track wheel bearings, electric brakes, tire age, hitch hardware${
+                      (selectedVehicle.trailerType ?? 'travel') === 'travel'
+                        ? ', roof seals, anode rods, and seasonal winterization'
+                        : ''
+                    }.`
+                  : `Apply a factory schedule for your ${selectedVehicle.year} ${selectedVehicle.make} ${selectedVehicle.model} to track distance and time to your next oil change, tire rotation, fluid flushes, and brake service.`}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -1011,7 +1035,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                 onClick={onOpenPresetModal}
                 className="min-h-[44px] sm:min-h-[40px] px-4 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#87968D] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] transition-colors whitespace-nowrap"
               >
-                Browse All Plans
+                {isTrailer ? 'Browse Trailer Packs' : 'Browse All Plans'}
               </button>
             </div>
           </div>
@@ -1793,7 +1817,9 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
               id="preset-modal-title"
               className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]"
             >
-              Apply Manufacturer Maintenance Plan
+              {isTrailer
+                ? 'Apply Trailer Maintenance Preset Pack'
+                : 'Apply Manufacturer Maintenance Plan'}
             </h2>
             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
               Choose a recommended schedule for {selectedVehicle.name} — every interval can be
@@ -1823,7 +1849,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
             </label>
           )}
 
-          {MANUFACTURER_MAINTENANCE_PRESETS.map((preset) => {
+          {availablePresets.map((preset) => {
             const isRecommended = isPresetRecommendedForVehicle(preset, selectedVehicle);
             const isActivePreset = activePresetId === preset.id;
             return (
@@ -1847,7 +1873,9 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                     )}
                     {!isActivePreset && isRecommended && (
                       <span className="text-xs font-semibold text-[#C96F43]">
-                        Recommended for {selectedVehicle.make}
+                        {isTrailer
+                          ? 'Recommended for this trailer'
+                          : `Recommended for ${selectedVehicle.make}`}
                       </span>
                     )}
                   </div>
@@ -1911,7 +1939,11 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                 maxLength={100}
                 value={itemTitle}
                 onChange={(e) => setItemTitle(e.target.value)}
-                placeholder="e.g. Engine Oil & Filter"
+                placeholder={
+                  isTrailer
+                    ? 'e.g. Wheel Bearing Repack & Seal Inspection'
+                    : 'e.g. Engine Oil & Filter'
+                }
                 className="w-full h-11 sm:h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
               />
             </div>
@@ -1925,14 +1957,18 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                 onChange={(e) => setItemSubCategory(e.target.value)}
                 className="w-full h-11 sm:h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
               >
-                {itemSubCategory &&
-                  !getMaintenanceFlatSubCategories().includes(itemSubCategory) && (
-                    <option value={itemSubCategory}>{itemSubCategory}</option>
-                  )}
-                {MAINTENANCE_SYSTEMS.map((sys) => (
+                {itemSubCategory && !assetFlatSubCategories.includes(itemSubCategory) && (
+                  <option value={itemSubCategory}>{itemSubCategory}</option>
+                )}
+                {assetMaintenanceSystems.map((sys) => (
                   <optgroup key={sys.id} label={sys.label}>
                     {sys.components.map((comp) => {
-                      const formatted = formatMaintenanceSubCategory(sys.label, comp.label);
+                      const formatted = formatMaintenanceSubCategory(
+                        sys.label,
+                        comp.label,
+                        undefined,
+                        selectedVehicle
+                      );
                       return (
                         <option key={formatted} value={formatted}>
                           {comp.label}

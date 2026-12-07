@@ -1,10 +1,12 @@
 import React from 'react';
 import { ListPlus, Plus, Split, Trash2 } from 'lucide-react';
-import { OPERATING_SUBCATEGORIES } from '../../data/expenseTaxonomy';
+import { getOperatingSubCategoriesForAsset } from '../../data/expenseTaxonomy';
 import type {
   CurrencyCode,
   ExpenseType,
   MaintenancePlanItem,
+  TrailerType,
+  VehicleType,
   WheelPosition,
 } from '../../types';
 import { MaintenanceTaxonomyPicker } from './MaintenanceTaxonomyPicker';
@@ -33,6 +35,8 @@ interface SplitLineItemsSectionProps {
   autoSumTotal: boolean;
   onSyncTotalToSum: () => void;
   vehiclePlans: MaintenancePlanItem[];
+  assetType?: VehicleType;
+  trailerType?: TrailerType;
 }
 
 export const SplitLineItemsSection: React.FC<SplitLineItemsSectionProps> = ({
@@ -49,8 +53,13 @@ export const SplitLineItemsSection: React.FC<SplitLineItemsSectionProps> = ({
   autoSumTotal,
   onSyncTotalToSum,
   vehiclePlans,
+  assetType = 'vehicle',
+  trailerType,
 }) => {
   if (type !== 'maintenance' && type !== 'operating') return null;
+
+  const operatingSubCategories = getOperatingSubCategoriesForAsset({ assetType, trailerType });
+  const isTrailer = assetType === 'trailer';
 
   const allocatedSum = lineItems.reduce((acc, row) => {
     const val = parseFloat(row.amount);
@@ -97,7 +106,7 @@ export const SplitLineItemsSection: React.FC<SplitLineItemsSectionProps> = ({
               const hasLegacyOperatingSub =
                 type === 'operating' &&
                 Boolean(row.subCategory) &&
-                !(OPERATING_SUBCATEGORIES as readonly string[]).includes(row.subCategory);
+                !operatingSubCategories.includes(row.subCategory);
 
               return (
                 <div
@@ -124,7 +133,11 @@ export const SplitLineItemsSection: React.FC<SplitLineItemsSectionProps> = ({
                         maxLength={120}
                         placeholder={
                           type === 'maintenance'
-                            ? 'e.g. Front Brake Pads & Rotors'
+                            ? isTrailer
+                              ? 'e.g. Electric Brake Shoes & Bearings'
+                              : 'e.g. Front Brake Pads & Rotors'
+                            : isTrailer
+                            ? 'e.g. Wheel Chocks & Leveling Blocks'
                             : 'e.g. All-Weather Floor Mats'
                         }
                         value={row.label}
@@ -152,7 +165,7 @@ export const SplitLineItemsSection: React.FC<SplitLineItemsSectionProps> = ({
                           {hasLegacyOperatingSub && (
                             <option value={row.subCategory}>{row.subCategory} (Legacy)</option>
                           )}
-                          {OPERATING_SUBCATEGORIES.map((cat) => (
+                          {operatingSubCategories.map((cat) => (
                             <option key={cat} value={cat}>
                               {cat}
                             </option>
@@ -212,6 +225,8 @@ export const SplitLineItemsSection: React.FC<SplitLineItemsSectionProps> = ({
                       inputClass={inputClass}
                       inlineRow
                       idPrefix={`li-${row.id}`}
+                      assetType={assetType}
+                      trailerType={trailerType}
                     />
                   )}
 

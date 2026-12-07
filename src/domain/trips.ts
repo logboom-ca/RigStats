@@ -340,19 +340,32 @@ export function calculateTripStats(
 }
 
 export interface TrailerMileageLeg {
+  id: string;
   date: string;
   time?: string;
   distanceKm: number;
   isOffRoad: boolean;
   sourceId: string;
-  sourceKind: 'trip' | 'fuel';
+  sourceType: 'baseline' | 'trip' | 'fuel';
+  sourceKind: 'baseline' | 'trip' | 'fuel';
+  label: string;
+  towVehicleId?: string;
+  towVehicleName?: string;
+  startOdometer?: number;
+  endOdometer?: number;
+  notes?: string;
   cumulativeOdometer: number;
 }
 
 export type TrailerBaselineRef = Pick<
   Vehicle,
   'id' | 'initialOdometer' | 'initialOdometerDate'
->;
+> &
+  Partial<Pick<Vehicle, 'purchaseDate'>>;
+
+export interface BuildTrailerMileageTimelineOptions {
+  includeBaseline?: boolean;
+}
 
 function compareDateTimeAsc(
   dateA: string,
@@ -373,17 +386,20 @@ function compareDateTimeAsc(
  * 2. Unlinked Towing Fuel Fill-Ups (`type === 'fuel' && trailerId === trailer.id && !tripId`):
  *    derives leg distance from the tow vehicle's previous valid non-estimated fuel/service
  *    odometer reading (`Math.max(0, curr.odometer - prev.odometer)`), anchored at `date` + `time`.
- *    Skips fill-ups already linked to a trip so distance is never double-counted.
+ *    Skips fill-ups already linked to a trip or falling inside an assigned trip's date window
+ *    on the same tow vehicle so distance is never double-counted.
  *
  * Running `cumulativeOdometer` starts from `trailer.initialOdometer || 0`.
  * When `initialOdometer > 0` and `initialOdometerDate` is set, legs strictly before
  * `initialOdometerDate` are excluded so baseline mileage is not double-counted.
+ * Pass `{ includeBaseline: true }` to prepend a 0-distance audit row for `initialOdometer > 0`.
  */
 export function buildTrailerMileageTimeline(
   trailer: TrailerBaselineRef,
   trips: Trip[],
   allExpenses: Expense[],
-  vehicles: Vehicle[] = []
+  vehicles: Vehicle[] = [],
+  options?: BuildTrailerMileageTimelineOptions
 ): TrailerMileageLeg[] {
   const trailerId = trailer.id;
   const baseOdo = Math.max(0, Math.round(trailer.initialOdometer || 0));
@@ -391,40 +407,70 @@ export function buildTrailerMileageTimeline(
   const vehicleMap = new Map(vehicles.map((v) => [v.id, v]));
 
   const rawLegs: Array<Omit<TrailerMileageLeg, 'cumulativeOdometer'>> = [];
+  const linkedTripWindows: Array<{ startDate: string; endDate: string; vehicleId: string }> = [];
 
   // 1. Assigned trips
-  const linkedTrips = trips.filter((t) => t.trailerId === trailerId);
+  const linkedTrips = trips.filter((t) => !t.deletedAt && t.trailerId === trailerId);
   for (const trip of linkedTrips) {
     let dist = 0;
+    let startOdo: number | undefined;
+    let endOdo: number | undefined;
+
     if (
       typeof trip.startOdometer === 'number' &&
       typeof trip.endOdometer === 'number' &&
       trip.endOdometer > trip.startOdometer
     ) {
       dist = trip.endOdometer - trip.startOdometer;
+      startOdo = Math.round(trip.startOdometer);
+      endOdo = Math.round(trip.endOdometer);
     } else if (typeof trip.distanceKm === 'number' && trip.distanceKm > 0) {
       dist = trip.distanceKm;
+      if (typeof trip.startOdometer === 'number' && trip.startOdometer >= 0) {
+        startOdo = Math.round(trip.startOdometer);
+      }
+      if (typeof trip.endOdometer === 'number' && trip.endOdometer > 0) {
+        endOdo = Math.round(trip.endOdometer);
+      }
     } else {
       const stats = calculateTripStats(trip, allExpenses, vehicleMap.get(trip.vehicleId));
       dist = stats.distanceKm;
+      if (stats.anchorOdometer !== null) startOdo = Math.round(stats.anchorOdometer);
+      if (stats.endOdometerUsed !== null) endOdo = Math.round(stats.endOdometerUsed);
     }
 
     const anchorDate = trip.endDate || trip.startDate;
     if (!anchorDate || dist <= 0) continue;
     if (baselineDate && anchorDate < baselineDate) continue;
 
+    linkedTripWindows.push({
+      startDate: trip.startDate || anchorDate,
+      endDate: anchorDate,
+      vehicleId: trip.vehicleId,
+    });
+
+    const towVeh = vehicleMap.get(trip.vehicleId);
     rawLegs.push({
+      id: `trip:${trip.id}`,
       date: anchorDate,
       distanceKm: Math.round(dist),
       isOffRoad: Boolean(trip.isOffRoad),
       sourceId: trip.id,
+      sourceType: 'trip',
       sourceKind: 'trip',
+      label: trip.name?.trim() || 'Linked Trip',
+      ...(trip.vehicleId ? { towVehicleId: trip.vehicleId } : {}),
+      ...(towVeh?.name ? { towVehicleName: towVeh.name } : {}),
+      ...(startOdo !== undefined ? { startOdometer: startOdo } : {}),
+      ...(endOdo !== undefined ? { endOdometer: endOdo } : {}),
+      ...(trip.notes?.trim() ? { notes: trip.notes.trim() } : {}),
     });
   }
 
-  // 2. Unlinked towing fuel fill-ups (never double-count trip-linked fuel)
+  // 2. Unlinked towing fuel fill-ups (never double-count trip-linked or trip-window fuel)
   const standaloneLogs = allExpenses.filter(
     (e) =>
+      !e.deletedAt &&
       e.type === 'fuel' &&
       !e.tripId &&
       e.trailerId === trailerId &&
@@ -437,10 +483,19 @@ export function buildTrailerMileageTimeline(
     if (!exp.date) continue;
     if (baselineDate && exp.date < baselineDate) continue;
 
+    // Exclude unlinked towing fuel stops that fall inside a logged trip window for the same trailer & tow vehicle
+    const overlapsLoggedTrip = linkedTripWindows.some(
+      (win) =>
+        win.vehicleId === exp.vehicleId &&
+        exp.date >= win.startDate &&
+        exp.date <= win.endDate
+    );
+    if (overlapsLoggedTrip) continue;
+
     // Previous valid non-estimated fuel or service odometer reading on the tow vehicle
     const prev = allExpenses
       .filter((other) => {
-        if (other.id === exp.id) return false;
+        if (other.id === exp.id || other.deletedAt) return false;
         if (other.vehicleId !== exp.vehicleId) return false;
         if (other.type !== 'fuel' && other.type !== 'maintenance') return false;
         if (!other.odometer || other.odometer <= 0 || other.odometerEstimated) return false;
@@ -456,13 +511,25 @@ export function buildTrailerMileageTimeline(
     if (!prev) continue;
     const delta = Math.max(0, exp.odometer - prev.odometer);
     if (delta > 0 && delta <= 2500) {
+      const towVeh = vehicleMap.get(exp.vehicleId);
+      const stationLabel = [exp.brand?.trim(), exp.vendor?.trim()]
+        .filter((s, idx, arr) => Boolean(s) && arr.indexOf(s) === idx)
+        .join(' — ');
       rawLegs.push({
+        id: `fuel:${exp.id}`,
         date: exp.date,
         ...(exp.time ? { time: exp.time } : {}),
         distanceKm: Math.round(delta),
         isOffRoad: Boolean(exp.isOffRoad),
         sourceId: exp.id,
+        sourceType: 'fuel',
         sourceKind: 'fuel',
+        label: stationLabel || 'Towing Fuel Fill-Up',
+        ...(exp.vehicleId ? { towVehicleId: exp.vehicleId } : {}),
+        ...(towVeh?.name ? { towVehicleName: towVeh.name } : {}),
+        startOdometer: Math.round(prev.odometer),
+        endOdometer: Math.round(exp.odometer),
+        ...(exp.notes?.trim() ? { notes: exp.notes.trim() } : {}),
       });
     }
   }
@@ -474,13 +541,33 @@ export function buildTrailerMileageTimeline(
   });
 
   let running = baseOdo;
-  return rawLegs.map((leg) => {
+  const computedLegs: TrailerMileageLeg[] = rawLegs.map((leg) => {
     running += leg.distanceKm;
     return {
       ...leg,
       cumulativeOdometer: Math.round(running),
     };
   });
+
+  if (options?.includeBaseline && baseOdo > 0) {
+    return [
+      {
+        id: `baseline:${trailerId}`,
+        date: trailer.initialOdometerDate || trailer.purchaseDate || '',
+        distanceKm: 0,
+        isOffRoad: false,
+        sourceId: trailerId,
+        sourceType: 'baseline',
+        sourceKind: 'baseline',
+        label: 'Initial Odometer Baseline',
+        endOdometer: baseOdo,
+        cumulativeOdometer: baseOdo,
+      },
+      ...computedLegs,
+    ];
+  }
+
+  return computedLegs;
 }
 
 /**
@@ -501,6 +588,7 @@ export function getTrailerOdometerAtDate(
   const timeline = buildTrailerMileageTimeline(trailer, trips, allExpenses, vehicles);
   let cumulative = baseOdo;
   for (const leg of timeline) {
+    if (leg.sourceType === 'baseline') continue;
     if (leg.date > targetDate) break;
     if (
       leg.date === targetDate &&
@@ -531,6 +619,7 @@ export function getTrailerDistanceBetweenDates(
   const timeline = buildTrailerMileageTimeline(trailer, trips, allExpenses, vehicles);
   let sum = 0;
   for (const leg of timeline) {
+    if (leg.sourceType === 'baseline') continue;
     if (leg.date < startDate) continue;
     if (endDate && leg.date > endDate) break;
     sum += leg.distanceKm;
@@ -564,6 +653,7 @@ export function calculateTrailerMileage(
   let standaloneFuelCount = 0;
 
   for (const leg of timeline) {
+    if (leg.sourceType === 'baseline') continue;
     if (leg.sourceKind === 'trip') {
       tripKm += leg.distanceKm;
       tripCount += 1;

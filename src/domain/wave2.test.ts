@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendWearReadingToJson,
+  calculateAgeExpectancyStatus,
+  calculateBatteryAgeStatus,
   calculateWearItemProjection,
+  formatBatteryPositionMetadata,
+  inferDefaultBatteryLifespanYears,
+  isBatteryWearItem,
+  parseBatteryPositionMetadata,
   parseWearReadings,
   serializeWearReadings,
 } from './wear';
-import { calculateTireSetStats } from './tires';
+import { calculateTireAgeStatus, calculateTireSetStats } from './tires';
 import { appendPartsUsedToNotes, applyPartInventoryDeductions } from './parts';
 import {
   calculateUpcomingMaintenanceAlerts,
@@ -419,5 +425,108 @@ describe('Wave 2: Dashboard Wear Alerts & Cross-Device Reminder Snooze', () => {
 
     const afterExpiry = calculateChecklistDueItems([template], [], [vehicle], [], [], '2026-06-20');
     expect(afterExpiry[0]?.isSnoozed).toBe(false);
+  });
+});
+
+describe('Age-Based Life Expectancy (Tires & Batteries)', () => {
+  it('encodes and parses battery expected lifespan metadata inside existing position field cleanly', () => {
+    const formatted = formatBatteryPositionMetadata('Engine Bay', 5);
+    expect(formatted).toBe('Engine Bay · 5 yr');
+    expect(parseBatteryPositionMetadata(formatted)).toEqual({
+      location: 'Engine Bay',
+      expectedLifespanYears: 5,
+    });
+    expect(parseBatteryPositionMetadata('Tongue Box · 3 yr')).toEqual({
+      location: 'Tongue Box',
+      expectedLifespanYears: 3,
+    });
+    expect(inferDefaultBatteryLifespanYears('12V Starter Battery')).toBe(5);
+    expect(inferDefaultBatteryLifespanYears('Breakaway Battery')).toBe(3);
+    expect(inferDefaultBatteryLifespanYears('LiFePO4 House Bank')).toBe(10);
+    expect(inferDefaultBatteryLifespanYears('AGM House Battery')).toBe(5);
+  });
+
+  it('evaluates battery age status (ok, low within 6 months, replace past expiry) without D1 schema changes', () => {
+    const vehicle = makeVehicle();
+    const okStatus = calculateAgeExpectancyStatus('2024-06-01', 5, '2026-06-01');
+    expect(okStatus?.status).toBe('ok');
+    expect(okStatus?.replaceByDate).toBe('2029-06-01');
+
+    const lowBattery: WearItem = {
+      id: 'bat-starter',
+      vehicleId: vehicle.id,
+      name: '12V Starter Battery',
+      category: 'battery',
+      position: formatBatteryPositionMetadata('Engine Bay', 5),
+      unit: '%',
+      startingValue: 100,
+      minThreshold: 20,
+      installedDate: '2021-09-01', // replaceBy 2026-09-01 => 3 months left on 2026-06-01 -> 'low'
+      readingsJson: '[]',
+      isActive: true,
+      syncStatus: 'synced',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    expect(isBatteryWearItem(lowBattery)).toBe(true);
+    const lowAge = calculateBatteryAgeStatus(lowBattery, '2026-06-01');
+    expect(lowAge?.status).toBe('low');
+    expect(lowAge?.maxAgeYears).toBe(5);
+    expect(lowAge?.replaceByDate).toBe('2026-09-01');
+
+    const expiredBattery: WearItem = {
+      ...lowBattery,
+      id: 'bat-expired',
+      installedDate: '2020-01-01', // replaceBy 2025-01-01 => past expiry
+    };
+    const expiredAge = calculateBatteryAgeStatus(expiredBattery, '2026-06-01');
+    expect(expiredAge?.status).toBe('replace');
+
+    // Surfaces in calculateUpcomingMaintenanceAlerts alongside mounted tire age alerts
+    const trailer = makeTrailer();
+    const agedTrailerTires: TireSet = {
+      id: 'ts-trl-aged',
+      vehicleId: trailer.id,
+      name: 'Goodyear Endurance ST',
+      season: 'all_season',
+      brand: 'Goodyear',
+      model: 'Endurance',
+      size: 'ST205/75R14',
+      rotationIntervalKm: 10000,
+      installedDate: '2021-01-15', // > 5 years old on 2026-06-01 -> 'replace'
+      status: 'mounted',
+      notes: '',
+      syncStatus: 'synced',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const trailerTireAge = calculateTireAgeStatus(agedTrailerTires, [], trailer, '2026-06-01');
+    expect(trailerTireAge?.maxAgeYears).toBe(5);
+    expect(trailerTireAge?.status).toBe('replace');
+
+    const alerts = calculateUpcomingMaintenanceAlerts(
+      [vehicle, trailer],
+      [],
+      [agedTrailerTires],
+      [],
+      'all',
+      '2026-06-01',
+      [],
+      [lowBattery, expiredBattery],
+      []
+    );
+
+    const tireAgeAlert = alerts.find((a) => a.source === 'tire_age');
+    expect(tireAgeAlert).toBeDefined();
+    expect(tireAgeAlert?.status).toBe('overdue');
+    expect(tireAgeAlert?.vehicleId).toBe(trailer.id);
+
+    const lowBatAlert = alerts.find((a) => a.id === `wear-item:${lowBattery.id}`);
+    expect(lowBatAlert?.status).toBe('due_soon');
+
+    const expBatAlert = alerts.find((a) => a.id === `wear-item:${expiredBattery.id}`);
+    expect(expBatAlert?.status).toBe('overdue');
   });
 });

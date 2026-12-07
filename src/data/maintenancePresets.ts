@@ -792,21 +792,156 @@ export const MANUFACTURER_MAINTENANCE_PRESETS: MaintenancePlanPreset[] = [
       },
     ],
   },
+  {
+    id: 'trailer-running-gear-core',
+    name: 'Core Trailer Running Gear Pack',
+    manufacturer: 'All Trailers',
+    dutyProfile: 'Running Gear, Brakes, Bearings & Safety (All Trailer Types)',
+    description:
+      'Essential safety and running-gear maintenance plan for travel, utility, flatbed, boat, and cargo trailers: bearing repacks, electric brakes, tires/lugs, breakaway system, and coupler hardware.',
+    recommendedMakes: [],
+    assetType: 'trailer',
+    items: [
+      {
+        title: 'Wheel Bearing Repack & Seal Inspection',
+        subCategory: 'Running Gear · Wheel Bearings & Grease Seals',
+        intervalKm: 15000,
+        intervalMonths: 12,
+        triggerMode: 'whichever_first',
+        matchKeywords: 'bearing,repack,grease seal,hub,spindle',
+        notes: 'Clean, inspect races/rollers, repack with high-temp marine/axle grease, and replace grease seals.',
+      },
+      {
+        title: 'Electric Brake Inspection & Adjustment',
+        subCategory: 'Running Gear · Electric Brake Shoes / Assemblies',
+        intervalKm: 15000,
+        intervalMonths: 12,
+        triggerMode: 'whichever_first',
+        matchKeywords: 'electric brake,brake shoe,brake magnet,drum,brake adjust',
+        notes: 'Measure brake shoe lining thickness, inspect magnets and drums, and adjust star wheels.',
+      },
+      {
+        title: 'Trailer Tire Age, Tread & Lug Torque Check',
+        subCategory: 'Tires & Wheels · Lug Torque & Tire Inspection',
+        intervalKm: 10000,
+        intervalMonths: 6,
+        triggerMode: 'whichever_first',
+        matchKeywords: 'lug torque,trailer tire,tread,tire inspection,tpms',
+        notes: 'Check tread wear, sidewall cracking, DOT age (5-year trailer target), pressure, and lug torque.',
+      },
+      {
+        title: 'Breakaway Battery, 7-Pin Harness & Lights Check',
+        subCategory: 'Running Gear · Breakaway Switch & Battery',
+        intervalMonths: 12,
+        triggerMode: 'time_only',
+        matchKeywords: 'breakaway,7-pin,harness,marker light,brake light,wiring',
+        notes: 'Pull breakaway pin to verify brake lockup, test breakaway battery charge, and verify all marker/turn/brake lamps.',
+      },
+      {
+        title: 'Coupler, Safety Chains & Hitch Hardware Inspection',
+        subCategory: 'Hitch & Frame · Coupler Latch & Jack',
+        intervalMonths: 12,
+        triggerMode: 'time_only',
+        matchKeywords: 'coupler,safety chain,hitch,sway,weight distribution,jack',
+        notes: 'Inspect coupler latch wear, tongue jack lubrication, safety chain hooks, and weight-distribution hardware.',
+      },
+    ],
+  },
+  {
+    id: 'trailer-travel-systems',
+    name: 'Travel Trailer Systems Pack',
+    manufacturer: 'Travel Trailers & Campers',
+    dutyProfile: 'Coach Envelope, Water, Propane & House Battery Care',
+    description:
+      'Seasonal coach-systems plan for travel trailers and campers: roof sealant checks, water heater anode rod, sanitization/winterization, propane leak testing, and house/solar battery health.',
+    recommendedMakes: [],
+    assetType: 'trailer',
+    trailerTypes: ['travel'],
+    items: [
+      {
+        title: 'Roof & Exterior Sealant Inspection',
+        subCategory: 'Exterior · Roof & Lap Sealant (Dicor / Sikaflex)',
+        intervalMonths: 6,
+        triggerMode: 'time_only',
+        matchKeywords: 'roof seal,lap sealant,dicor,sikaflex,caulk,water intrusion',
+        notes: 'Inspect roof lap sealant around vents, AC, skylights, and corner moldings every spring and fall.',
+      },
+      {
+        title: 'Water Heater Anode Rod Inspection / Replacement',
+        subCategory: 'Plumbing & Water · Water Heater & Anode Rod',
+        intervalMonths: 12,
+        triggerMode: 'time_only',
+        matchKeywords: 'anode,water heater,magnesium rod,flush',
+        notes: 'Flush tank sediment and replace sacrificial magnesium/aluminum anode rod if >75% depleted.',
+      },
+      {
+        title: 'Fresh Water System Sanitization & De-Winterizing',
+        subCategory: 'Plumbing & Water · Water Pump & Lines',
+        intervalMonths: 12,
+        triggerMode: 'time_only',
+        matchKeywords: 'sanitize,de-winterize,fresh water,water line,bleach flush',
+        notes: 'Flush RV antifreeze, sanitize fresh tank and lines, check pump pressure, and replace inline water filter.',
+      },
+      {
+        title: 'Seasonal Winterization & Antifreeze Flush',
+        subCategory: 'Plumbing & Water · Winterizing / Antifreeze Flush',
+        intervalMonths: 12,
+        triggerMode: 'time_only',
+        matchKeywords: 'winterize,antifreeze,blow out,bypass,low point drain',
+        notes: 'Drain tanks and low-point drains, bypass water heater, and pump -50°C RV antifreeze through all fixtures and traps.',
+      },
+      {
+        title: 'Propane Regulator, Lines & Leak Test',
+        subCategory: 'Propane · Propane Regulator / Hoses / Leak Test',
+        intervalMonths: 12,
+        triggerMode: 'time_only',
+        matchKeywords: 'propane,lp,regulator,leak test,pigtail,furnace',
+        notes: 'Inspect pigtail hoses, regulator vent, tank recertification dates, and perform soapy-water or drop-pressure leak test.',
+      },
+      {
+        title: 'House Battery / Solar Terminals & State of Health',
+        subCategory: 'Electrical · House Battery / Lithium Upgrade',
+        intervalMonths: 6,
+        triggerMode: 'time_only',
+        matchKeywords: 'house battery,agm,lifepo4,lithium,solar,converter,battery health',
+        notes: 'Clean terminals, verify resting voltage / BMS state of health, and confirm converter/solar charge profile.',
+      },
+    ],
+  },
 ];
+
+export const TRAILER_CORE_PRESET_ID = 'trailer-running-gear-core';
+export const TRAILER_TRAVEL_SYSTEMS_PRESET_ID = 'trailer-travel-systems';
 
 export const TOYOTA_STANDARD_PRESET_ID = 'toyota-truck-suv';
 export const TOYOTA_SEVERE_PRESET_ID = 'toyota-truck-suv-severe';
 export const TOYOTA_4RUNNER_STANDARD_PRESET_ID = 'toyota-4runner-v6';
 export const TOYOTA_4RUNNER_SEVERE_PRESET_ID = 'toyota-4runner-v6-severe';
 
+export function getMaintenancePresetsForVehicle(
+  vehicle?: Vehicle | null
+): MaintenancePlanPreset[] {
+  if (vehicle?.vehicleType === 'trailer') {
+    const tType = vehicle.trailerType ?? 'travel';
+    return MANUFACTURER_MAINTENANCE_PRESETS.filter(
+      (preset) =>
+        preset.assetType === 'trailer' &&
+        (!preset.trailerTypes || preset.trailerTypes.includes(tType))
+    );
+  }
+  return MANUFACTURER_MAINTENANCE_PRESETS.filter(
+    (preset) => (preset.assetType ?? 'vehicle') === 'vehicle'
+  );
+}
+
 export function isToyotaOrLexusVehicle(vehicle?: Vehicle | null): boolean {
-  if (!vehicle) return false;
+  if (!vehicle || vehicle.vehicleType === 'trailer') return false;
   const makeLower = `${vehicle.make || ''} ${vehicle.name || ''}`.toLowerCase();
   return makeLower.includes('toyota') || makeLower.includes('lexus');
 }
 
 export function isLegacy4RunnerOrV6Toyota(vehicle?: Vehicle | null): boolean {
-  if (!vehicle) return false;
+  if (!vehicle || vehicle.vehicleType === 'trailer') return false;
   const text = `${vehicle.make || ''} ${vehicle.model || ''} ${vehicle.name || ''}`.toLowerCase();
   const is4RunnerOrFj = text.includes('4runner') || text.includes('fj cruiser');
   return is4RunnerOrFj && (vehicle.year || 2025) <= 2024;
@@ -821,6 +956,7 @@ export function getToyotaDutyPair(
   standardLabel: string;
   severeLabel: string;
 } | null {
+  if (vehicle?.vehicleType === 'trailer') return null;
   const is4RunnerActive =
     activePresetId === TOYOTA_4RUNNER_STANDARD_PRESET_ID ||
     activePresetId === TOYOTA_4RUNNER_SEVERE_PRESET_ID;
@@ -851,7 +987,17 @@ export function isPresetRecommendedForVehicle(
   preset: MaintenancePlanPreset,
   vehicle?: Vehicle | null
 ): boolean {
-  if (!vehicle || preset.recommendedMakes.length === 0) return false;
+  if (!vehicle) return false;
+  const isTrailer = vehicle.vehicleType === 'trailer';
+  const presetIsTrailer = preset.assetType === 'trailer';
+  if (isTrailer !== presetIsTrailer) return false;
+
+  if (isTrailer) {
+    const tType = vehicle.trailerType ?? 'travel';
+    return !preset.trailerTypes || preset.trailerTypes.includes(tType);
+  }
+
+  if (preset.recommendedMakes.length === 0) return false;
   const makeLower = `${vehicle.make || ''} ${vehicle.name || ''}`.toLowerCase();
   if (!preset.recommendedMakes.some((m) => makeLower.includes(m))) return false;
 
@@ -871,9 +1017,8 @@ export function isPresetRecommendedForVehicle(
 }
 
 export function suggestPresetForVehicle(vehicle?: Vehicle | null): MaintenancePlanPreset {
-  if (!vehicle) return MANUFACTURER_MAINTENANCE_PRESETS[0];
-  const matched = MANUFACTURER_MAINTENANCE_PRESETS.find((preset) =>
-    isPresetRecommendedForVehicle(preset, vehicle)
-  );
-  return matched || MANUFACTURER_MAINTENANCE_PRESETS[0];
+  const candidates = getMaintenancePresetsForVehicle(vehicle);
+  if (!vehicle) return candidates[0] || MANUFACTURER_MAINTENANCE_PRESETS[0];
+  const matched = candidates.find((preset) => isPresetRecommendedForVehicle(preset, vehicle));
+  return matched || candidates[0] || MANUFACTURER_MAINTENANCE_PRESETS[0];
 }

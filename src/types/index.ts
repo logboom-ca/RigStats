@@ -520,6 +520,7 @@ export type MaintenanceAlertSource =
   | 'warranty'
   | 'tire_rotation'
   | 'tire_wear'
+  | 'tire_age'
   | 'wear_item'
   | 'plan'
   | 'insurance'
@@ -646,6 +647,8 @@ export interface MaintenancePlanPreset {
   dutyProfile: string;
   description: string;
   recommendedMakes: string[];
+  assetType?: VehicleType;
+  trailerTypes?: TrailerType[];
   items: MaintenancePlanPresetItem[];
 }
 

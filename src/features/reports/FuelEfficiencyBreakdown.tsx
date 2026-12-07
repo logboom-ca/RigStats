@@ -5,6 +5,7 @@ import {
   type Expense,
   type TrailerMileageSummary,
   type TrailerType,
+  type Trip,
   type Vehicle,
 } from '../../types';
 import {
@@ -12,6 +13,7 @@ import {
   formatNumber,
   lPer100KmToMpgUs,
 } from '../../utils/calculations';
+import { TrailerMileageHistoryPanel } from '../../components/TrailerMileageHistoryPanel';
 
 export interface TrailerReportRow {
   trailer: Vehicle;
@@ -22,6 +24,11 @@ interface FuelEfficiencyBreakdownProps {
   selectedVehicle: Vehicle;
   vehicleAllExpenses: Expense[];
   trailerReportRows: TrailerReportRow[];
+  trips?: Trip[];
+  allExpenses?: Expense[];
+  vehicles?: Vehicle[];
+  onOpenTrip?: (tripId: string) => void;
+  onEditExpense?: (expense: Expense) => void;
 }
 
 interface EconomyBucketStats {
@@ -54,8 +61,14 @@ export const FuelEfficiencyBreakdown: React.FC<FuelEfficiencyBreakdownProps> = (
   selectedVehicle,
   vehicleAllExpenses,
   trailerReportRows,
+  trips = [],
+  allExpenses,
+  vehicles = [],
+  onOpenTrip,
+  onEditExpense,
 }) => {
   const isTrailer = selectedVehicle.vehicleType === 'trailer';
+  const timelineExpenses = allExpenses ?? vehicleAllExpenses;
 
   const economyBreakdown = useMemo(() => {
     if (isTrailer) {
@@ -181,54 +194,62 @@ export const FuelEfficiencyBreakdown: React.FC<FuelEfficiencyBreakdownProps> = (
               const subtype: TrailerType = trailer.trailerType || 'travel';
               const lifetimeKm = (trailer.initialOdometer || 0) + summary.totalKm;
               return (
-                <div
-                  key={trailer.id}
-                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: trailer.color }}
-                    />
-                    <div className="min-w-0">
-                      <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-                        {trailer.name}{' '}
-                        <span className="font-normal text-[#555B55] dark:text-[#9FA6A0]">
-                          · {TRAILER_TYPE_LABELS[subtype]}
+                <div key={trailer.id} className="py-3 space-y-2.5 text-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: trailer.color }}
+                      />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                          {trailer.name}{' '}
+                          <span className="font-normal text-[#555B55] dark:text-[#9FA6A0]">
+                            · {TRAILER_TYPE_LABELS[subtype]}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums mt-0.5">
+                          {trailer.year} {trailer.make} {trailer.model}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-4 sm:text-right font-mono tabular-nums shrink-0">
+                      <div>
+                        <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
+                          Total Towed
                         </span>
-                      </p>
-                      <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] font-mono tabular-nums mt-0.5">
-                        {trailer.year} {trailer.make} {trailer.model}
-                      </p>
+                        <span className="font-semibold text-[#C96F43]">
+                          {formatNumber(lifetimeKm)} km
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
+                          Off-Road
+                        </span>
+                        <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                          {formatNumber(summary.offRoadDistanceKm)} km
+                        </span>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
+                          Trips
+                        </span>
+                        <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                          {summary.tripCount}
+                        </span>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-4 sm:text-right font-mono tabular-nums shrink-0">
-                    <div>
-                      <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
-                        Total Towed
-                      </span>
-                      <span className="font-semibold text-[#C96F43]">
-                        {formatNumber(lifetimeKm)} km
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
-                        Off-Road
-                      </span>
-                      <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                        {formatNumber(summary.offRoadDistanceKm)} km
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[10px] uppercase font-sans text-[#555B55] dark:text-[#9FA6A0]">
-                        Trips
-                      </span>
-                      <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                        {summary.tripCount}
-                      </span>
-                    </div>
-                  </div>
+                  <TrailerMileageHistoryPanel
+                    trailer={trailer}
+                    trips={trips}
+                    expenses={timelineExpenses}
+                    vehicles={vehicles}
+                    onOpenTrip={onOpenTrip}
+                    onEditExpense={onEditExpense}
+                  />
                 </div>
               );
             })}

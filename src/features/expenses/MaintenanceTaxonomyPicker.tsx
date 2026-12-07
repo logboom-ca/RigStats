@@ -1,20 +1,22 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  MAINTENANCE_SYSTEMS,
   WHEEL_POSITIONS,
   WHEEL_POSITION_LABELS,
   findMaintenanceSystem,
   formatMaintenanceSubCategory,
   formatPositionTag,
+  getMaintenanceSystemsForAsset,
   isAxlePresetActive,
   isPositionSensitiveComponent,
   normalizeWheelPositions,
   parseMaintenanceSubCategory,
   toggleAxlePreset,
   toggleCornerPosition,
+  type AssetTaxonomyContext,
   type AxlePreset,
+  type TrailerAxleStyle,
 } from '../../data/expenseTaxonomy';
-import type { WheelPosition } from '../../types';
+import type { TrailerType, VehicleType, WheelPosition } from '../../types';
 
 interface MaintenanceTaxonomyPickerProps {
   subCategory: string;
@@ -24,6 +26,8 @@ interface MaintenanceTaxonomyPickerProps {
   compact?: boolean;
   inlineRow?: boolean;
   idPrefix?: string;
+  assetType?: VehicleType;
+  trailerType?: TrailerType;
 }
 
 const LEGACY_OPTION_VALUE = '__legacy__';
@@ -36,10 +40,19 @@ export const MaintenanceTaxonomyPicker: React.FC<MaintenanceTaxonomyPickerProps>
   compact = false,
   inlineRow = false,
   idPrefix = 'maint',
+  assetType = 'vehicle',
+  trailerType,
 }) => {
-  const parsed = parseMaintenanceSubCategory(subCategory, positions);
+  const isTrailer = assetType === 'trailer';
+  const assetCtx = useMemo<AssetTaxonomyContext>(
+    () => ({ assetType, trailerType }),
+    [assetType, trailerType]
+  );
+  const systems = useMemo(() => getMaintenanceSystemsForAsset(assetCtx), [assetCtx]);
+
+  const parsed = parseMaintenanceSubCategory(subCategory, positions, assetCtx);
   const activeSystem =
-    findMaintenanceSystem(parsed.systemLabel) || MAINTENANCE_SYSTEMS[0];
+    findMaintenanceSystem(parsed.systemLabel, assetCtx) || systems[0];
   const activePositions = normalizeWheelPositions(
     positions.length > 0 ? positions : parsed.positions
   );
@@ -48,19 +61,32 @@ export const MaintenanceTaxonomyPicker: React.FC<MaintenanceTaxonomyPickerProps>
     ? LEGACY_OPTION_VALUE
     : parsed.componentLabel;
 
+  const hasRearCorners = activePositions.includes('RL') || activePositions.includes('RR');
+  const [preferredTrailerAxle, setPreferredTrailerAxle] = useState<TrailerAxleStyle>(
+    parsed.axleStyle === 'tandem' || hasRearCorners ? 'tandem' : 'single'
+  );
+  const effectiveTrailerAxle: TrailerAxleStyle =
+    hasRearCorners
+      ? 'tandem'
+      : parsed.axleStyle === 'single'
+      ? 'single'
+      : preferredTrailerAxle;
+  const useSingleAxleTags = isTrailer && effectiveTrailerAxle === 'single';
+
   const supportsPositions =
     (!showLegacyOption &&
-      isPositionSensitiveComponent(activeSystem.label, parsed.componentLabel)) ||
+      isPositionSensitiveComponent(activeSystem.label, parsed.componentLabel, assetCtx)) ||
     activePositions.length > 0;
 
   const handleSystemChange = (nextSystemLabel: string) => {
-    const nextSys = findMaintenanceSystem(nextSystemLabel) || MAINTENANCE_SYSTEMS[0];
+    const nextSys = findMaintenanceSystem(nextSystemLabel, assetCtx) || systems[0];
     const firstComp = nextSys.components[0];
     const nextPositions = firstComp.supportsPositions ? activePositions : [];
     const nextFormatted = formatMaintenanceSubCategory(
       nextSys.label,
       firstComp.label,
-      nextPositions
+      nextPositions,
+      { ...assetCtx, singleAxle: useSingleAxleTags }
     );
     onChange(nextFormatted, nextPositions);
   };
@@ -70,37 +96,84 @@ export const MaintenanceTaxonomyPicker: React.FC<MaintenanceTaxonomyPickerProps>
       onChange(parsed.legacyLabel, activePositions);
       return;
     }
-    const nextSupports = isPositionSensitiveComponent(activeSystem.label, nextCompValue);
+    const nextSupports = isPositionSensitiveComponent(
+      activeSystem.label,
+      nextCompValue,
+      assetCtx
+    );
     const nextPositions = nextSupports ? activePositions : [];
     const nextFormatted = formatMaintenanceSubCategory(
       activeSystem.label,
       nextCompValue,
-      nextPositions
+      nextPositions,
+      { ...assetCtx, singleAxle: useSingleAxleTags }
     );
     onChange(nextFormatted, nextPositions);
   };
 
-  const applyPositions = (nextPositions: WheelPosition[]) => {
+  const applyPositions = (
+    nextPositions: WheelPosition[],
+    overrideSingleAxle?: boolean
+  ) => {
     const clean = normalizeWheelPositions(nextPositions);
+    const singleMode =
+      overrideSingleAxle !== undefined ? overrideSingleAxle : useSingleAxleTags;
     if (showLegacyOption && parsed.legacyLabel) {
-      const suffix = formatPositionTag(clean);
+      const suffix = formatPositionTag(clean, { singleAxle: singleMode });
       onChange(suffix ? `${parsed.legacyLabel} (${suffix})` : parsed.legacyLabel, clean);
       return;
     }
     const nextFormatted = formatMaintenanceSubCategory(
       activeSystem.label,
       parsed.componentLabel,
-      clean
+      clean,
+      { ...assetCtx, singleAxle: singleMode }
     );
     onChange(nextFormatted, clean);
   };
 
+  const handleTrailerAxleStyleChange = (nextStyle: TrailerAxleStyle) => {
+    setPreferredTrailerAxle(nextStyle);
+    if (nextStyle === 'single') {
+      // Collapse any tandem rear-axle corners into Left/Right/Both cleanly
+      const hasLeft = activePositions.includes('FL') || activePositions.includes('RL');
+      const hasRight = activePositions.includes('FR') || activePositions.includes('RR');
+      const collapsed: WheelPosition[] = [
+        ...(hasLeft ? (['FL'] as const) : []),
+        ...(hasRight ? (['FR'] as const) : []),
+      ];
+      applyPositions(collapsed, true);
+    } else {
+      applyPositions(activePositions, false);
+    }
+  };
+
+  const handleSingleAxleToggle = (choice: 'left' | 'right' | 'both') => {
+    const hasLeft = activePositions.includes('FL');
+    const hasRight = activePositions.includes('FR');
+    if (choice === 'both') {
+      applyPositions(hasLeft && hasRight ? [] : ['FL', 'FR'], true);
+      return;
+    }
+    if (choice === 'left') {
+      applyPositions(
+        hasLeft && !hasRight ? [] : hasRight ? (hasLeft ? ['FR'] : ['FL', 'FR']) : ['FL'],
+        true
+      );
+      return;
+    }
+    applyPositions(
+      hasRight && !hasLeft ? [] : hasLeft ? (hasRight ? ['FL'] : ['FL', 'FR']) : ['FR'],
+      true
+    );
+  };
+
   const handleAxleToggle = (preset: AxlePreset) => {
-    applyPositions(toggleAxlePreset(activePositions, preset));
+    applyPositions(toggleAxlePreset(activePositions, preset), false);
   };
 
   const handleCornerToggle = (corner: WheelPosition) => {
-    applyPositions(toggleCornerPosition(activePositions, corner));
+    applyPositions(toggleCornerPosition(activePositions, corner), false);
   };
 
   const selectHeightClass = inlineRow
@@ -113,15 +186,23 @@ export const MaintenanceTaxonomyPicker: React.FC<MaintenanceTaxonomyPickerProps>
     ? 'block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5'
     : 'block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5';
 
-  const chipHeightClass = inlineRow ? 'min-h-[28px] px-2 text-[11px]' : 'min-h-[32px] px-2.5 text-xs';
-  const positionTagPreview = formatPositionTag(activePositions);
+  const chipHeightClass = inlineRow
+    ? 'min-h-[28px] px-2 text-[11px]'
+    : 'min-h-[32px] px-2.5 text-xs';
+  const positionTagPreview = formatPositionTag(activePositions, {
+    singleAxle: useSingleAxleTags,
+  });
+
+  const singleLeftActive = activePositions.includes('FL') && !activePositions.includes('FR');
+  const singleRightActive = activePositions.includes('FR') && !activePositions.includes('FL');
+  const singleBothActive = activePositions.includes('FL') && activePositions.includes('FR');
 
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div>
           <label htmlFor={`${idPrefix}-system`} className={labelClass}>
-            System Category
+            {isTrailer ? 'Trailer System' : 'System Category'}
           </label>
           <select
             id={`${idPrefix}-system`}
@@ -129,7 +210,7 @@ export const MaintenanceTaxonomyPicker: React.FC<MaintenanceTaxonomyPickerProps>
             onChange={(e) => handleSystemChange(e.target.value)}
             className={`${inputClass} ${selectHeightClass}`}
           >
-            {MAINTENANCE_SYSTEMS.map((sys) => (
+            {systems.map((sys) => (
               <option key={sys.id} value={sys.label}>
                 {sys.label}
               </option>
@@ -169,7 +250,7 @@ export const MaintenanceTaxonomyPicker: React.FC<MaintenanceTaxonomyPickerProps>
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0]">
-              Axle &amp; Corner Position
+              {isTrailer ? 'Axle & Side Position' : 'Axle & Corner Position'}
               {positionTagPreview ? (
                 <span className="ml-1.5 font-mono font-semibold text-[#C96F43]">
                   ({positionTagPreview})
@@ -178,68 +259,126 @@ export const MaintenanceTaxonomyPicker: React.FC<MaintenanceTaxonomyPickerProps>
                 <span className="ml-1 opacity-75">(Optional)</span>
               )}
             </span>
-            {activePositions.length > 0 && (
-              <button
-                type="button"
-                onClick={() => applyPositions([])}
-                className="text-[11px] font-semibold text-[#C96F43] hover:underline"
-              >
-                Clear
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {isTrailer && (
+                <div
+                  role="group"
+                  aria-label="Trailer axle layout"
+                  className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5 text-[10px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleTrailerAxleStyleChange('single')}
+                    className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                      useSingleAxleTags
+                        ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs'
+                        : 'text-[#555B55] dark:text-[#9FA6A0]'
+                    }`}
+                  >
+                    Single Axle
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleTrailerAxleStyleChange('tandem')}
+                    className={`px-2 py-0.5 rounded font-medium transition-colors ${
+                      !useSingleAxleTags
+                        ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs'
+                        : 'text-[#555B55] dark:text-[#9FA6A0]'
+                    }`}
+                  >
+                    Tandem Axle
+                  </button>
+                </div>
+              )}
+              {activePositions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => applyPositions([])}
+                  className="text-[11px] font-semibold text-[#C96F43] hover:underline"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: 'front', label: 'Front' },
-                { id: 'rear', label: 'Rear' },
-                { id: 'all4', label: 'All 4' },
-              ] as const
-            ).map((preset) => {
-              const active = isAxlePresetActive(activePositions, preset.id);
-              return (
+          {useSingleAxleTags ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'left', label: 'Left', active: singleLeftActive },
+                  { id: 'right', label: 'Right', active: singleRightActive },
+                  { id: 'both', label: 'Both', active: singleBothActive },
+                ] as const
+              ).map((chip) => (
                 <button
-                  key={preset.id}
+                  key={chip.id}
                   type="button"
-                  aria-pressed={active}
-                  onClick={() => handleAxleToggle(preset.id)}
+                  aria-pressed={chip.active}
+                  onClick={() => handleSingleAxleToggle(chip.id)}
                   className={`${chipHeightClass} rounded-md border font-medium transition-colors ${
-                    active
+                    chip.active
                       ? 'border-[#C96F43] bg-[#C96F43] text-white'
                       : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#C96F43]'
                   }`}
                 >
-                  {preset.label}
+                  {chip.label}
                 </button>
-              );
-            })}
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'front', label: isTrailer ? 'Front Axle' : 'Front' },
+                  { id: 'rear', label: isTrailer ? 'Rear Axle' : 'Rear' },
+                  { id: 'all4', label: 'All 4' },
+                ] as const
+              ).map((preset) => {
+                const active = isAxlePresetActive(activePositions, preset.id);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleAxleToggle(preset.id)}
+                    className={`${chipHeightClass} rounded-md border font-medium transition-colors ${
+                      active
+                        ? 'border-[#C96F43] bg-[#C96F43] text-white'
+                        : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] hover:border-[#C96F43]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
 
-            <span
-              aria-hidden="true"
-              className="h-4 w-px bg-[#D4CEC2] dark:bg-[#343A35] mx-0.5"
-            />
+              <span
+                aria-hidden="true"
+                className="h-4 w-px bg-[#D4CEC2] dark:bg-[#343A35] mx-0.5"
+              />
 
-            {WHEEL_POSITIONS.map((corner) => {
-              const active = activePositions.includes(corner);
-              return (
-                <button
-                  key={corner}
-                  type="button"
-                  aria-pressed={active}
-                  title={WHEEL_POSITION_LABELS[corner]}
-                  onClick={() => handleCornerToggle(corner)}
-                  className={`${chipHeightClass} rounded-md border font-mono font-semibold transition-colors ${
-                    active
-                      ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
-                      : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0] hover:border-[#87968D] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
-                  }`}
-                >
-                  {corner}
-                </button>
-              );
-            })}
-          </div>
+              {WHEEL_POSITIONS.map((corner) => {
+                const active = activePositions.includes(corner);
+                return (
+                  <button
+                    key={corner}
+                    type="button"
+                    aria-pressed={active}
+                    title={WHEEL_POSITION_LABELS[corner]}
+                    onClick={() => handleCornerToggle(corner)}
+                    className={`${chipHeightClass} rounded-md border font-mono font-semibold transition-colors ${
+                      active
+                        ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
+                        : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0] hover:border-[#87968D] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+                    }`}
+                  >
+                    {corner}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -53,6 +53,7 @@ interface VehicleReportViewProps {
   initialTab?: VehicleReportTab;
   navigationSeq?: number;
   onEditExpense?: (expense: Expense) => void;
+  onOpenTrip?: (tripId: string) => void;
   onQuickLogExpense?: (opts: QuickAddDefaults) => void;
   onLogRepairForIssue?: (issue: VehicleIssue) => void;
 }
@@ -64,6 +65,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   initialTab = 'overview',
   navigationSeq = 0,
   onEditExpense,
+  onOpenTrip,
   onQuickLogExpense,
   onLogRepairForIssue,
 }) => {
@@ -489,7 +491,12 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
 
       {activeSubTab === 'tires' ? (
         <React.Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
-          <TiresView vehicleId={selectedVehicle.id} embedded />
+          <TiresView
+            vehicleId={selectedVehicle.id}
+            embedded
+            onOpenTrip={onOpenTrip}
+            onEditExpense={onEditExpense}
+          />
         </React.Suspense>
       ) : activeSubTab === 'issues' ? (
         <React.Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
@@ -585,6 +592,11 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             selectedVehicle={selectedVehicle}
             vehicleAllExpenses={vehicleAllExpenses}
             trailerReportRows={visibleTrailerReportRows}
+            trips={trips}
+            allExpenses={expenses}
+            vehicles={motorizedVehicles}
+            onOpenTrip={onOpenTrip}
+            onEditExpense={onEditExpense}
           />
 
           <VehicleDossierSections

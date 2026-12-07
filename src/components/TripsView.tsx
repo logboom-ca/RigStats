@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarRange,
   Caravan,
@@ -48,6 +48,8 @@ import type { IncomingLegInfo } from './TripRouteMaplet';
 
 interface TripsViewProps {
   onEditExpense: (expense: Expense) => void;
+  initialTripId?: string | null;
+  navigationSeq?: number;
 }
 
 const DISMISSED_SUGGESTED_TRIPS_KEY = 'rigstats_dismissed_suggested_trips_v1';
@@ -73,7 +75,11 @@ function saveDismissedSuggestedTrips(keys: string[]): void {
   }
 }
 
-export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
+export const TripsView: React.FC<TripsViewProps> = ({
+  onEditExpense,
+  initialTripId = null,
+  navigationSeq = 0,
+}) => {
   const { vehicles, motorizedVehicles, trailers, activeVehicleId, activeVehicle } = useFleet();
   const {
     expenses,
@@ -87,7 +93,9 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   } = useRecords();
   const { isOnline } = useSync();
 
-  const [selectedTripId, setSelectedTripId] = useState<string | null>(null);
+  const [selectedTripId, setSelectedTripId] = useState<string | null>(initialTripId);
+  const prevNavSeqRef = useRef(navigationSeq);
+  const prevActiveVehicleIdRef = useRef(activeVehicleId);
   const [categoryFilter, setCategoryFilter] = useState<TripCategory | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<TripStatus | 'all'>('all');
 
@@ -138,18 +146,33 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
 
   const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
 
-  // Reset detail selection if global active vehicle switches to a different rig
+  // Open deep-linked trip when navigated to from Trailer / Tire mileage audit trails
   useEffect(() => {
-    if (selectedTripId) {
-      const sel = trips.find((t) => t.id === selectedTripId);
-      const belongsToActive = !sel || !activeVehicleId
-        ? true
-        : isTrailerActive
-        ? sel.trailerId === activeVehicleId
-        : sel.vehicleId === activeVehicleId;
-      if (!belongsToActive) {
-        setSelectedTripId(null);
+    if (navigationSeq !== prevNavSeqRef.current) {
+      prevNavSeqRef.current = navigationSeq;
+      if (initialTripId) {
+        setSelectedTripId(initialTripId);
         setShowAssignPanel(false);
+      }
+    }
+  }, [initialTripId, navigationSeq]);
+
+  // Reset detail selection only when the user actually switches the global active vehicle
+  useEffect(() => {
+    if (prevActiveVehicleIdRef.current !== activeVehicleId) {
+      prevActiveVehicleIdRef.current = activeVehicleId;
+      if (selectedTripId) {
+        const sel = trips.find((t) => t.id === selectedTripId);
+        const belongsToActive =
+          !sel || !activeVehicleId
+            ? true
+            : isTrailerActive
+            ? sel.trailerId === activeVehicleId
+            : sel.vehicleId === activeVehicleId;
+        if (!belongsToActive) {
+          setSelectedTripId(null);
+          setShowAssignPanel(false);
+        }
       }
     }
   }, [activeVehicleId, isTrailerActive, selectedTripId, trips]);

@@ -11,10 +11,12 @@ import {
 import {
   applyExpenseBulkEditPatch,
   applyExpenseRowPatch,
+  buildTrailerMileageTimeline,
   calculateFuelEconomySeries,
   calculateFuelPriceHistory,
   calculateFuelTriFields,
   calculateKpis,
+  calculateTireAgeStatus,
   calculateTireSetStats,
   calculateTrailerMileage,
   calculateUpcomingMaintenanceAlerts,
@@ -26,10 +28,12 @@ import {
   getEffectiveRenewalExpiryDate,
   getExpenseReviewFlags,
   getServiceRotationEventId,
+  getTireSetMileageBreakdown,
   getUnlinkedServiceRotationsForVehicle,
   isTireRotationExpense,
   lPer100KmToMpgUs,
 } from './calculations';
+import { getMaintenancePresetsForVehicle } from '../data/maintenancePresets';
 
 const BASE_TS = '2026-01-01T12:00:00.000Z';
 
@@ -1400,6 +1404,259 @@ describe('Dynamic fuel anomaly detection engine', () => {
     expect(anomalies.get('a3')?.some((f) => f.code === 'l100km_low')).toBeFalsy();
   });
 });
+
+describe('Trailer mode presets, mileage audit timeline, tire breakdown & tire age', () => {
+  it('filters maintenance presets strictly by vehicleType and trailerType', () => {
+    const truck = makeVehicle({ vehicleType: 'vehicle' });
+    const travelTrailer = makeVehicle({
+      id: 'trl-travel',
+      name: 'Escape 19',
+      vehicleType: 'trailer',
+      trailerType: 'travel',
+    });
+    const utilityTrailer = makeVehicle({
+      id: 'trl-utility',
+      name: 'Utility 6x10',
+      vehicleType: 'trailer',
+      trailerType: 'utility',
+    });
+
+    const vehiclePresets = getMaintenancePresetsForVehicle(truck);
+    expect(vehiclePresets.every((p) => (p.assetType || 'vehicle') === 'vehicle')).toBe(true);
+    expect(vehiclePresets.some((p) => p.id === 'trailer-running-gear-core')).toBe(false);
+
+    const travelPresets = getMaintenancePresetsForVehicle(travelTrailer);
+    expect(travelPresets.map((p) => p.id)).toContain('trailer-running-gear-core');
+    expect(travelPresets.map((p) => p.id)).toContain('trailer-travel-systems');
+    expect(travelPresets.every((p) => p.assetType === 'trailer')).toBe(true);
+
+    const utilityPresets = getMaintenancePresetsForVehicle(utilityTrailer);
+    expect(utilityPresets.map((p) => p.id)).toContain('trailer-running-gear-core');
+    expect(utilityPresets.map((p) => p.id)).not.toContain('trailer-travel-systems');
+  });
+
+  it('builds trailer mileage audit timeline with optional baseline row and excludes fuel stops overlapping logged trips', () => {
+    const truck = makeVehicle({ id: 'veh-tow', name: '2026 Tundra', initialOdometer: 10000 });
+    const trailer = makeVehicle({
+      id: 'trl-audit',
+      name: 'Escape 17B',
+      vehicleType: 'trailer',
+      trailerType: 'travel',
+      initialOdometer: 1500,
+      initialOdometerDate: '2026-01-01',
+    });
+
+    const trips: Trip[] = [
+      {
+        id: 'trip-banff',
+        householdId: 'hh-1',
+        vehicleId: truck.id,
+        trailerId: trailer.id,
+        name: 'Banff Weekend',
+        category: 'towing',
+        startDate: '2026-05-10',
+        endDate: '2026-05-14',
+        startOdometer: 12000,
+        endOdometer: 12800,
+        distanceKm: 800,
+        towing: true,
+        isOffRoad: false,
+        status: 'completed',
+        notes: 'Tunnel Mountain',
+        version: 1,
+        createdAt: BASE_TS,
+        updatedAt: BASE_TS,
+        syncStatus: 'synced',
+      },
+    ];
+
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'exp-prev',
+        vehicleId: truck.id,
+        date: '2026-05-09',
+        odometer: 12000,
+        towing: false,
+      }),
+      makeExpense({
+        id: 'exp-inside-trip',
+        vehicleId: truck.id,
+        trailerId: trailer.id,
+        date: '2026-05-12',
+        odometer: 12450,
+        towing: true,
+        vendor: 'Petro-Canada Canmore',
+      }),
+      makeExpense({
+        id: 'exp-june-prev',
+        vehicleId: truck.id,
+        date: '2026-06-01',
+        odometer: 13000,
+        towing: false,
+      }),
+      makeExpense({
+        id: 'exp-standalone-tow',
+        vehicleId: truck.id,
+        trailerId: trailer.id,
+        date: '2026-06-02',
+        odometer: 13250,
+        towing: true,
+        isOffRoad: true,
+        vendor: 'Co-op Golden',
+      }),
+    ];
+
+    const auditRows = buildTrailerMileageTimeline(trailer, trips, expenses, [truck], {
+      includeBaseline: true,
+    });
+    expect(auditRows.map((r) => r.sourceType)).toEqual(['baseline', 'trip', 'fuel']);
+    expect(auditRows[0]).toMatchObject({
+      distanceKm: 0,
+      cumulativeOdometer: 1500,
+    });
+    expect(auditRows[1]).toMatchObject({
+      sourceId: 'trip-banff',
+      label: 'Banff Weekend',
+      towVehicleName: '2026 Tundra',
+      distanceKm: 800,
+      cumulativeOdometer: 2300,
+    });
+    expect(auditRows[2]).toMatchObject({
+      sourceId: 'exp-standalone-tow',
+      label: 'Co-op Golden',
+      towVehicleName: '2026 Tundra',
+      distanceKm: 250,
+      isOffRoad: true,
+      cumulativeOdometer: 2550,
+    });
+
+    const trailerTireSet: TireSet = {
+      id: 'ts-trl-1',
+      householdId: 'hh-1',
+      vehicleId: trailer.id,
+      name: 'Endurance ST',
+      season: 'all_season',
+      brand: 'Goodyear',
+      model: 'Endurance',
+      size: 'ST205/75R14',
+      rotationIntervalKm: 10000,
+      installedDate: '2026-05-01',
+      status: 'mounted',
+      notes: '',
+      version: 1,
+      createdAt: BASE_TS,
+      updatedAt: BASE_TS,
+      syncStatus: 'synced',
+    };
+
+    const trailerBreakdown = getTireSetMileageBreakdown(
+      trailerTireSet,
+      [],
+      trailer,
+      trips,
+      expenses,
+      [truck]
+    );
+    expect(trailerBreakdown.isTrailer).toBe(true);
+    expect(trailerBreakdown.totalKm).toBe(1050);
+    expect(trailerBreakdown.stints).toHaveLength(1);
+    expect(trailerBreakdown.stints[0].transactions.map((t) => t.kind)).toEqual([
+      'mount',
+      'trip',
+      'fuel',
+    ]);
+  });
+
+  it('computes vehicle tire stint breakdown and 10-yr vehicle vs 5-yr trailer tire age with earliest mount fallback', () => {
+    const truck = makeVehicle({ id: 'veh-tire-bd', initialOdometer: 10000 });
+    const tireSet: TireSet = {
+      id: 'ts-veh-1',
+      householdId: 'hh-1',
+      vehicleId: truck.id,
+      name: 'Wildpeak AT4W',
+      season: 'all_terrain',
+      brand: 'Falken',
+      model: 'Wildpeak',
+      size: '275/65R18',
+      rotationIntervalKm: 10000,
+      status: 'mounted',
+      notes: '',
+      version: 1,
+      createdAt: BASE_TS,
+      updatedAt: BASE_TS,
+      syncStatus: 'synced',
+    };
+
+    const tireEvents: TireEvent[] = [
+      {
+        id: 'te-mount',
+        householdId: 'hh-1',
+        vehicleId: truck.id,
+        tireSetId: tireSet.id,
+        eventType: 'mount',
+        date: '2016-09-01',
+        odometer: 10000,
+        notes: 'Initial install',
+        submittedBy: 'Michael',
+        version: 1,
+        createdAt: BASE_TS,
+        updatedAt: BASE_TS,
+        syncStatus: 'synced',
+      },
+      {
+        id: 'te-rot',
+        householdId: 'hh-1',
+        vehicleId: truck.id,
+        tireSetId: tireSet.id,
+        eventType: 'rotate',
+        date: '2026-03-01',
+        odometer: 18000,
+        notes: 'Front-to-Rear',
+        submittedBy: 'Michael',
+        version: 1,
+        createdAt: BASE_TS,
+        updatedAt: BASE_TS,
+        syncStatus: 'synced',
+      },
+    ];
+
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'exp-fuel-mid',
+        vehicleId: truck.id,
+        date: '2026-02-01',
+        odometer: 14500,
+        vendor: 'Shell',
+      }),
+    ];
+
+    const breakdown = getTireSetMileageBreakdown(
+      tireSet,
+      tireEvents,
+      truck,
+      [],
+      expenses,
+      [truck],
+      20000
+    );
+    expect(breakdown.isTrailer).toBe(false);
+    expect(breakdown.totalKm).toBe(10000);
+    expect(breakdown.stints).toHaveLength(1);
+    expect(breakdown.stints[0].transactions.map((t) => t.kind)).toEqual([
+      'mount',
+      'fuel',
+      'rotate',
+      'current',
+    ]);
+    expect(breakdown.stints[0].transactions[3].stintCumulativeKm).toBe(10000);
+
+    const vehAge = calculateTireAgeStatus(tireSet, tireEvents, truck, '2026-06-01');
+    expect(vehAge?.maxAgeYears).toBe(10);
+    expect(vehAge?.replaceByDate).toBe('2026-09-01');
+    expect(vehAge?.status).toBe('low');
+  });
+});
+
 
 
 

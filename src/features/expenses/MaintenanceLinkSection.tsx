@@ -7,10 +7,10 @@ import {
   isQuickFillPresetSelected,
   toggleQuickFillPresetInNotes,
 } from '../../utils/calculations';
-import { formatWearValue, parseWearReadings } from '../../domain/wear';
+import { formatWearValue, isBatteryWearItem, parseWearReadings } from '../../domain/wear';
 import {
   INSURANCE_SUBCATEGORIES,
-  OPERATING_SUBCATEGORIES,
+  getOperatingSubCategoriesForAsset,
   isAccessorySubCategory,
   isConsumableSubCategory,
 } from '../../data/expenseTaxonomy';
@@ -23,7 +23,9 @@ import {
   type ExpenseType,
   type MaintenancePlanItem,
   type PartInventoryItem,
+  type TrailerType,
   type VehicleIssue,
+  type VehicleType,
   type WearItem,
   type WheelPosition,
 } from '../../types';
@@ -86,6 +88,8 @@ interface MaintenanceLinkSectionProps {
   setShowPartsShelfPicker?: React.Dispatch<React.SetStateAction<boolean>>;
   selectedShelfParts?: Record<string, number>;
   setSelectedShelfParts?: React.Dispatch<React.SetStateAction<Record<string, number>>>;
+  assetType?: VehicleType;
+  trailerType?: TrailerType;
 }
 
 export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
@@ -144,9 +148,13 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
   setShowPartsShelfPicker,
   selectedShelfParts = {},
   setSelectedShelfParts,
+  assetType = 'vehicle',
+  trailerType,
 }) => {
   const flatSubCategories =
-    type === 'insurance' ? INSURANCE_SUBCATEGORIES : OPERATING_SUBCATEGORIES;
+    type === 'insurance'
+      ? INSURANCE_SUBCATEGORIES
+      : getOperatingSubCategoriesForAsset({ assetType, trailerType });
   const hasLegacyFlatSubCategory =
     type !== 'maintenance' &&
     Boolean(subCategory) &&
@@ -207,6 +215,8 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
             inputClass={inputClass}
             compact={compact}
             idPrefix="exp-maint"
+            assetType={assetType}
+            trailerType={trailerType}
           />
           {totalCostBlock}
         </div>
@@ -255,6 +265,8 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
           autoSumTotal={autoSumTotal}
           onSyncTotalToSum={onSyncTotalToSum}
           vehiclePlans={vehiclePlans}
+          assetType={assetType}
+          trailerType={trailerType}
         />
       )}
 
@@ -407,58 +419,65 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
         </div>
       )}
 
-      {/* Wave 2: One-Tap Reset Wear to New (Brake Pads / Trailer Electric Brakes Replacement) */}
-      {type === 'maintenance' && resettableWearItems.length > 0 && setResetWearItemIds && (
-        <div className="rounded-lg border border-[#C96F43]/45 bg-[#C96F43]/8 p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-              <RotateCcw className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-              Reset Wear to New (Archives Previous Set)
-            </span>
-            {resetWearItemIds.length > 0 && (
-              <span className="text-[11px] font-mono text-[#C96F43] font-semibold">
-                {resetWearItemIds.length} resetting
+      {/* Wave 2: One-Tap Reset Wear / Battery Install Date to New */}
+      {type === 'maintenance' && resettableWearItems.length > 0 && setResetWearItemIds && (() => {
+        const allBatteries = resettableWearItems.every((item) => isBatteryWearItem(item));
+        return (
+          <div className="rounded-lg border border-[#C96F43]/45 bg-[#C96F43]/8 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                <RotateCcw className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                {allBatteries
+                  ? 'Reset Battery Install Date to New (Archives Previous Battery)'
+                  : 'Reset Wear to New (Archives Previous Set)'}
               </span>
-            )}
+              {resetWearItemIds.length > 0 && (
+                <span className="text-[11px] font-mono text-[#C96F43] font-semibold">
+                  {resetWearItemIds.length} resetting
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+              {allBatteries
+                ? 'Check the replaced battery tracker to archive the old battery and start a fresh age-expectancy clock on this service date.'
+                : 'Check replaced wear trackers to archive the worn set and start a fresh baseline at this service date & odometer.'}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {resettableWearItems.map((item) => {
+                const checked = resetWearItemIds.includes(item.id);
+                const isBat = isBatteryWearItem(item);
+                return (
+                  <label
+                    key={item.id}
+                    className={`flex items-center gap-2 min-h-[40px] px-2.5 py-2 rounded-md border text-xs cursor-pointer transition-colors ${
+                      checked
+                        ? 'border-[#C96F43] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                        : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[#555B55] dark:text-[#9FA6A0]'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setResetWearItemIds((prev) =>
+                          prev.includes(item.id)
+                            ? prev.filter((id) => id !== item.id)
+                            : [...prev, item.id]
+                        )
+                      }
+                      className="w-4 h-4 accent-[#C96F43] shrink-0"
+                    />
+                    <span className="truncate font-medium flex-1">{item.name}</span>
+                    <span className="text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                      {isBat ? `→ New (${date || 'today'})` : `→ ${formatWearValue(item.startingValue, item.unit)}`}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
           </div>
-          <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-            Check replaced brake wear trackers to archive the worn set and start a fresh baseline at
-            this service date &amp; odometer.
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            {resettableWearItems.map((item) => {
-              const checked = resetWearItemIds.includes(item.id);
-              return (
-                <label
-                  key={item.id}
-                  className={`flex items-center gap-2 min-h-[40px] px-2.5 py-2 rounded-md border text-xs cursor-pointer transition-colors ${
-                    checked
-                      ? 'border-[#C96F43] bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
-                      : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/80 dark:bg-[#242825]/80 text-[#555B55] dark:text-[#9FA6A0]'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() =>
-                      setResetWearItemIds((prev) =>
-                        prev.includes(item.id)
-                          ? prev.filter((id) => id !== item.id)
-                          : [...prev, item.id]
-                      )
-                    }
-                    className="w-4 h-4 accent-[#C96F43] shrink-0"
-                  />
-                  <span className="truncate font-medium flex-1">{item.name}</span>
-                  <span className="text-[11px] font-mono text-[#555B55] dark:text-[#9FA6A0] shrink-0">
-                    → {formatWearValue(item.startingValue, item.unit)}
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Wave 2: Optional Collapsible Wear Measurements Check-In (Brakes & Inspections) */}
       {type === 'maintenance' &&

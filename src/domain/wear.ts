@@ -1,5 +1,6 @@
 import type {
   Expense,
+  TrailerType,
   Trip,
   Vehicle,
   WearItem,
@@ -7,6 +8,7 @@ import type {
   WearItemReadingEntry,
 } from '../types';
 import { getTrailerOdometerAtDate } from './trips';
+import { addMonthsToIsoDate, daysBetweenIsoDates } from './shared';
 
 export type WearUnit = 'mm' | '32nds' | '%';
 
@@ -165,6 +167,8 @@ export interface WearItemStarterPreset {
   startingValue: number;
   minThreshold: number;
   assetScope: 'vehicle' | 'trailer' | 'all';
+  trailerTypes?: TrailerType[];
+  expectedLifespanYears?: number;
   description: string;
 }
 
@@ -214,17 +218,245 @@ export const WEAR_ITEM_STARTER_PRESETS: WearItemStarterPreset[] = [
     description: '100% new → 20% replace',
   },
   {
+    id: 'vehicle-12v-starter-battery',
+    name: '12V Starter Battery',
+    category: 'battery',
+    position: 'Engine Bay · 5 yr',
+    unit: '%',
+    startingValue: 100,
+    minThreshold: 50,
+    assetScope: 'vehicle',
+    expectedLifespanYears: 5,
+    description: '5 yr life · 100% → 50%',
+  },
+  {
     id: 'trailer-electric-brake-shoes',
-    name: 'Electric Brake Shoes',
-    category: 'brakes',
-    position: 'All',
+    name: 'Electric Brake Shoes (Left / Right)',
+    category: 'trailer_brakes',
+    position: 'Left / Right',
     unit: 'mm',
     startingValue: 5.5,
     minThreshold: 1.5,
     assetScope: 'trailer',
     description: '5.5 mm new → 1.5 mm replace',
   },
+  {
+    id: 'trailer-electric-brake-shoes-pct',
+    name: 'Electric Brake Shoes (%)',
+    category: 'trailer_brakes',
+    position: 'Left / Right',
+    unit: '%',
+    startingValue: 100,
+    minThreshold: 20,
+    assetScope: 'trailer',
+    description: '100% new → 20% replace',
+  },
+  {
+    id: 'trailer-water-heater-anode',
+    name: 'Water Heater Anode Rod',
+    category: 'consumable',
+    position: 'Water Heater',
+    unit: '%',
+    startingValue: 100,
+    minThreshold: 25,
+    assetScope: 'trailer',
+    trailerTypes: ['travel'],
+    description: '100% new → 25% replace',
+  },
+  {
+    id: 'trailer-house-agm-battery',
+    name: 'House / AGM Battery',
+    category: 'battery',
+    position: 'House Bank · 5 yr',
+    unit: '%',
+    startingValue: 100,
+    minThreshold: 50,
+    assetScope: 'trailer',
+    expectedLifespanYears: 5,
+    description: '5 yr life · 100% → 50%',
+  },
+  {
+    id: 'trailer-lifepo4-house-battery',
+    name: 'LiFePO4 House Battery',
+    category: 'battery',
+    position: 'House Bank · 10 yr',
+    unit: '%',
+    startingValue: 100,
+    minThreshold: 50,
+    assetScope: 'trailer',
+    expectedLifespanYears: 10,
+    description: '10 yr life · 100% → 50%',
+  },
+  {
+    id: 'trailer-breakaway-battery',
+    name: 'Breakaway Battery',
+    category: 'battery',
+    position: 'Tongue · 3 yr',
+    unit: '%',
+    startingValue: 100,
+    minThreshold: 50,
+    assetScope: 'trailer',
+    expectedLifespanYears: 3,
+    description: '3 yr life · 100% → 50%',
+  },
 ];
+
+export function getWearStarterPresetsForVehicle(
+  vehicle?: Vehicle | null
+): WearItemStarterPreset[] {
+  const isTrailer = vehicle?.vehicleType === 'trailer';
+  const tType = vehicle?.trailerType ?? 'travel';
+  return WEAR_ITEM_STARTER_PRESETS.filter((preset) => {
+    if (isTrailer) {
+      if (preset.assetScope !== 'trailer' && preset.assetScope !== 'all') return false;
+      if (preset.trailerTypes && !preset.trailerTypes.includes(tType)) return false;
+      return true;
+    }
+    return preset.assetScope === 'vehicle' || preset.assetScope === 'all';
+  });
+}
+
+export interface AgeExpectancyStatus {
+  installDate: string;
+  ageYears: number;
+  maxAgeYears: number;
+  remainingYears: number;
+  remainingPct: number;
+  replaceByDate: string;
+  daysUntilReplace: number;
+  status: WearStatus;
+}
+
+export const AGE_LOW_WARNING_MONTHS = 6;
+
+/**
+ * Computes age-based life expectancy anchored to an ISO install date (`YYYY-MM-DD`).
+ * Flags `'low'` within 6 months of `replaceByDate` and `'replace'` once at or past `replaceByDate`.
+ */
+export function calculateAgeExpectancyStatus(
+  installDate: string | null | undefined,
+  maxAgeYears: number,
+  todayIso: string = new Date().toISOString().slice(0, 10)
+): AgeExpectancyStatus | null {
+  if (!installDate || !/^\d{4}-\d{2}-\d{2}$/.test(installDate)) return null;
+  if (!Number.isFinite(maxAgeYears) || maxAgeYears <= 0) return null;
+
+  const totalMonths = Math.max(1, Math.round(maxAgeYears * 12));
+  const replaceByDate = addMonthsToIsoDate(installDate, totalMonths);
+  if (!replaceByDate) return null;
+
+  const elapsedDaysRaw = daysBetweenIsoDates(installDate, todayIso);
+  const daysUntilReplaceRaw = daysBetweenIsoDates(todayIso, replaceByDate);
+  if (elapsedDaysRaw === null || daysUntilReplaceRaw === null) return null;
+
+  const elapsedDays = Math.max(0, elapsedDaysRaw);
+  const ageYears = Number((elapsedDays / 365.25).toFixed(1));
+  const remainingYears = Number((maxAgeYears - ageYears).toFixed(1));
+  const totalSpanDays = Math.max(1, daysBetweenIsoDates(installDate, replaceByDate) ?? totalMonths * 30.4375);
+  const remainingPct = Math.round(
+    clamp(((totalSpanDays - elapsedDays) / totalSpanDays) * 100, 0, 100)
+  );
+
+  const lowThresholdDate = addMonthsToIsoDate(replaceByDate, -AGE_LOW_WARNING_MONTHS);
+  let status: WearStatus = 'ok';
+  if (todayIso >= replaceByDate || daysUntilReplaceRaw <= 0) {
+    status = 'replace';
+  } else if (
+    (lowThresholdDate && todayIso >= lowThresholdDate) ||
+    daysUntilReplaceRaw <= 183
+  ) {
+    status = 'low';
+  }
+
+  return {
+    installDate,
+    ageYears,
+    maxAgeYears: Number(maxAgeYears.toFixed(1)),
+    remainingYears,
+    remainingPct,
+    replaceByDate,
+    daysUntilReplace: daysUntilReplaceRaw,
+    status,
+  };
+}
+
+export function isBatteryWearItem(item: Pick<WearItem, 'category' | 'name'>): boolean {
+  return item.category === 'battery' || /\bbattery\b/i.test(item.name || '');
+}
+
+export function inferDefaultBatteryLifespanYears(name?: string | null): number {
+  const lower = (name || '').toLowerCase();
+  if (lower.includes('lifepo4') || lower.includes('lithium') || lower.includes('lfp')) {
+    return 10;
+  }
+  if (lower.includes('breakaway')) {
+    return 3;
+  }
+  return 5;
+}
+
+/**
+ * Parses editable battery lifespan metadata stored inside `wear_items.position`
+ * (e.g. `"Engine Bay · 5 yr"` or `"House Bank · 10 yr"`) with zero D1 migrations.
+ */
+export function parseBatteryPositionMetadata(
+  position?: string | null,
+  name?: string | null
+): { location: string; expectedLifespanYears: number } {
+  const raw = (position || '').trim();
+  const match = raw.match(/^(.*?)(?:\s*[·|•\-]\s*|\s*\(\s*|^)(\d+(?:\.\d+)?)\s*(?:yrs?|years?|y)\)?$/i);
+  if (match) {
+    const loc = match[1].replace(/[·|•\-(\s]+$/, '').trim();
+    const parsedYears = parseFloat(match[2]);
+    if (Number.isFinite(parsedYears) && parsedYears >= 1 && parsedYears <= 30) {
+      return {
+        location: loc || 'Battery',
+        expectedLifespanYears: Number(parsedYears.toFixed(1)),
+      };
+    }
+  }
+  return {
+    location: raw || 'Battery',
+    expectedLifespanYears: inferDefaultBatteryLifespanYears(name),
+  };
+}
+
+export function formatBatteryPositionMetadata(
+  location: string,
+  expectedLifespanYears: number
+): string {
+  const cleanYears = clamp(
+    Number.isFinite(expectedLifespanYears) ? expectedLifespanYears : 5,
+    1,
+    30
+  );
+  const yearsStr = Number.isInteger(cleanYears)
+    ? String(cleanYears)
+    : cleanYears.toFixed(1).replace(/\.0$/, '');
+  const strippedLoc = (location || '')
+    .replace(/\s*[·|•\-]\s*\d+(?:\.\d+)?\s*(?:yrs?|years?|y)\s*$/i, '')
+    .replace(/\s*\(\s*\d+(?:\.\d+)?\s*(?:yrs?|years?|y)\s*\)\s*$/i, '')
+    .trim();
+  const suffix = `${yearsStr} yr`;
+  if (!strippedLoc) return suffix;
+  const maxLocLen = Math.max(4, 40 - suffix.length - 3);
+  return `${strippedLoc.slice(0, maxLocLen).trim()} · ${suffix}`;
+}
+
+export function calculateBatteryAgeStatus(
+  item: WearItem,
+  todayIso: string = new Date().toISOString().slice(0, 10)
+): AgeExpectancyStatus | null {
+  if (!isBatteryWearItem(item)) return null;
+  const parsedReadings = parseWearReadings(item.readingsJson);
+  const baseDate =
+    (item.installedDate && /^\d{4}-\d{2}-\d{2}$/.test(item.installedDate)
+      ? item.installedDate
+      : parsedReadings[0]?.date) || '';
+  if (!baseDate) return null;
+  const { expectedLifespanYears } = parseBatteryPositionMetadata(item.position, item.name);
+  return calculateAgeExpectancyStatus(baseDate, expectedLifespanYears, todayIso);
+}
 
 export function formatWearValue(value: number | null | undefined, unit: WearUnit): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
@@ -297,12 +529,14 @@ export interface WearItemProjectionContext {
   vehicle?: Vehicle | null;
   trips?: Trip[];
   expenses?: Expense[];
+  todayIso?: string;
 }
 
 export interface WearItemProjectionSummary {
   projection: WearProjectionResult;
   readings: WearItemReadingEntry[];
   latestReading: WearItemReadingEntry | null;
+  batteryAge: AgeExpectancyStatus | null;
 }
 
 /**
@@ -381,11 +615,13 @@ export function calculateWearItemProjection(
 
   const latestReading =
     parsedReadings.length > 0 ? parsedReadings[parsedReadings.length - 1] : null;
+  const batteryAge = calculateBatteryAgeStatus(item, context?.todayIso);
 
   return {
     projection,
     readings: parsedReadings,
     latestReading,
+    batteryAge,
   };
 }
 

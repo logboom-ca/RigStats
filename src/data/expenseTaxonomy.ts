@@ -1,4 +1,4 @@
-import type { ExpenseType, WheelPosition } from '../types';
+import type { ExpenseType, TrailerType, VehicleType, WheelPosition } from '../types';
 
 export const WHEEL_POSITIONS: readonly WheelPosition[] = ['FL', 'FR', 'RL', 'RR'] as const;
 
@@ -11,6 +11,23 @@ export const WHEEL_POSITION_LABELS: Record<WheelPosition, string> = {
   RL: 'Rear Left',
   RR: 'Rear Right',
 };
+
+export interface AssetTaxonomyContext {
+  assetType?: VehicleType;
+  vehicleType?: VehicleType;
+  trailerType?: TrailerType;
+}
+
+export type TrailerAxleStyle = 'single' | 'tandem';
+
+export function isTrailerTaxonomyContext(ctx?: AssetTaxonomyContext | null): boolean {
+  if (!ctx) return false;
+  return ctx.assetType === 'trailer' || ctx.vehicleType === 'trailer';
+}
+
+export function resolveTrailerTypeForTaxonomy(ctx?: AssetTaxonomyContext | null): TrailerType {
+  return ctx?.trailerType ?? 'travel';
+}
 
 export const INSURANCE_SUBCATEGORIES = [
   'Auto / Trailer Insurance',
@@ -28,8 +45,19 @@ export const OPERATING_SUBCATEGORIES = [
   'Other Operating',
 ] as const;
 
+export const TRAILER_OPERATING_SUBCATEGORIES = [
+  'Trailer Accessories & Upgrades',
+  'Towing & Hitch Gear',
+  'Propane Refills & Cylinders',
+  'Storage / Moorage / Winter Parking',
+  'Wash, Wax & Exterior Care',
+  'Camping / Site / Ferry Fees',
+  'Other Trailer Operating',
+] as const;
+
 export type InsuranceSubCategory = (typeof INSURANCE_SUBCATEGORIES)[number];
 export type OperatingSubCategory = (typeof OPERATING_SUBCATEGORIES)[number];
+export type TrailerOperatingSubCategory = (typeof TRAILER_OPERATING_SUBCATEGORIES)[number];
 
 export interface MaintenanceComponentDef {
   label: string;
@@ -40,6 +68,7 @@ export interface MaintenanceSystemDef {
   id: string;
   label: string;
   shortLabel: string;
+  trailerTypes?: readonly TrailerType[];
   components: readonly MaintenanceComponentDef[];
 }
 
@@ -141,11 +170,153 @@ export const MAINTENANCE_SYSTEMS: readonly MaintenanceSystemDef[] = [
   },
 ] as const;
 
+export const TRAILER_MAINTENANCE_SYSTEMS: readonly MaintenanceSystemDef[] = [
+  {
+    id: 'trailer_running_gear',
+    label: 'Running Gear & Brakes',
+    shortLabel: 'Running Gear',
+    components: [
+      { label: 'Electric Brake Shoes / Assemblies', supportsPositions: true },
+      { label: 'Brake Magnets', supportsPositions: true },
+      { label: 'Brake Drums / Hubs', supportsPositions: true },
+      { label: 'Wheel Bearings & Grease Seals', supportsPositions: true },
+      { label: 'Breakaway Switch & Battery' },
+      { label: 'Axle & Springs / Torsion Axle', supportsPositions: true },
+      { label: 'Brake Wiring & Adjustment' },
+    ],
+  },
+  {
+    id: 'trailer_tires_wheels',
+    label: 'Tires & Wheels',
+    shortLabel: 'Tires',
+    components: [
+      { label: 'New Trailer Tire Set' },
+      { label: 'Spare Tire / Carrier' },
+      { label: 'Flat Repair / Valve Stem', supportsPositions: true },
+      { label: 'Wheel / Rim Replacement', supportsPositions: true },
+      { label: 'Lug Torque & Tire Inspection' },
+      { label: 'TPMS Sensor', supportsPositions: true },
+    ],
+  },
+  {
+    id: 'trailer_hitch_frame',
+    label: 'Hitch, Coupler & Frame',
+    shortLabel: 'Hitch & Frame',
+    components: [
+      { label: 'Coupler Latch & Jack' },
+      { label: 'Safety Chains & Hooks' },
+      { label: 'Weight Distribution / Sway Control' },
+      { label: 'Stabilizer / Scissor Jacks' },
+      { label: 'Frame / Tongue / Underbelly' },
+    ],
+  },
+  {
+    id: 'trailer_exterior',
+    label: 'Exterior Shell & Seals',
+    shortLabel: 'Exterior',
+    components: [
+      { label: 'Roof & Lap Sealant (Dicor / Sikaflex)' },
+      { label: 'Window / Door / Vent Seals' },
+      { label: 'Awning / Slide-Out / Trim' },
+      { label: 'Exterior Wash / Wax / Coatings' },
+    ],
+  },
+  {
+    id: 'trailer_electrical',
+    label: 'Electrical, Solar & Battery',
+    shortLabel: 'Electrical',
+    components: [
+      { label: '7-Pin Harness & Marker Lights' },
+      { label: 'House Battery / Lithium Upgrade' },
+      { label: 'Solar Panels / Controller / Inverter' },
+      { label: '12V / 120V Converter & Breakers' },
+    ],
+  },
+  {
+    id: 'trailer_plumbing',
+    label: 'Plumbing & Water',
+    shortLabel: 'Plumbing',
+    trailerTypes: ['travel', 'other'],
+    components: [
+      { label: 'Water Heater & Anode Rod' },
+      { label: 'Water Pump & Lines' },
+      { label: 'Fresh / Grey / Black Tanks & Valves' },
+      { label: 'Winterizing / Antifreeze Flush' },
+    ],
+  },
+  {
+    id: 'trailer_propane',
+    label: 'Propane & Heating',
+    shortLabel: 'Propane',
+    trailerTypes: ['travel', 'other'],
+    components: [
+      { label: 'Propane Regulator / Hoses / Leak Test' },
+      { label: 'Furnace / Water Heater Burner' },
+      { label: 'LP Tanks / Recertification' },
+    ],
+  },
+  {
+    id: 'trailer_interior',
+    label: 'Interior & Appliances',
+    shortLabel: 'Interior',
+    trailerTypes: ['travel', 'other'],
+    components: [
+      { label: 'Fridge / Stove / AC / Vent Fan' },
+      { label: 'Cabinetry / Flooring / Hardware' },
+    ],
+  },
+  {
+    id: 'trailer_scheduled',
+    label: 'Scheduled Service & Inspection',
+    shortLabel: 'Service',
+    components: [
+      { label: 'Annual Bearing Repack & Brake Service' },
+      { label: 'Pre-Season De-Winterize / Winterize' },
+      { label: 'Safety / DOT Inspection' },
+      { label: 'Other Trailer Maintenance' },
+    ],
+  },
+] as const;
+
+const ALL_MAINTENANCE_SYSTEMS: readonly MaintenanceSystemDef[] = [
+  ...MAINTENANCE_SYSTEMS,
+  ...TRAILER_MAINTENANCE_SYSTEMS,
+];
+
+export function getMaintenanceSystemsForAsset(
+  asset?: AssetTaxonomyContext | null
+): readonly MaintenanceSystemDef[] {
+  if (!isTrailerTaxonomyContext(asset)) {
+    return MAINTENANCE_SYSTEMS;
+  }
+  const tType = resolveTrailerTypeForTaxonomy(asset);
+  return TRAILER_MAINTENANCE_SYSTEMS.filter(
+    (sys) => !sys.trailerTypes || sys.trailerTypes.includes(tType)
+  );
+}
+
+export function getOperatingSubCategoriesForAsset(
+  asset?: AssetTaxonomyContext | null
+): readonly string[] {
+  return isTrailerTaxonomyContext(asset)
+    ? TRAILER_OPERATING_SUBCATEGORIES
+    : OPERATING_SUBCATEGORIES;
+}
+
 export const DEFAULT_MAINTENANCE_SYSTEM = 'Engine & Drivetrain';
 export const DEFAULT_MAINTENANCE_COMPONENT = 'Engine Oil & Filter';
 export const DEFAULT_MAINTENANCE_SUBCATEGORY = formatMaintenanceSubCategory(
   DEFAULT_MAINTENANCE_SYSTEM,
   DEFAULT_MAINTENANCE_COMPONENT
+);
+
+export const DEFAULT_TRAILER_MAINTENANCE_SYSTEM = 'Running Gear & Brakes';
+export const DEFAULT_TRAILER_MAINTENANCE_COMPONENT = 'Wheel Bearings & Grease Seals';
+export const DEFAULT_TRAILER_MAINTENANCE_SUBCATEGORY = formatMaintenanceSubCategory(
+  DEFAULT_TRAILER_MAINTENANCE_SYSTEM,
+  DEFAULT_TRAILER_MAINTENANCE_COMPONENT,
+  undefined,
+  { assetType: 'trailer' }
 );
 
 const LEGACY_INSURANCE_ALIASES: Record<string, InsuranceSubCategory> = {
@@ -170,6 +341,23 @@ const LEGACY_OPERATING_ALIASES: Record<string, OperatingSubCategory> = {
   'recovery & gear': 'Recovery & Gear',
   other: 'Other Operating',
   'other operating': 'Other Operating',
+};
+
+const LEGACY_TRAILER_OPERATING_ALIASES: Record<string, TrailerOperatingSubCategory> = {
+  'accessories/upgrades': 'Trailer Accessories & Upgrades',
+  'accessories & upgrades': 'Trailer Accessories & Upgrades',
+  'trailer accessories & upgrades': 'Trailer Accessories & Upgrades',
+  'towing & hitch gear': 'Towing & Hitch Gear',
+  'propane refills & cylinders': 'Propane Refills & Cylinders',
+  'storage / moorage / winter parking': 'Storage / Moorage / Winter Parking',
+  'car wash': 'Wash, Wax & Exterior Care',
+  'car wash & detailing': 'Wash, Wax & Exterior Care',
+  'wash, wax & exterior care': 'Wash, Wax & Exterior Care',
+  'camping / ferry / permits': 'Camping / Site / Ferry Fees',
+  'camping / site / ferry fees': 'Camping / Site / Ferry Fees',
+  other: 'Other Trailer Operating',
+  'other operating': 'Other Trailer Operating',
+  'other trailer operating': 'Other Trailer Operating',
 };
 
 const LEGACY_MAINTENANCE_MAP: Record<string, { system: string; component: string }> = {
@@ -245,9 +433,19 @@ export function toggleAxlePreset(
   return normalizeWheelPositions(Array.from(set));
 }
 
-export function formatPositionTag(positions?: readonly WheelPosition[] | null): string {
+export function formatPositionTag(
+  positions?: readonly WheelPosition[] | null,
+  options?: { singleAxle?: boolean }
+): string {
   const norm = normalizeWheelPositions(positions);
   if (norm.length === 0) return '';
+  if (options?.singleAxle) {
+    const hasLeft = norm.includes('FL') || norm.includes('RL');
+    const hasRight = norm.includes('FR') || norm.includes('RR');
+    if (hasLeft && hasRight) return 'Both';
+    if (hasLeft) return 'Left';
+    if (hasRight) return 'Right';
+  }
   if (norm.length === 4) return 'All 4';
   if (norm.length === 2 && norm[0] === 'FL' && norm[1] === 'FR') return 'Front: FL, FR';
   if (norm.length === 2 && norm[0] === 'RL' && norm[1] === 'RR') return 'Rear: RL, RR';
@@ -257,6 +455,7 @@ export function formatPositionTag(positions?: readonly WheelPosition[] | null): 
 export function extractPositionsFromText(text?: string | null): {
   baseText: string;
   positions: WheelPosition[];
+  axleStyle?: TrailerAxleStyle;
 } {
   const raw = (text || '').trim();
   if (!raw) return { baseText: '', positions: [] };
@@ -267,14 +466,23 @@ export function extractPositionsFromText(text?: string | null): {
   const baseCandidate = trailingParen[1].trim();
   const inside = trailingParen[2].trim();
 
+  if (/^left$/i.test(inside)) {
+    return { baseText: baseCandidate, positions: ['FL'], axleStyle: 'single' };
+  }
+  if (/^right$/i.test(inside)) {
+    return { baseText: baseCandidate, positions: ['FR'], axleStyle: 'single' };
+  }
+  if (/^both$/i.test(inside)) {
+    return { baseText: baseCandidate, positions: ['FL', 'FR'], axleStyle: 'single' };
+  }
   if (/^all\s*4$/i.test(inside)) {
-    return { baseText: baseCandidate, positions: [...WHEEL_POSITIONS] };
+    return { baseText: baseCandidate, positions: [...WHEEL_POSITIONS], axleStyle: 'tandem' };
   }
-  if (/^front$/i.test(inside)) {
-    return { baseText: baseCandidate, positions: ['FL', 'FR'] };
+  if (/^front(?:\s*axle)?$/i.test(inside)) {
+    return { baseText: baseCandidate, positions: ['FL', 'FR'], axleStyle: 'tandem' };
   }
-  if (/^rear$/i.test(inside)) {
-    return { baseText: baseCandidate, positions: ['RL', 'RR'] };
+  if (/^rear(?:\s*axle)?$/i.test(inside)) {
+    return { baseText: baseCandidate, positions: ['RL', 'RR'], axleStyle: 'tandem' };
   }
 
   // Strip optional "Front:" or "Rear:" prefix inside parens, e.g. "Front: FL, FR"
@@ -288,34 +496,50 @@ export function extractPositionsFromText(text?: string | null): {
     return {
       baseText: baseCandidate,
       positions: normalizeWheelPositions(tokens as WheelPosition[]),
+      axleStyle: 'tandem',
     };
   }
 
   return { baseText: raw, positions: [] };
 }
 
-export function findMaintenanceSystem(labelOrShort?: string | null): MaintenanceSystemDef | null {
+export function findMaintenanceSystem(
+  labelOrShort?: string | null,
+  asset?: AssetTaxonomyContext | null
+): MaintenanceSystemDef | null {
   const key = (labelOrShort || '').trim().toLowerCase();
   if (!key) return null;
-  return (
-    MAINTENANCE_SYSTEMS.find(
-      (s) => s.label.toLowerCase() === key || s.shortLabel.toLowerCase() === key || s.id === key
-    ) || null
+
+  const primaryList = asset ? getMaintenanceSystemsForAsset(asset) : MAINTENANCE_SYSTEMS;
+  const primaryHit = primaryList.find(
+    (s) => s.label.toLowerCase() === key || s.shortLabel.toLowerCase() === key || s.id === key
   );
+  if (primaryHit) return primaryHit;
+
+  if (!asset) {
+    return (
+      TRAILER_MAINTENANCE_SYSTEMS.find(
+        (s) => s.label.toLowerCase() === key || s.shortLabel.toLowerCase() === key || s.id === key
+      ) || null
+    );
+  }
+  return null;
 }
 
 export function isPositionSensitiveComponent(
   systemLabel?: string | null,
-  componentLabel?: string | null
+  componentLabel?: string | null,
+  asset?: AssetTaxonomyContext | null
 ): boolean {
   const compKey = (componentLabel || '').trim().toLowerCase();
   if (!compKey) return false;
-  const sys = findMaintenanceSystem(systemLabel);
+  const sys = findMaintenanceSystem(systemLabel, asset);
   if (sys) {
     const match = sys.components.find((c) => c.label.toLowerCase() === compKey);
     if (match) return Boolean(match.supportsPositions);
   }
-  for (const s of MAINTENANCE_SYSTEMS) {
+  const searchPool = asset ? getMaintenanceSystemsForAsset(asset) : ALL_MAINTENANCE_SYSTEMS;
+  for (const s of searchPool) {
     const match = s.components.find((c) => c.label.toLowerCase() === compKey);
     if (match) return Boolean(match.supportsPositions);
   }
@@ -325,13 +549,15 @@ export function isPositionSensitiveComponent(
 export function formatMaintenanceSubCategory(
   systemLabel: string,
   componentLabel: string,
-  positions?: readonly WheelPosition[] | null
+  positions?: readonly WheelPosition[] | null,
+  options?: AssetTaxonomyContext & { singleAxle?: boolean }
 ): string {
-  const sys = findMaintenanceSystem(systemLabel);
+  const sys =
+    findMaintenanceSystem(systemLabel, options) || findMaintenanceSystem(systemLabel);
   const fullPrefix = sys ? sys.label : systemLabel.trim();
   const shortPrefix = sys ? sys.shortLabel : fullPrefix;
   const comp = componentLabel.trim();
-  const posTag = formatPositionTag(positions);
+  const posTag = formatPositionTag(positions, { singleAxle: options?.singleAxle });
   const suffix = posTag ? ` (${posTag})` : '';
 
   const fullFormatted = `${fullPrefix} · ${comp}${suffix}`;
@@ -346,7 +572,11 @@ export function formatMaintenanceSubCategory(
 
   // Fallback for ultra-long combinations: drop Front:/Rear: prefix inside parens
   const norm = normalizeWheelPositions(positions);
-  const tightTag = norm.length === 4 ? 'All 4' : norm.join(',');
+  const tightTag = options?.singleAxle
+    ? posTag
+    : norm.length === 4
+    ? 'All 4'
+    : norm.join(',');
   const tightFormatted = `${shortPrefix} · ${comp}${tightTag ? ` (${tightTag})` : ''}`;
   return tightFormatted.slice(0, MAX_API_SUBCATEGORY_LEN);
 }
@@ -355,36 +585,49 @@ export interface ParsedMaintenanceSubCategory {
   systemLabel: string;
   componentLabel: string;
   positions: WheelPosition[];
+  axleStyle?: TrailerAxleStyle;
   isLegacy: boolean;
   legacyLabel?: string;
 }
 
 export function parseMaintenanceSubCategory(
   rawSubCategory?: string | null,
-  explicitPositions?: readonly WheelPosition[] | null
+  explicitPositions?: readonly WheelPosition[] | null,
+  asset?: AssetTaxonomyContext | null
 ): ParsedMaintenanceSubCategory {
   const raw = (rawSubCategory || '').trim();
   const explicitNorm = normalizeWheelPositions(explicitPositions);
+  const isTrailer = isTrailerTaxonomyContext(asset);
+  const systemsPool = asset ? getMaintenanceSystemsForAsset(asset) : ALL_MAINTENANCE_SYSTEMS;
 
   if (!raw) {
     return {
-      systemLabel: DEFAULT_MAINTENANCE_SYSTEM,
-      componentLabel: DEFAULT_MAINTENANCE_COMPONENT,
+      systemLabel: isTrailer ? DEFAULT_TRAILER_MAINTENANCE_SYSTEM : DEFAULT_MAINTENANCE_SYSTEM,
+      componentLabel: isTrailer
+        ? DEFAULT_TRAILER_MAINTENANCE_COMPONENT
+        : DEFAULT_MAINTENANCE_COMPONENT,
       positions: explicitNorm,
       isLegacy: false,
     };
   }
 
-  const { baseText, positions: parsedPositions } = extractPositionsFromText(raw);
+  const { baseText, positions: parsedPositions, axleStyle } = extractPositionsFromText(raw);
   const mergedPositions = explicitNorm.length > 0 ? explicitNorm : parsedPositions;
 
-  // Match "System · Component" (middle dot or " - " / " > ")
+  // Match "System · Component" (middle dot or " • " / " > ")
   const sepMatch = baseText.match(/^(.+?)\s*(?:·|•|>)\s*(.+)$/);
   if (sepMatch) {
     const sysCandidate = sepMatch[1].trim();
     const compCandidate = sepMatch[2].trim();
-    const sys = findMaintenanceSystem(sysCandidate);
-    if (sys) {
+    const sysKey = sysCandidate.toLowerCase();
+    const matchingSystems = systemsPool.filter(
+      (s) =>
+        s.label.toLowerCase() === sysKey ||
+        s.shortLabel.toLowerCase() === sysKey ||
+        s.id === sysKey
+    );
+
+    for (const sys of matchingSystems) {
       const comp = sys.components.find(
         (c) => c.label.toLowerCase() === compCandidate.toLowerCase()
       );
@@ -393,6 +636,7 @@ export function parseMaintenanceSubCategory(
           systemLabel: sys.label,
           componentLabel: comp.label,
           positions: mergedPositions,
+          axleStyle,
           isLegacy: false,
         };
       }
@@ -405,6 +649,7 @@ export function parseMaintenanceSubCategory(
           systemLabel: sys.label,
           componentLabel: prefixComp.label,
           positions: mergedPositions,
+          axleStyle,
           isLegacy: false,
         };
       }
@@ -412,75 +657,102 @@ export function parseMaintenanceSubCategory(
   }
 
   // Direct match against a component name without system prefix
-  for (const sys of MAINTENANCE_SYSTEMS) {
+  for (const sys of systemsPool) {
     const comp = sys.components.find((c) => c.label.toLowerCase() === baseText.toLowerCase());
     if (comp) {
       return {
         systemLabel: sys.label,
         componentLabel: comp.label,
         positions: mergedPositions,
+        axleStyle,
         isLegacy: false,
       };
     }
   }
 
   // Known legacy flat maintenance string (e.g., "Brakes", "Oil Change", "Tires")
-  const legacyHit = LEGACY_MAINTENANCE_MAP[baseText.toLowerCase()];
-  if (legacyHit) {
-    return {
-      systemLabel: legacyHit.system,
-      componentLabel: legacyHit.component,
-      positions: mergedPositions,
-      isLegacy: true,
-      legacyLabel: baseText,
-    };
+  if (!isTrailer) {
+    const legacyHit = LEGACY_MAINTENANCE_MAP[baseText.toLowerCase()];
+    if (legacyHit) {
+      return {
+        systemLabel: legacyHit.system,
+        componentLabel: legacyHit.component,
+        positions: mergedPositions,
+        axleStyle,
+        isLegacy: true,
+        legacyLabel: baseText,
+      };
+    }
   }
 
-  // Unknown custom legacy label — preserve cleanly without overwriting
+  // Unknown custom or cross-asset legacy label — preserve cleanly without overwriting
   return {
     systemLabel: 'Scheduled Service & Inspection',
-    componentLabel: 'Other Maintenance',
+    componentLabel: isTrailer ? 'Other Trailer Maintenance' : 'Other Maintenance',
     positions: mergedPositions,
+    axleStyle,
     isLegacy: true,
     legacyLabel: baseText,
   };
 }
 
-export function getDefaultSubCategoryForType(type: ExpenseType): string {
-  if (type === 'maintenance') return DEFAULT_MAINTENANCE_SUBCATEGORY;
+export function getDefaultSubCategoryForType(
+  type: ExpenseType,
+  asset?: AssetTaxonomyContext | null
+): string {
+  const isTrailer = isTrailerTaxonomyContext(asset);
+  if (type === 'maintenance') {
+    return isTrailer
+      ? DEFAULT_TRAILER_MAINTENANCE_SUBCATEGORY
+      : DEFAULT_MAINTENANCE_SUBCATEGORY;
+  }
   if (type === 'insurance') return INSURANCE_SUBCATEGORIES[0];
-  if (type === 'operating') return OPERATING_SUBCATEGORIES[0];
+  if (type === 'operating') {
+    return isTrailer ? TRAILER_OPERATING_SUBCATEGORIES[0] : OPERATING_SUBCATEGORIES[0];
+  }
   return '';
 }
 
-export function getMaintenanceFlatSubCategories(): string[] {
+export function getMaintenanceFlatSubCategories(
+  asset?: AssetTaxonomyContext | null
+): string[] {
   const out: string[] = [];
-  for (const sys of MAINTENANCE_SYSTEMS) {
+  for (const sys of getMaintenanceSystemsForAsset(asset)) {
     for (const comp of sys.components) {
-      out.push(formatMaintenanceSubCategory(sys.label, comp.label));
+      out.push(formatMaintenanceSubCategory(sys.label, comp.label, undefined, asset ?? undefined));
     }
   }
   return out;
 }
 
-export function getSubCategoriesForType(type: ExpenseType): string[] {
-  if (type === 'maintenance') return getMaintenanceFlatSubCategories();
+export function getSubCategoriesForType(
+  type: ExpenseType,
+  asset?: AssetTaxonomyContext | null
+): string[] {
+  if (type === 'maintenance') return getMaintenanceFlatSubCategories(asset);
   if (type === 'insurance') return [...INSURANCE_SUBCATEGORIES];
-  if (type === 'operating') return [...OPERATING_SUBCATEGORIES];
+  if (type === 'operating') return [...getOperatingSubCategoriesForAsset(asset)];
   return [];
 }
 
-export function isValidSubCategoryForType(type: ExpenseType, value?: string | null): boolean {
+export function isValidSubCategoryForType(
+  type: ExpenseType,
+  value?: string | null,
+  asset?: AssetTaxonomyContext | null
+): boolean {
   const trimmed = (value || '').trim();
   if (!trimmed) return false;
   if (type === 'insurance') {
     return (INSURANCE_SUBCATEGORIES as readonly string[]).includes(trimmed);
   }
   if (type === 'operating') {
-    return (OPERATING_SUBCATEGORIES as readonly string[]).includes(trimmed);
+    const allowed = asset
+      ? getOperatingSubCategoriesForAsset(asset)
+      : OPERATING_SUBCATEGORIES;
+    return allowed.includes(trimmed);
   }
   if (type === 'maintenance') {
-    const parsed = parseMaintenanceSubCategory(trimmed);
+    const parsed = parseMaintenanceSubCategory(trimmed, undefined, asset);
     return !parsed.isLegacy;
   }
   return false;
@@ -488,10 +760,11 @@ export function isValidSubCategoryForType(type: ExpenseType, value?: string | nu
 
 export function resolveNonFuelSubCategory(
   type: Exclude<ExpenseType, 'fuel'>,
-  raw?: string | null
+  raw?: string | null,
+  asset?: AssetTaxonomyContext | null
 ): string {
   const trimmed = (raw || '').trim();
-  if (!trimmed) return getDefaultSubCategoryForType(type);
+  if (!trimmed) return getDefaultSubCategoryForType(type, asset);
   const lower = trimmed.toLowerCase();
 
   if (type === 'insurance') {
@@ -500,17 +773,30 @@ export function resolveNonFuelSubCategory(
     return trimmed;
   }
   if (type === 'operating') {
+    if (isTrailerTaxonomyContext(asset)) {
+      if ((TRAILER_OPERATING_SUBCATEGORIES as readonly string[]).includes(trimmed)) {
+        return trimmed;
+      }
+      if (LEGACY_TRAILER_OPERATING_ALIASES[lower]) {
+        return LEGACY_TRAILER_OPERATING_ALIASES[lower];
+      }
+      return trimmed;
+    }
     if ((OPERATING_SUBCATEGORIES as readonly string[]).includes(trimmed)) return trimmed;
     if (LEGACY_OPERATING_ALIASES[lower]) return LEGACY_OPERATING_ALIASES[lower];
     return trimmed;
   }
   // Maintenance: preserve exact legacy string if not already formatted, or return formatted
-  const parsed = parseMaintenanceSubCategory(trimmed);
+  const parsed = parseMaintenanceSubCategory(trimmed, undefined, asset);
   if (!parsed.isLegacy) {
     return formatMaintenanceSubCategory(
       parsed.systemLabel,
       parsed.componentLabel,
-      parsed.positions
+      parsed.positions,
+      {
+        ...(asset ?? {}),
+        singleAxle: parsed.axleStyle === 'single',
+      }
     );
   }
   return trimmed;
@@ -518,7 +804,11 @@ export function resolveNonFuelSubCategory(
 
 export function isAccessorySubCategory(subCategory?: string | null): boolean {
   const lower = (subCategory || '').trim().toLowerCase();
-  return lower === 'accessories & upgrades' || lower === 'accessories/upgrades';
+  return (
+    lower === 'accessories & upgrades' ||
+    lower === 'accessories/upgrades' ||
+    lower === 'trailer accessories & upgrades'
+  );
 }
 
 export function isConsumableSubCategory(subCategory?: string | null): boolean {
@@ -552,8 +842,9 @@ export function formatExpenseSubCategoryDisplay(
       positionBadge: formatPositionTag(explicitNorm),
     };
   }
-  const { baseText, positions: parsedPositions } = extractPositionsFromText(raw);
+  const { baseText, positions: parsedPositions, axleStyle } = extractPositionsFromText(raw);
   const positions = explicitNorm.length > 0 ? explicitNorm : parsedPositions;
+  const singleAxle = axleStyle === 'single';
   const parsed = parseMaintenanceSubCategory(raw, positions);
   if (!parsed.isLegacy) {
     return {
@@ -561,12 +852,12 @@ export function formatExpenseSubCategoryDisplay(
       systemLabel: parsed.systemLabel,
       componentLabel: parsed.componentLabel,
       positions,
-      positionBadge: formatPositionTag(positions),
+      positionBadge: formatPositionTag(positions, { singleAxle }),
     };
   }
   return {
     baseLabel: baseText,
     positions,
-    positionBadge: formatPositionTag(positions),
+    positionBadge: formatPositionTag(positions, { singleAxle }),
   };
 }

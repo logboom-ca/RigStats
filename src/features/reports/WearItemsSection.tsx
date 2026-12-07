@@ -13,9 +13,12 @@ import {
 } from 'lucide-react';
 import { IsoDateInput } from '../../components/IsoDateInput';
 import {
-  WEAR_ITEM_STARTER_PRESETS,
   calculateWearItemProjection,
+  formatBatteryPositionMetadata,
   formatWearValue,
+  getWearStarterPresetsForVehicle,
+  isBatteryWearItem,
+  parseBatteryPositionMetadata,
   type WearItemStarterPreset,
   type WearUnit,
 } from '../../domain/wear';
@@ -82,10 +85,15 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
   );
 
   const starterPresets = useMemo(
+    () => getWearStarterPresetsForVehicle(selectedVehicle),
+    [selectedVehicle]
+  );
+
+  const availableCategories = useMemo(
     () =>
-      WEAR_ITEM_STARTER_PRESETS.filter((p) =>
-        isTrailer ? p.assetScope === 'trailer' || p.assetScope === 'all' : p.assetScope === 'vehicle'
-      ),
+      isTrailer
+        ? WEAR_ITEM_CATEGORIES.filter((c) => c.id !== 'drivetrain' && c.id !== 'brakes')
+        : WEAR_ITEM_CATEGORIES.filter((c) => c.id !== 'trailer_brakes'),
     [isTrailer]
   );
 
@@ -98,6 +106,7 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
   const [name, setName] = useState('');
   const [category, setCategory] = useState<WearItemCategory>('brakes');
   const [position, setPosition] = useState('Front');
+  const [expectedLifespanYears, setExpectedLifespanYears] = useState('5');
   const [unit, setUnit] = useState<WearUnit>('mm');
   const [startingValue, setStartingValue] = useState('12');
   const [minThreshold, setMinThreshold] = useState('3');
@@ -129,7 +138,8 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
     setEditingItem(null);
     setName('');
     setCategory(isTrailer ? 'trailer_brakes' : 'brakes');
-    setPosition(isTrailer ? 'All' : 'Front');
+    setPosition(isTrailer ? 'Left / Right' : 'Front');
+    setExpectedLifespanYears('5');
     setUnit('mm');
     setStartingValue(isTrailer ? '5.5' : '12');
     setMinThreshold(isTrailer ? '1.5' : '3');
@@ -144,7 +154,14 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
     setName(item.name);
     const matchedCat = WEAR_ITEM_CATEGORIES.find((c) => c.id === item.category)?.id ?? 'other';
     setCategory(matchedCat);
-    setPosition(item.position);
+    if (isBatteryWearItem(item)) {
+      const meta = parseBatteryPositionMetadata(item.position, item.name);
+      setPosition(meta.location);
+      setExpectedLifespanYears(String(meta.expectedLifespanYears));
+    } else {
+      setPosition(item.position);
+      setExpectedLifespanYears('5');
+    }
     setUnit(item.unit);
     setStartingValue(String(item.startingValue));
     setMinThreshold(String(item.minThreshold));
@@ -208,13 +225,27 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
       return;
     }
 
+    const isBatteryForm = category === 'battery' || /\bbattery\b/i.test(trimmedName);
+    let finalPosition = position.trim() || 'All';
+    if (isBatteryForm) {
+      const yearsNum = parseFloat(expectedLifespanYears);
+      if (!Number.isFinite(yearsNum) || yearsNum < 1 || yearsNum > 30) {
+        setItemError('Expected battery lifespan must be between 1 and 30 years.');
+        return;
+      }
+      finalPosition = formatBatteryPositionMetadata(
+        position.trim() || (isTrailer ? 'House Bank' : 'Engine Bay'),
+        yearsNum
+      );
+    }
+
     try {
       setSavingItem(true);
       if (editingItem) {
         await onEditWearItem(editingItem.id, {
           name: trimmedName,
           category,
-          position: position.trim() || 'All',
+          position: finalPosition,
           unit,
           startingValue: startNum,
           minThreshold: minNum,
@@ -227,7 +258,7 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
           vehicleId: selectedVehicle.id,
           name: trimmedName,
           category,
-          position: position.trim() || 'All',
+          position: finalPosition,
           unit,
           startingValue: startNum,
           minThreshold: minNum,
@@ -318,22 +349,31 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
   };
 
   const renderWearCard = (item: WearItem, archived = false) => {
-    const { projection, readings, latestReading } = calculateWearItemProjection(item, {
+    const { projection, readings, latestReading, batteryAge } = calculateWearItemProjection(item, {
       vehicle: selectedVehicle,
       trips,
       expenses,
+      todayIso: getLocalDateString(),
     });
-    const pct = projection.usableLifeRemainingPct ?? 0;
+    const effectiveStatus =
+      projection.status === 'replace' || batteryAge?.status === 'replace'
+        ? 'replace'
+        : projection.status === 'low' || batteryAge?.status === 'low'
+        ? 'low'
+        : 'ok';
+    const pct = batteryAge
+      ? Math.min(batteryAge.remainingPct, projection.usableLifeRemainingPct ?? 100)
+      : projection.usableLifeRemainingPct ?? 0;
     const barColor =
-      projection.status === 'replace'
+      effectiveStatus === 'replace'
         ? 'bg-[#B8432E]'
-        : projection.status === 'low'
+        : effectiveStatus === 'low'
         ? 'bg-[#C96F43]'
         : 'bg-[#87968D]';
     const statusTextClass =
-      projection.status === 'replace'
+      effectiveStatus === 'replace'
         ? 'text-[#B8432E] dark:text-[#F07E68]'
-        : projection.status === 'low'
+        : effectiveStatus === 'low'
         ? 'text-[#C96F43]'
         : 'text-[#4E5E55] dark:text-[#B5C4BB]';
     const unitRateLabel =
@@ -345,9 +385,9 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
         className={`rounded-lg border p-3.5 space-y-2.5 ${
           archived
             ? 'border-[#D4CEC2]/70 dark:border-[#343A35]/70 bg-[#EBE7DF]/35 dark:bg-[#181A18]/40 opacity-85'
-            : projection.status === 'replace'
+            : effectiveStatus === 'replace'
             ? 'border-[#B8432E]/50 bg-[#B8432E]/5 dark:bg-[#B8432E]/10'
-            : projection.status === 'low'
+            : effectiveStatus === 'low'
             ? 'border-[#C96F43]/50 bg-[#C96F43]/6'
             : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/45 dark:bg-[#181A18]/45'
         }`}
@@ -439,52 +479,93 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
           </div>
         </div>
 
-        {/* Usable Life Progress Bar */}
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
-            <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-              Current: {formatWearValue(projection.currentValue, item.unit)}
-              {latestReading ? (
+        {/* Usable Life Progress Bar (Age-based for Batteries + Optional Health Check-ins) */}
+        {batteryAge ? (
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+              <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                Age: {batteryAge.ageYears.toFixed(1)} / {batteryAge.maxAgeYears} yrs
                 <span className="font-normal text-[11px] text-[#555B55] dark:text-[#9FA6A0] ml-1.5">
-                  ({latestReading.date})
+                  · Est. replace {batteryAge.replaceByDate.slice(0, 7)}
                 </span>
-              ) : null}
-            </span>
-            <span className={`font-semibold ${statusTextClass}`}>
-              {projection.currentValue === null
-                ? 'No readings yet'
-                : projection.status === 'replace'
-                ? 'Replace Now (0%)'
-                : projection.status === 'low'
-                ? `Low · ${pct}% left`
-                : `${pct}% usable life`}
-            </span>
+              </span>
+              <span className={`font-semibold ${statusTextClass}`}>
+                {batteryAge.status === 'replace'
+                  ? 'Replace Now (Age limit reached)'
+                  : batteryAge.status === 'low'
+                  ? `Due Soon · ${batteryAge.remainingPct}% life left`
+                  : `${batteryAge.remainingPct}% expected life`}
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-[#E3DED4] dark:bg-[#1E211F] overflow-hidden">
+              <div
+                className={`h-full transition-all ${barColor}`}
+                style={{ width: `${batteryAge.remainingPct}%` }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+              <span>
+                {batteryAge.remainingYears > 0
+                  ? `~${batteryAge.remainingYears.toFixed(1)} yrs remaining`
+                  : `Past ${batteryAge.maxAgeYears}-yr lifespan by ${Math.abs(
+                      batteryAge.remainingYears
+                    ).toFixed(1)} yrs`}
+                {projection.currentValue !== null && readings.length > 0
+                  ? ` · Health check: ${formatWearValue(projection.currentValue, item.unit)}`
+                  : ''}
+              </span>
+              <span>
+                {readings.length} {readings.length === 1 ? 'check' : 'checks'}
+              </span>
+            </div>
           </div>
-          <div className="h-2 w-full rounded-full bg-[#E3DED4] dark:bg-[#1E211F] overflow-hidden">
-            <div className={`h-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
+        ) : (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+              <span className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                Current: {formatWearValue(projection.currentValue, item.unit)}
+                {latestReading ? (
+                  <span className="font-normal text-[11px] text-[#555B55] dark:text-[#9FA6A0] ml-1.5">
+                    ({latestReading.date})
+                  </span>
+                ) : null}
+              </span>
+              <span className={`font-semibold ${statusTextClass}`}>
+                {projection.currentValue === null
+                  ? 'No readings yet'
+                  : projection.status === 'replace'
+                  ? 'Replace Now (0%)'
+                  : projection.status === 'low'
+                  ? `Low · ${pct}% left`
+                  : `${pct}% usable life`}
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full bg-[#E3DED4] dark:bg-[#1E211F] overflow-hidden">
+              <div className={`h-full transition-all ${barColor}`} style={{ width: `${pct}%` }} />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+              <span>
+                {projection.hasEnoughData && projection.projectedRemainingKm !== null ? (
+                  <>
+                    ~{formatNumber(projection.projectedRemainingKm)} km remaining
+                    {projection.wearRatePer10kKm !== null
+                      ? ` · ${projection.wearRatePer10kKm}${unitRateLabel} / 10k km`
+                      : ''}
+                  </>
+                ) : projection.hasEnoughData && projection.wearRatePer10kKm === 0 ? (
+                  <>Minimal wear across {formatNumber(projection.spanKm)} km</>
+                ) : (
+                  <span className="font-sans">
+                    Log 2+ checks ≥ 1,000 km apart to project remaining km
+                  </span>
+                )}
+              </span>
+              <span>
+                {readings.length} {readings.length === 1 ? 'check' : 'checks'}
+              </span>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-            <span>
-              {projection.hasEnoughData && projection.projectedRemainingKm !== null ? (
-                <>
-                  ~{formatNumber(projection.projectedRemainingKm)} km remaining
-                  {projection.wearRatePer10kKm !== null
-                    ? ` · ${projection.wearRatePer10kKm}${unitRateLabel} / 10k km`
-                    : ''}
-                </>
-              ) : projection.hasEnoughData && projection.wearRatePer10kKm === 0 ? (
-                <>Minimal wear across {formatNumber(projection.spanKm)} km</>
-              ) : (
-                <span className="font-sans">
-                  Log 2+ checks ≥ 1,000 km apart to project remaining km
-                </span>
-              )}
-            </span>
-            <span>
-              {readings.length} {readings.length === 1 ? 'check' : 'checks'}
-            </span>
-          </div>
-        </div>
+        )}
       </div>
     );
   };
@@ -625,58 +706,96 @@ export const WearItemsSection: React.FC<WearItemsSectionProps> = ({
                   </label>
                   <select
                     value={category}
-                    onChange={(e) => setCategory(e.target.value as WearItemCategory)}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as WearItemCategory;
+                      setCategory(nextCat);
+                      if (!editingItem && nextCat === 'battery') {
+                        setUnit('%');
+                        setStartingValue('100');
+                        setMinThreshold('50');
+                        setPosition(isTrailer ? 'House Bank' : 'Engine Bay');
+                      }
+                    }}
                     className={inputClass}
                   >
-                    {WEAR_ITEM_CATEGORIES.map((cat) => (
+                    {availableCategories.map((cat) => (
                       <option key={cat.id} value={cat.id}>
                         {cat.label}
                       </option>
                     ))}
+                    {!availableCategories.some((c) => c.id === category) && (
+                      <option value={category}>{CATEGORY_LABELS[category] ?? category}</option>
+                    )}
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                    Position / Axle
+                    {category === 'battery' ? 'Location' : 'Position / Axle'}
                   </label>
                   <input
                     type="text"
                     maxLength={40}
-                    placeholder="Front, Rear, All"
+                    placeholder={
+                      category === 'battery'
+                        ? isTrailer
+                          ? 'House Bank, Tongue'
+                          : 'Engine Bay'
+                        : isTrailer
+                        ? 'Left / Right, Front Axle'
+                        : 'Front, Rear, All'
+                    }
                     value={position}
                     onChange={(e) => setPosition(e.target.value)}
                     className={inputClass}
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                    Unit
-                  </label>
-                  <select
-                    value={unit}
-                    onChange={(e) => {
-                      const nextUnit = e.target.value as WearUnit;
-                      setUnit(nextUnit);
-                      if (!editingItem) {
-                        if (nextUnit === '%') {
-                          setStartingValue('100');
-                          setMinThreshold('20');
-                        } else if (nextUnit === '32nds') {
-                          setStartingValue('15');
-                          setMinThreshold('4');
-                        } else {
-                          setStartingValue(isTrailer ? '5.5' : '12');
-                          setMinThreshold(isTrailer ? '1.5' : '3');
+                {category === 'battery' ? (
+                  <div>
+                    <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                      Expected Lifespan (yrs)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="1"
+                      max="30"
+                      required
+                      value={expectedLifespanYears}
+                      onChange={(e) => setExpectedLifespanYears(e.target.value)}
+                      className={`${inputClass} font-mono tabular-nums`}
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                      Unit
+                    </label>
+                    <select
+                      value={unit}
+                      onChange={(e) => {
+                        const nextUnit = e.target.value as WearUnit;
+                        setUnit(nextUnit);
+                        if (!editingItem) {
+                          if (nextUnit === '%') {
+                            setStartingValue('100');
+                            setMinThreshold('20');
+                          } else if (nextUnit === '32nds') {
+                            setStartingValue('15');
+                            setMinThreshold('4');
+                          } else {
+                            setStartingValue(isTrailer ? '5.5' : '12');
+                            setMinThreshold(isTrailer ? '1.5' : '3');
+                          }
                         }
-                      }
-                    }}
-                    className={inputClass}
-                  >
-                    <option value="mm">mm</option>
-                    <option value="32nds">32nds&quot;</option>
-                    <option value="%">% remaining</option>
-                  </select>
-                </div>
+                      }}
+                      className={inputClass}
+                    >
+                      <option value="mm">mm</option>
+                      <option value="32nds">32nds&quot;</option>
+                      <option value="%">% remaining</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
