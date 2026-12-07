@@ -1,17 +1,19 @@
 import React from 'react';
 import { ListPlus, Plus, Split, Trash2 } from 'lucide-react';
-import {
-  INSURANCE_OPERATING_SUBCATEGORIES,
-  MAINTENANCE_SUBCATEGORIES,
-  type CurrencyCode,
-  type ExpenseType,
-  type MaintenancePlanItem,
+import { OPERATING_SUBCATEGORIES } from '../../data/expenseTaxonomy';
+import type {
+  CurrencyCode,
+  ExpenseType,
+  MaintenancePlanItem,
+  WheelPosition,
 } from '../../types';
+import { MaintenanceTaxonomyPicker } from './MaintenanceTaxonomyPicker';
 
 export interface LineItemDraftRow {
   id: string;
   label: string;
   subCategory: string;
+  positions: WheelPosition[];
   amount: string;
   maintenancePlanId: string;
   notes: string;
@@ -49,9 +51,6 @@ export const SplitLineItemsSection: React.FC<SplitLineItemsSectionProps> = ({
   vehiclePlans,
 }) => {
   if (type !== 'maintenance' && type !== 'operating') return null;
-
-  const subCategories =
-    type === 'maintenance' ? MAINTENANCE_SUBCATEGORIES : INSURANCE_OPERATING_SUBCATEGORIES;
 
   const allocatedSum = lineItems.reduce((acc, row) => {
     const val = parseFloat(row.amount);
@@ -94,134 +93,180 @@ export const SplitLineItemsSection: React.FC<SplitLineItemsSectionProps> = ({
       {splitEnabled && (
         <div className="space-y-2.5 pt-2 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
           <div className="space-y-2">
-            {lineItems.map((row, idx) => (
-              <div
-                key={row.id}
-                className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] p-2.5 space-y-2"
-              >
-                <div className="grid grid-cols-12 gap-2 items-center">
-                  <div className="col-span-12 sm:col-span-5">
-                    <label
-                      htmlFor={`li-label-${row.id}`}
-                      className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
-                    >
-                      Item #{idx + 1} Description
-                    </label>
-                    <input
-                      id={`li-label-${row.id}`}
-                      type="text"
-                      maxLength={120}
-                      placeholder={
+            {lineItems.map((row, idx) => {
+              const hasLegacyOperatingSub =
+                type === 'operating' &&
+                Boolean(row.subCategory) &&
+                !(OPERATING_SUBCATEGORIES as readonly string[]).includes(row.subCategory);
+
+              return (
+                <div
+                  key={row.id}
+                  className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] p-2.5 space-y-2"
+                >
+                  <div className="grid grid-cols-12 gap-2 items-center">
+                    <div
+                      className={
                         type === 'maintenance'
-                          ? 'e.g. Oil & Filter Change'
-                          : 'e.g. All-Weather Floor Mats'
+                          ? 'col-span-12 sm:col-span-7'
+                          : 'col-span-12 sm:col-span-5'
                       }
-                      value={row.label}
-                      onChange={(e) => onUpdateLineItem(row.id, { label: e.target.value })}
-                      className={`${inputClass} h-9 text-xs`}
-                    />
-                  </div>
-
-                  <div className="col-span-7 sm:col-span-3">
-                    <label
-                      htmlFor={`li-cat-${row.id}`}
-                      className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
                     >
-                      Category
-                    </label>
-                    <select
-                      id={`li-cat-${row.id}`}
-                      value={row.subCategory}
-                      onChange={(e) => onUpdateLineItem(row.id, { subCategory: e.target.value })}
-                      className={`${inputClass} h-9 text-xs`}
-                    >
-                      {subCategories.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="col-span-4 sm:col-span-3">
-                    <label
-                      htmlFor={`li-amt-${row.id}`}
-                      className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
-                    >
-                      Amount ({currency})
-                    </label>
-                    <input
-                      id={`li-amt-${row.id}`}
-                      type="number"
-                      inputMode="decimal"
-                      step="0.01"
-                      min="0"
-                      placeholder="0.00"
-                      value={row.amount}
-                      onChange={(e) => onUpdateLineItem(row.id, { amount: e.target.value })}
-                      className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
-                    />
-                  </div>
-
-                  <div className="col-span-1 flex justify-end self-end">
-                    <button
-                      type="button"
-                      onClick={() => onRemoveLineItem(row.id)}
-                      aria-label={`Remove line item ${idx + 1}`}
-                      className="min-h-[36px] min-w-[32px] flex items-center justify-center rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#B8432E] dark:hover:text-[#F07E68] hover:bg-[#E3DED4]/70 dark:hover:bg-[#1E211F]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {type === 'maintenance' && vehiclePlans.length > 0 && (
-                    <div>
                       <label
-                        htmlFor={`li-plan-${row.id}`}
+                        htmlFor={`li-label-${row.id}`}
                         className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
                       >
-                        Link Maintenance Plan (Optional)
+                        Item #{idx + 1} Description
                       </label>
-                      <select
-                        id={`li-plan-${row.id}`}
-                        value={row.maintenancePlanId}
-                        onChange={(e) =>
-                          onUpdateLineItem(row.id, { maintenancePlanId: e.target.value })
+                      <input
+                        id={`li-label-${row.id}`}
+                        type="text"
+                        maxLength={120}
+                        placeholder={
+                          type === 'maintenance'
+                            ? 'e.g. Front Brake Pads & Rotors'
+                            : 'e.g. All-Weather Floor Mats'
                         }
+                        value={row.label}
+                        onChange={(e) => onUpdateLineItem(row.id, { label: e.target.value })}
                         className={`${inputClass} h-9 text-xs`}
-                      >
-                        <option value="">No linked schedule item</option>
-                        {vehiclePlans.map((plan) => (
-                          <option key={plan.id} value={plan.id}>
-                            {plan.title}
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </div>
+
+                    {type === 'operating' && (
+                      <div className="col-span-7 sm:col-span-3">
+                        <label
+                          htmlFor={`li-cat-${row.id}`}
+                          className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
+                        >
+                          Category
+                        </label>
+                        <select
+                          id={`li-cat-${row.id}`}
+                          value={row.subCategory}
+                          onChange={(e) =>
+                            onUpdateLineItem(row.id, { subCategory: e.target.value, positions: [] })
+                          }
+                          className={`${inputClass} h-9 text-xs`}
+                        >
+                          {hasLegacyOperatingSub && (
+                            <option value={row.subCategory}>{row.subCategory} (Legacy)</option>
+                          )}
+                          {OPERATING_SUBCATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div
+                      className={
+                        type === 'maintenance'
+                          ? 'col-span-10 sm:col-span-4'
+                          : 'col-span-4 sm:col-span-3'
+                      }
+                    >
+                      <label
+                        htmlFor={`li-amt-${row.id}`}
+                        className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
+                      >
+                        Amount ({currency})
+                      </label>
+                      <input
+                        id={`li-amt-${row.id}`}
+                        type="number"
+                        inputMode="decimal"
+                        step="0.01"
+                        min="0"
+                        placeholder="0.00"
+                        value={row.amount}
+                        onChange={(e) => onUpdateLineItem(row.id, { amount: e.target.value })}
+                        className={`${inputClass} h-9 text-xs font-mono tabular-nums`}
+                      />
+                    </div>
+
+                    <div className="col-span-2 sm:col-span-1 flex justify-end self-end">
+                      <button
+                        type="button"
+                        onClick={() => onRemoveLineItem(row.id)}
+                        aria-label={`Remove line item ${idx + 1}`}
+                        className="min-h-[36px] min-w-[32px] flex items-center justify-center rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#B8432E] dark:hover:text-[#F07E68] hover:bg-[#E3DED4]/70 dark:hover:bg-[#1E211F]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {type === 'maintenance' && (
+                    <MaintenanceTaxonomyPicker
+                      subCategory={row.subCategory}
+                      positions={row.positions}
+                      onChange={(nextSubCategory, nextPositions) =>
+                        onUpdateLineItem(row.id, {
+                          subCategory: nextSubCategory,
+                          positions: nextPositions,
+                        })
+                      }
+                      inputClass={inputClass}
+                      inlineRow
+                      idPrefix={`li-${row.id}`}
+                    />
                   )}
 
-                  <div className={type === 'maintenance' && vehiclePlans.length > 0 ? '' : 'sm:col-span-2'}>
-                    <label
-                      htmlFor={`li-notes-${row.id}`}
-                      className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {type === 'maintenance' && vehiclePlans.length > 0 && (
+                      <div>
+                        <label
+                          htmlFor={`li-plan-${row.id}`}
+                          className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
+                        >
+                          Link Maintenance Plan (Optional)
+                        </label>
+                        <select
+                          id={`li-plan-${row.id}`}
+                          value={row.maintenancePlanId}
+                          onChange={(e) =>
+                            onUpdateLineItem(row.id, { maintenancePlanId: e.target.value })
+                          }
+                          className={`${inputClass} h-9 text-xs`}
+                        >
+                          <option value="">No linked schedule item</option>
+                          {vehiclePlans.map((plan) => (
+                            <option key={plan.id} value={plan.id}>
+                              {plan.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div
+                      className={
+                        type === 'maintenance' && vehiclePlans.length > 0 ? '' : 'sm:col-span-2'
+                      }
                     >
-                      Line Note (Optional)
-                    </label>
-                    <input
-                      id={`li-notes-${row.id}`}
-                      type="text"
-                      maxLength={250}
-                      placeholder="Part number, brand, warranty note…"
-                      value={row.notes}
-                      onChange={(e) => onUpdateLineItem(row.id, { notes: e.target.value })}
-                      className={`${inputClass} h-9 text-xs`}
-                    />
+                      <label
+                        htmlFor={`li-notes-${row.id}`}
+                        className="block text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-0.5"
+                      >
+                        Line Note (Optional)
+                      </label>
+                      <input
+                        id={`li-notes-${row.id}`}
+                        type="text"
+                        maxLength={250}
+                        placeholder="Part number, brand, warranty note…"
+                        value={row.notes}
+                        onChange={(e) => onUpdateLineItem(row.id, { notes: e.target.value })}
+                        className={`${inputClass} h-9 text-xs`}
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

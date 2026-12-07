@@ -8,17 +8,23 @@ import {
   toggleQuickFillPresetInNotes,
 } from '../../utils/calculations';
 import {
+  INSURANCE_SUBCATEGORIES,
+  OPERATING_SUBCATEGORIES,
+  isAccessorySubCategory,
+  isConsumableSubCategory,
+} from '../../data/expenseTaxonomy';
+import {
   ACCESSORY_ITEM_PRESETS,
   CONSUMABLE_ITEM_PRESETS,
   CURRENCY_CODES,
-  INSURANCE_OPERATING_SUBCATEGORIES,
   ISSUE_SEVERITY_META,
-  MAINTENANCE_SUBCATEGORIES,
   type CurrencyCode,
   type ExpenseType,
   type MaintenancePlanItem,
   type VehicleIssue,
+  type WheelPosition,
 } from '../../types';
+import { MaintenanceTaxonomyPicker } from './MaintenanceTaxonomyPicker';
 import { SplitLineItemsSection, type LineItemDraftRow } from './SplitLineItemsSection';
 
 interface MaintenanceLinkSectionProps {
@@ -28,6 +34,8 @@ interface MaintenanceLinkSectionProps {
   type: Exclude<ExpenseType, 'fuel'>;
   subCategory: string;
   setSubCategory: (v: string) => void;
+  positions: WheelPosition[];
+  setPositions: (v: WheelPosition[]) => void;
   currency: CurrencyCode;
   setCurrency: (c: CurrencyCode) => void;
   totalCost: string;
@@ -69,6 +77,8 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
   type,
   subCategory,
   setSubCategory,
+  positions,
+  setPositions,
   currency,
   setCurrency,
   totalCost,
@@ -102,72 +112,99 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
   autoSumTotal,
   onSyncTotalToSum,
 }) => {
-  const subCategories =
-    type === 'maintenance' ? MAINTENANCE_SUBCATEGORIES : INSURANCE_OPERATING_SUBCATEGORIES;
+  const flatSubCategories =
+    type === 'insurance' ? INSURANCE_SUBCATEGORIES : OPERATING_SUBCATEGORIES;
+  const hasLegacyFlatSubCategory =
+    type !== 'maintenance' &&
+    Boolean(subCategory) &&
+    !(flatSubCategories as readonly string[]).includes(subCategory);
+
+  const totalCostBlock = (
+    <div>
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <label
+          htmlFor="exp-cost-other"
+          className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
+        >
+          Total Cost
+        </label>
+        <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
+          {CURRENCY_CODES.map((code) => (
+            <button
+              key={code}
+              type="button"
+              onClick={() => setCurrency(code)}
+              className={`min-h-[28px] px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
+                currency === code
+                  ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
+                  : 'text-[#555B55] dark:text-[#9FA6A0]'
+              }`}
+            >
+              {code}
+            </button>
+          ))}
+        </div>
+      </div>
+      <input
+        id="exp-cost-other"
+        type="number"
+        inputMode="decimal"
+        step="0.01"
+        min="0"
+        required
+        placeholder="145.00"
+        value={totalCost}
+        onChange={(e) => setTotalCost(e.target.value)}
+        className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'} font-mono font-semibold tabular-nums`}
+      />
+    </div>
+  );
 
   return (
     <div className="space-y-3 pt-1">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label
-            htmlFor="exp-subcat"
-            className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
-          >
-            Sub-Category
-          </label>
-          <select
-            id="exp-subcat"
-            value={subCategory}
-            onChange={(e) => setSubCategory(e.target.value)}
-            className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'}`}
-          >
-            {subCategories.map((cat) => (
-              <option key={cat} value={cat}>
-                {cat}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div>
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <label
-              htmlFor="exp-cost-other"
-              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]"
-            >
-              Total Cost
-            </label>
-            <div className="inline-flex rounded-md bg-[#E3DED4] dark:bg-[#1E211F] p-0.5">
-              {CURRENCY_CODES.map((code) => (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => setCurrency(code)}
-                  className={`min-h-[28px] px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
-                    currency === code
-                      ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
-                      : 'text-[#555B55] dark:text-[#9FA6A0]'
-                  }`}
-                >
-                  {code}
-                </button>
-              ))}
-            </div>
-          </div>
-          <input
-            id="exp-cost-other"
-            type="number"
-            inputMode="decimal"
-            step="0.01"
-            min="0"
-            required
-            placeholder="145.00"
-            value={totalCost}
-            onChange={(e) => setTotalCost(e.target.value)}
-            className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'} font-mono font-semibold tabular-nums`}
+      {type === 'maintenance' ? (
+        <div className="space-y-3">
+          <MaintenanceTaxonomyPicker
+            subCategory={subCategory}
+            positions={positions}
+            onChange={(nextSub, nextPos) => {
+              setSubCategory(nextSub);
+              setPositions(nextPos);
+            }}
+            inputClass={inputClass}
+            compact={compact}
+            idPrefix="exp-maint"
           />
+          {totalCostBlock}
         </div>
-      </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="exp-subcat"
+              className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
+            >
+              Sub-Category
+            </label>
+            <select
+              id="exp-subcat"
+              value={subCategory}
+              onChange={(e) => setSubCategory(e.target.value)}
+              className={`${inputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-base'}`}
+            >
+              {hasLegacyFlatSubCategory && (
+                <option value={subCategory}>{subCategory} (Legacy)</option>
+              )}
+              {flatSubCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+          {totalCostBlock}
+        </div>
+      )}
 
       {/* Optional Split Line Items (Maintenance & Operating) */}
       {(type === 'maintenance' || type === 'operating') && (
@@ -188,9 +225,9 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
         />
       )}
 
-      {/* 1-Tap Toggleable Quick-Fill Item Presets for Accessories/Upgrades & Consumables */}
-      {((type === 'operating' && subCategory === 'Accessories/Upgrades') ||
-        (type === 'maintenance' && subCategory === 'Consumables')) && (() => {
+      {/* 1-Tap Toggleable Quick-Fill Item Presets for Accessories & Upgrades / Consumables */}
+      {((type === 'operating' && isAccessorySubCategory(subCategory)) ||
+        (type === 'maintenance' && isConsumableSubCategory(subCategory))) && (() => {
         const activePresets =
           type === 'operating' ? ACCESSORY_ITEM_PRESETS : CONSUMABLE_ITEM_PRESETS;
         const selectedCount = activePresets.filter((preset) =>
@@ -434,23 +471,17 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
         </div>
       )}
 
-      {/* Coverage Period & Renewal Expiry Reminder for Insurance / Operating */}
-      {(type === 'insurance' || type === 'operating') && (() => {
-        const isInsurance = type === 'insurance' || subCategory === 'Insurance';
+      {/* Coverage Period & Renewal Expiry Reminder (Insurance Only) */}
+      {type === 'insurance' && (() => {
         const isRegistration = /registration|licen[cs]ing|plate|permit/i.test(subCategory || '');
         const parsedMonths = parseInt(coverageMonths, 10);
         const autoExpiryPreview =
-          (isInsurance || isRegistration) &&
-          Number.isFinite(parsedMonths) &&
-          parsedMonths >= 1 &&
-          date
+          Number.isFinite(parsedMonths) && parsedMonths >= 1 && date
             ? addMonthsToIsoDate(date, Math.min(60, parsedMonths))
             : null;
-        const expiryLabel = isInsurance
-          ? 'Policy Expiry / Renewal Date'
-          : isRegistration
+        const expiryLabel = isRegistration
           ? 'Registration Expiry Date'
-          : 'Renewal / Expiry Date (Optional)';
+          : 'Policy Expiry / Renewal Date';
 
         const applyMonthsQuick = (months: number) => {
           setCoverageMonths(String(months));
@@ -465,11 +496,9 @@ export const MaintenanceLinkSection: React.FC<MaintenanceLinkSectionProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                 <CalendarClock className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-                {isInsurance
-                  ? 'Policy Coverage & Renewal Reminder'
-                  : isRegistration
+                {isRegistration
                   ? 'Registration Coverage & Expiry Reminder'
-                  : 'Coverage Period & Renewal Reminder (Optional)'}
+                  : 'Policy Coverage & Renewal Reminder'}
               </span>
               <div className="flex items-center gap-1.5">
                 <button

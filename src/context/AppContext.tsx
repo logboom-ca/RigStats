@@ -1,7 +1,27 @@
 import React, { useMemo } from 'react';
 import type { BackupImportResult } from '../services/backupService';
 import { FleetProvider, useFleet, type FleetContextValue } from './FleetContext';
-import { RecordsProvider, useRecords, type RecordsContextValue } from './RecordsContext';
+import {
+  RecordsProvider,
+  useAttachments,
+  useChecklists,
+  useExpenses,
+  useIssues,
+  useMaintenance,
+  useRecords,
+  useRecordsBackup,
+  useTires,
+  useTrips,
+  type AttachmentsContextValue,
+  type ChecklistsContextValue,
+  type ExpensesContextValue,
+  type IssuesContextValue,
+  type MaintenanceContextValue,
+  type RecordsBackupContextValue,
+  type RecordsContextValue,
+  type TiresContextValue,
+  type TripsContextValue,
+} from './RecordsContext';
 import {
   SyncProvider,
   UiPreferencesProvider,
@@ -19,18 +39,41 @@ import {
 } from './SyncContext';
 
 export type {
+  AttachmentsContextValue,
   BackupImportResult,
+  ChecklistsContextValue,
+  ExpensesContextValue,
   FleetContextValue,
+  IssuesContextValue,
   LocalBootstrapStatus,
+  MaintenanceContextValue,
+  RecordsBackupContextValue,
   RecordsContextValue,
   SyncContextValue,
   SyncNowOptions,
   ThemePreference,
+  TiresContextValue,
   ToastMessage,
+  TripsContextValue,
   UiPreferencesContextValue,
 };
 
-export { useDataLoading, useFleet, useRecords, useSync, useToasts, useUiPreferences };
+export {
+  useAttachments,
+  useChecklists,
+  useDataLoading,
+  useExpenses,
+  useFleet,
+  useIssues,
+  useMaintenance,
+  useRecords,
+  useRecordsBackup,
+  useSync,
+  useTires,
+  useToasts,
+  useTrips,
+  useUiPreferences,
+};
 
 export type AppContextValue = UiPreferencesContextValue &
   ToastContextValue &

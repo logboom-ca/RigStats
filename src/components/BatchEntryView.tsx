@@ -9,9 +9,14 @@ const ExpenseForm = lazy(() =>
   import('./ExpenseForm').then((m) => ({ default: m.ExpenseForm }))
 );
 import {
+  INSURANCE_SUBCATEGORIES,
+  MAINTENANCE_SYSTEMS,
+  OPERATING_SUBCATEGORIES,
+  formatMaintenanceSubCategory,
+  getDefaultSubCategoryForType,
+} from '../data/expenseTaxonomy';
+import {
   CURRENCY_CODES,
-  INSURANCE_OPERATING_SUBCATEGORIES,
-  MAINTENANCE_SUBCATEGORIES,
   NORTH_AMERICAN_FUEL_BRANDS,
   US_GALLON_TO_LITRES,
   type CurrencyCode,
@@ -63,7 +68,7 @@ export const BatchEntryView: React.FC = () => {
     date: getLocalDateString(),
     time: getLocalTimeString(),
     type: 'maintenance',
-    subCategory: 'Oil Change',
+    subCategory: getDefaultSubCategoryForType('maintenance'),
     odometer: '',
     volume: '',
     volumeUnit: 'L',
@@ -118,10 +123,14 @@ export const BatchEntryView: React.FC = () => {
         if (row.tempId !== tempId) return row;
         const next = { ...row, ...patch };
         if (patch.type) {
-          if (patch.type === 'maintenance') next.subCategory = 'Oil Change';
-          else if (patch.type === 'insurance') next.subCategory = 'Insurance';
-          else if (patch.type === 'operating') next.subCategory = 'Parking/Tolls';
-          else next.subCategory = '';
+          next.subCategory = getDefaultSubCategoryForType(patch.type);
+          if (patch.type !== 'insurance') {
+            next.coverageMonths = '';
+          }
+          if (patch.type !== 'fuel') {
+            next.volume = '';
+            next.pumpDiscountPerLitre = '';
+          }
         }
         if (patch.towing === false) {
           next.trailerId = '';
@@ -205,8 +214,8 @@ export const BatchEntryView: React.FC = () => {
               ...(row.towing && row.trailerId ? { trailerId: row.trailerId } : {}),
             }
           : {
-              subCategory: row.subCategory || 'Other',
-              ...(Number.isFinite(monthsNum) && monthsNum >= 1
+              subCategory: row.subCategory || getDefaultSubCategoryForType(row.type),
+              ...(row.type === 'insurance' && Number.isFinite(monthsNum) && monthsNum >= 1
                 ? { coverageMonths: Math.min(60, monthsNum) }
                 : {}),
             }),
@@ -395,14 +404,30 @@ export const BatchEntryView: React.FC = () => {
                           onChange={(e) => updateRow(row.tempId, { subCategory: e.target.value })}
                           className={cellInput}
                         >
-                          {(row.type === 'maintenance'
-                            ? MAINTENANCE_SUBCATEGORIES
-                            : INSURANCE_OPERATING_SUBCATEGORIES
-                          ).map((cat) => (
-                            <option key={cat} value={cat}>
-                              {cat}
-                            </option>
-                          ))}
+                          {row.type === 'maintenance'
+                            ? MAINTENANCE_SYSTEMS.map((sys) => (
+                                <optgroup key={sys.id} label={sys.label}>
+                                  {sys.components.map((comp) => {
+                                    const formatted = formatMaintenanceSubCategory(
+                                      sys.label,
+                                      comp.label
+                                    );
+                                    return (
+                                      <option key={formatted} value={formatted}>
+                                        {comp.label}
+                                      </option>
+                                    );
+                                  })}
+                                </optgroup>
+                              ))
+                            : (row.type === 'insurance'
+                                ? INSURANCE_SUBCATEGORIES
+                                : OPERATING_SUBCATEGORIES
+                              ).map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
                         </select>
                       )}
                     </td>
@@ -549,7 +574,7 @@ export const BatchEntryView: React.FC = () => {
                         onChange={(e) => updateRow(row.tempId, { notes: e.target.value })}
                         className={cellInput}
                       />
-                      {(row.type === 'insurance' || row.type === 'operating') && (
+                      {row.type === 'insurance' && (
                         <input
                           type="number"
                           min="1"

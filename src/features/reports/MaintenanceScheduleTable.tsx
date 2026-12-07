@@ -15,7 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import {
-  MAINTENANCE_SUBCATEGORIES,
+  MAINTENANCE_SYSTEMS,
+  formatMaintenanceSubCategory,
+  getMaintenanceFlatSubCategories,
+} from '../../data/expenseTaxonomy';
+import {
   MAINTENANCE_TRIGGER_MODES,
   resolveMaintenanceTriggerMode,
   type CurrencyCode,
@@ -1921,10 +1925,21 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                 onChange={(e) => setItemSubCategory(e.target.value)}
                 className="w-full h-11 sm:h-10 px-3 rounded-lg bg-[#EBE7DF]/70 dark:bg-[#181A18] border border-[#D4CEC2] dark:border-[#343A35] text-sm text-[#1A1D1A] dark:text-[#F2EFE9]"
               >
-                {MAINTENANCE_SUBCATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
+                {itemSubCategory &&
+                  !getMaintenanceFlatSubCategories().includes(itemSubCategory) && (
+                    <option value={itemSubCategory}>{itemSubCategory}</option>
+                  )}
+                {MAINTENANCE_SYSTEMS.map((sys) => (
+                  <optgroup key={sys.id} label={sys.label}>
+                    {sys.components.map((comp) => {
+                      const formatted = formatMaintenanceSubCategory(sys.label, comp.label);
+                      return (
+                        <option key={formatted} value={formatted}>
+                          {comp.label}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
                 ))}
               </select>
             </div>

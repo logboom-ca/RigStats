@@ -46,6 +46,7 @@ import {
 } from '../utils/calculations';
 import { formatCoordinates } from '../utils/telemetry';
 import { resolveCoordinatesOffline } from '../data/locationCatalog';
+import { formatExpenseSubCategoryDisplay } from '../data/expenseTaxonomy';
 import {
   CATEGORY_META,
   type Expense,
@@ -141,6 +142,10 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
       exp.type !== 'fuel' && Array.isArray(exp.lineItems) && exp.lineItems.length > 0
         ? exp.lineItems
         : null;
+    const subCatDisplay =
+      exp.type !== 'fuel'
+        ? formatExpenseSubCategoryDisplay(exp.subCategory, exp.positions)
+        : null;
     const hasErrorFlag = flags.some((f) => f.severity === 'error');
     const hasL100KmFlag = flags.some(
       (f) => f.code === 'l100km_low' || f.code === 'l100km_high'
@@ -209,8 +214,14 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
             <span className="font-semibold" style={{ color: CATEGORY_META[exp.type].color }}>
               {CATEGORY_META[exp.type].label}
             </span>
-            {exp.subCategory && (
-              <span className="text-[#555B55] dark:text-[#9FA6A0]"> · {exp.subCategory}</span>
+            {subCatDisplay?.baseLabel && (
+              <span
+                title={subCatDisplay.baseLabel}
+                className="text-[#555B55] dark:text-[#9FA6A0]"
+              >
+                {' '}
+                · {subCatDisplay.baseLabel}
+              </span>
             )}
             {exp.type === 'fuel' && (
               <span className="text-[#555B55] dark:text-[#9FA6A0]">
@@ -222,6 +233,14 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1 mt-1">
+            {subCatDisplay?.positionBadge && (
+              <span
+                title={`Axle / corner position: ${subCatDisplay.positionBadge}`}
+                className="inline-flex items-center px-1.5 py-0.5 rounded border border-[#C96F43]/40 bg-[#C96F43]/10 text-[#C96F43] font-mono text-[10px] font-semibold"
+              >
+                {subCatDisplay.positionBadge}
+              </span>
+            )}
             {isDraftFuel && (
               <span
                 title="Draft fuel receipt — add volume and cost to complete"
@@ -415,6 +434,7 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
                 const linkedPlan = li.maintenancePlanId
                   ? planMap.get(li.maintenancePlanId)
                   : undefined;
+                const liDisplay = formatExpenseSubCategoryDisplay(li.subCategory, li.positions);
                 return (
                   <li
                     key={li.id}
@@ -424,10 +444,15 @@ const LedgerDesktopRow: React.FC<LedgerRowItemProps> = React.memo(
                       <span className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">
                         {li.label}
                       </span>
-                      {(li.subCategory || linkedPlan) && (
+                      {(liDisplay.baseLabel || linkedPlan) && (
                         <span className="text-[#555B55] dark:text-[#9FA6A0]">
                           {' '}
-                          · {linkedPlan ? linkedPlan.title : li.subCategory}
+                          · {linkedPlan ? linkedPlan.title : liDisplay.baseLabel}
+                        </span>
+                      )}
+                      {liDisplay.positionBadge && (
+                        <span className="ml-1.5 inline-flex items-center px-1.5 py-0.2 rounded border border-[#C96F43]/40 bg-[#C96F43]/10 text-[#C96F43] font-mono text-[9px] font-semibold align-middle">
+                          {liDisplay.positionBadge}
                         </span>
                       )}
                       {li.notes && (
@@ -639,6 +664,10 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
       exp.type !== 'fuel' && Array.isArray(exp.lineItems) && exp.lineItems.length > 0
         ? exp.lineItems
         : null;
+    const subCatDisplay =
+      exp.type !== 'fuel'
+        ? formatExpenseSubCategoryDisplay(exp.subCategory, exp.positions)
+        : null;
     const hasErrorFlag = flags.some((f) => f.severity === 'error');
     const hasL100KmFlag = flags.some(
       (f) => f.code === 'l100km_low' || f.code === 'l100km_high'
@@ -681,17 +710,31 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
                 <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
                   {exp.brand && exp.vendor && exp.brand.toLowerCase() !== exp.vendor.toLowerCase()
                     ? `${exp.brand} — ${exp.vendor}`
-                    : exp.vendor || exp.brand || exp.subCategory || CATEGORY_META[exp.type].label}
+                    : exp.vendor ||
+                      exp.brand ||
+                      subCatDisplay?.baseLabel ||
+                      CATEGORY_META[exp.type].label}
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                   <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
                     <span style={{ color: CATEGORY_META[exp.type].color }} className="font-medium">
                       {CATEGORY_META[exp.type].label}
                     </span>
+                    {subCatDisplay?.baseLabel && (exp.vendor || exp.brand)
+                      ? ` · ${subCatDisplay.baseLabel}`
+                      : ''}
                     {exp.towing ? ' · Towing' : ''}
                     {exp.isOffRoad ? ' · Off-Road' : ''}
                     {exp.missedFillUp ? ' · Missed' : ''}
                   </p>
+                  {subCatDisplay?.positionBadge && (
+                    <span
+                      title={`Axle / corner position: ${subCatDisplay.positionBadge}`}
+                      className="inline-flex items-center px-1.5 py-0.5 rounded border border-[#C96F43]/40 bg-[#C96F43]/10 text-[#C96F43] font-mono text-[10px] font-semibold"
+                    >
+                      {subCatDisplay.positionBadge}
+                    </span>
+                  )}
                   {isDraftFuel && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-dashed border-[#C96F43]/60 bg-[#C96F43]/10 text-[#C96F43] text-[10px] font-semibold">
                       <FileEdit className="w-2.5 h-2.5 shrink-0" />
@@ -894,6 +937,7 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
                 const linkedPlan = li.maintenancePlanId
                   ? planMap.get(li.maintenancePlanId)
                   : undefined;
+                const liDisplay = formatExpenseSubCategoryDisplay(li.subCategory, li.positions);
                 return (
                   <li
                     key={li.id}
@@ -901,10 +945,19 @@ const LedgerCard: React.FC<LedgerRowItemProps> = React.memo(
                   >
                     <div className="min-w-0">
                       <p className="font-medium text-[#1A1D1A] dark:text-[#F2EFE9]">{li.label}</p>
-                      {(li.subCategory || linkedPlan) && (
-                        <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                          {linkedPlan ? linkedPlan.title : li.subCategory}
-                        </p>
+                      {(liDisplay.baseLabel || linkedPlan || liDisplay.positionBadge) && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          {(liDisplay.baseLabel || linkedPlan) && (
+                            <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                              {linkedPlan ? linkedPlan.title : liDisplay.baseLabel}
+                            </p>
+                          )}
+                          {liDisplay.positionBadge && (
+                            <span className="inline-flex items-center px-1.5 py-0.2 rounded border border-[#C96F43]/40 bg-[#C96F43]/10 text-[#C96F43] font-mono text-[9px] font-semibold">
+                              {liDisplay.positionBadge}
+                            </span>
+                          )}
+                        </div>
                       )}
                       {li.notes && (
                         <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
@@ -1190,9 +1243,19 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           .join(' ')
           .toLowerCase();
         const lineItemsText = (e.lineItems || [])
-          .map((li) => `${li.label} ${li.subCategory || ''} ${li.notes || ''}`)
+          .map((li) => {
+            const disp = formatExpenseSubCategoryDisplay(li.subCategory, li.positions);
+            return `${li.label} ${li.subCategory || ''} ${disp.baseLabel} ${disp.positionBadge} ${(li.positions || []).join(' ')} ${li.notes || ''}`;
+          })
           .join(' ')
           .toLowerCase();
+        const subDisplaySearch =
+          e.type !== 'fuel'
+            ? (() => {
+                const disp = formatExpenseSubCategoryDisplay(e.subCategory, e.positions);
+                return `${disp.baseLabel} ${disp.positionBadge} ${(e.positions || []).join(' ')}`.toLowerCase();
+              })()
+            : '';
         const locLabel =
           typeof e.latitude === 'number' && typeof e.longitude === 'number'
             ? (resolveCoordinatesOffline(e.latitude, e.longitude)?.label || '').toLowerCase()
@@ -1202,6 +1265,7 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
           trName.includes(q) ||
           planText.includes(q) ||
           lineItemsText.includes(q) ||
+          subDisplaySearch.includes(q) ||
           locLabel.includes(q) ||
           e.vendor.toLowerCase().includes(q) ||
           (e.brand || '').toLowerCase().includes(q) ||

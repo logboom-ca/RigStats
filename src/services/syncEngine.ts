@@ -17,6 +17,7 @@ import {
   fetchTripsRemote,
   fetchVehicleIssuesRemote,
   fetchVehiclesRemote,
+  syncBatchRemote,
   uploadAttachmentRemote,
   uploadReceiptRemote,
   upsertChecklistsRemote,
@@ -27,6 +28,9 @@ import {
   upsertVehicleIssuesRemote,
   upsertVehiclesRemote,
   verifyHouseholdPin,
+  type SyncBatchBucketKey,
+  type SyncBatchDeltas,
+  type SyncBatchPayload,
   type VerifiedHouseholdInfo,
 } from './apiClient';
 import {
@@ -146,6 +150,7 @@ export interface SyncApiDeps {
   upsertChecklistsRemote: typeof upsertChecklistsRemote;
   uploadAttachmentRemote: typeof uploadAttachmentRemote;
   uploadReceiptRemote: typeof uploadReceiptRemote;
+  syncBatchRemote?: typeof syncBatchRemote;
   fetchVehiclesRemote: typeof fetchVehiclesRemote;
   fetchTripsRemote: typeof fetchTripsRemote;
   fetchExpensesRemote: typeof fetchExpensesRemote;
@@ -242,6 +247,7 @@ const DEFAULT_API_DEPS: SyncApiDeps = {
   upsertChecklistsRemote,
   uploadAttachmentRemote,
   uploadReceiptRemote,
+  syncBatchRemote,
   fetchVehiclesRemote,
   fetchTripsRemote,
   fetchExpensesRemote,
@@ -317,8 +323,18 @@ function resolveDeps(overrides?: {
   schemaVersion?: number;
   skewBufferMs?: number;
 }): SyncEngineDeps {
+  const mergedApi: SyncApiDeps = { ...DEFAULT_API_DEPS, ...(overrides?.api || {}) };
+  // If a caller/test injects per-entity mock overrides without specifying `syncBatchRemote`,
+  // preserve legacy per-entity test harnesses unless `syncBatchRemote` is explicitly provided.
+  if (
+    overrides?.api &&
+    !Object.prototype.hasOwnProperty.call(overrides.api, 'syncBatchRemote') &&
+    Object.keys(overrides.api).some((k) => k !== 'verifyHouseholdPin')
+  ) {
+    mergedApi.syncBatchRemote = undefined;
+  }
   return {
-    api: { ...DEFAULT_API_DEPS, ...(overrides?.api || {}) },
+    api: mergedApi,
     local: { ...DEFAULT_LOCAL_DEPS, ...(overrides?.local || {}) },
     now: overrides?.now || (() => new Date().toISOString()),
     schemaVersion: overrides?.schemaVersion ?? CURRENT_SYNC_SCHEMA_VERSION,
@@ -541,298 +557,571 @@ export async function executeSyncCycle(
   const verified = await api.verifyHouseholdPin(explicitPin || undefined);
   const pin = verified.sessionActive ? '' : explicitPin;
 
-  // 1. Flush pending deletes first
-  const pendingDeletes = await local.getAllPendingDeletesLocal();
-  for (const item of pendingDeletes) {
-    try {
-      if (item.entityType === 'expense') {
-        await api.deleteExpenseRemote(pin, item.id);
-      } else if (item.entityType === 'trip') {
-        await api.deleteTripRemote(pin, item.id);
-      } else if (item.entityType === 'vehicle') {
-        await api.deleteVehicleRemote(pin, item.id);
-      } else if (item.entityType === 'tireSet') {
-        await api.deleteTireSetRemote(pin, item.id);
-      } else if (item.entityType === 'tireEvent') {
-        await api.deleteTireEventRemote(pin, item.id);
-      } else if (item.entityType === 'maintenancePlan') {
-        await api.deleteMaintenancePlanRemote(pin, item.id);
-      } else if (item.entityType === 'vehicleIssue') {
-        await api.deleteVehicleIssueRemote(pin, item.id);
-      } else if (item.entityType === 'checklistTemplate') {
-        await api.deleteChecklistRemote(pin, 'template', item.id);
-      } else if (item.entityType === 'checklistRun') {
-        await api.deleteChecklistRemote(pin, 'run', item.id);
-      } else if (item.entityType === 'attachment') {
-        await api.deleteAttachmentRemote(pin, item.id);
+  // Determine Full vs Incremental Delta pull mode from per-household watermark up front
+  const existingWatermark = await local.getSyncWatermarkLocal(verified.householdId);
+  const { isFullSync, updatedAfter } = resolveSyncPullMode(existingWatermark, {
+    householdId: verified.householdId,
+    forceFull: params.forceFull,
+    schemaVersion,
+  });
+
+  const pullStartedAt = now();
+  let unifiedDeltas: SyncBatchDeltas | null = null;
+  let serverTimes: Array<string | undefined> = [];
+  let usedAtomicBatchSync = false;
+
+  // Try single atomic batch sync (POST /api/sync) first; fall back gracefully on 404/405
+  if (api.syncBatchRemote) {
+    const [
+      pendingDeletes,
+      localVehicles,
+      localTrips,
+      localExpenses,
+      localTireSets,
+      localTireEvents,
+      localPlans,
+      localIssues,
+      localChecklistTemplates,
+      localChecklistRuns,
+    ] = await Promise.all([
+      local.getAllPendingDeletesLocal(),
+      local.getAllVehiclesLocal(),
+      local.getAllTripsLocal(),
+      local.getAllExpensesLocal(),
+      local.getAllTireSetsLocal(),
+      local.getAllTireEventsLocal(),
+      local.getAllMaintenancePlansLocal(),
+      local.getAllVehicleIssuesLocal(),
+      local.getAllChecklistTemplatesLocal(),
+      local.getAllChecklistRunsLocal(),
+    ]);
+
+    const pendingVehicles = localVehicles.filter((v) => v.syncStatus === 'pending');
+    const pendingTrips = localTrips.filter((t) => t.syncStatus === 'pending');
+    const pendingExpenses = localExpenses.filter((e) => e.syncStatus === 'pending');
+    const pendingPlans = localPlans.filter((p) => p.syncStatus === 'pending');
+    const pendingTireSets = localTireSets.filter((s) => s.syncStatus === 'pending');
+    const pendingTireEvents = localTireEvents.filter((ev) => ev.syncStatus === 'pending');
+    const pendingTemplates = localChecklistTemplates.filter((t) => t.syncStatus === 'pending');
+    const pendingRuns = localChecklistRuns.filter((r) => r.syncStatus === 'pending');
+    const pendingIssues = localIssues.filter((i) => i.syncStatus === 'pending');
+
+    const deletesByBucket: Partial<Record<SyncBatchBucketKey | 'attachments', string[]>> = {};
+    const deleteKeyByBucketId = new Map<string, string>();
+    const mapPendingDeleteType = (
+      entityType: string
+    ): SyncBatchBucketKey | 'attachments' | null => {
+      switch (entityType) {
+        case 'vehicle':
+          return 'vehicles';
+        case 'trip':
+          return 'trips';
+        case 'expense':
+          return 'expenses';
+        case 'maintenancePlan':
+          return 'maintenancePlans';
+        case 'tireSet':
+          return 'tireSets';
+        case 'tireEvent':
+          return 'tireEvents';
+        case 'checklistTemplate':
+          return 'checklistTemplates';
+        case 'checklistRun':
+          return 'checklistRuns';
+        case 'vehicleIssue':
+          return 'vehicleIssues';
+        case 'attachment':
+          return 'attachments';
+        default:
+          return null;
       }
-      await local.removePendingDeleteLocal(item.key);
-      hadLocalChanges = true;
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
+    };
+    for (const del of pendingDeletes) {
+      const bucket = mapPendingDeleteType(del.entityType);
+      if (!bucket) continue;
+      if (!deletesByBucket[bucket]) deletesByBucket[bucket] = [];
+      deletesByBucket[bucket]!.push(del.id);
+      deleteKeyByBucketId.set(`${bucket}:${del.id}`, del.key);
+    }
+
+    const totalQueuedMutations =
+      pendingDeletes.length +
+      pendingVehicles.length +
+      pendingTrips.length +
+      pendingExpenses.length +
+      pendingPlans.length +
+      pendingTireSets.length +
+      pendingTireEvents.length +
+      pendingTemplates.length +
+      pendingRuns.length +
+      pendingIssues.length;
+
+    const batchPayload: SyncBatchPayload = {
+      ...(updatedAfter ? { updatedAfter } : {}),
+      includeDeltas: true,
+      ...(totalQueuedMutations > 0
+        ? {
+            changes: {
+              ...(pendingVehicles.length > 0 ? { vehicles: pendingVehicles } : {}),
+              ...(pendingTrips.length > 0 ? { trips: pendingTrips } : {}),
+              ...(pendingExpenses.length > 0 ? { expenses: pendingExpenses } : {}),
+              ...(pendingPlans.length > 0 ? { maintenancePlans: pendingPlans } : {}),
+              ...(pendingTireSets.length > 0 ? { tireSets: pendingTireSets } : {}),
+              ...(pendingTireEvents.length > 0 ? { tireEvents: pendingTireEvents } : {}),
+              ...(pendingTemplates.length > 0 ? { checklistTemplates: pendingTemplates } : {}),
+              ...(pendingRuns.length > 0 ? { checklistRuns: pendingRuns } : {}),
+              ...(pendingIssues.length > 0 ? { vehicleIssues: pendingIssues } : {}),
+            },
+            ...(pendingDeletes.length > 0 ? { deletes: deletesByBucket } : {}),
+          }
+        : {}),
+    };
+
+    // Only attempt single-shot batch when within per-request cap; otherwise fall back to chunked endpoints
+    const maxSingleBucket = Math.max(
+      pendingVehicles.length,
+      pendingTrips.length,
+      pendingExpenses.length,
+      pendingPlans.length,
+      pendingTireSets.length,
+      pendingTireEvents.length,
+      pendingTemplates.length,
+      pendingRuns.length,
+      pendingIssues.length,
+      pendingDeletes.length
+    );
+
+    if (totalQueuedMutations <= 500 && maxSingleBucket <= 200) {
+      try {
+        const batchRes = await api.syncBatchRemote(pin, batchPayload);
+        usedAtomicBatchSync = true;
+        unifiedDeltas = batchRes.deltas;
+        serverTimes = [batchRes.serverTimestamp];
+
+        // Clear acknowledged pending deletes locally
+        for (const [bucket, ids] of Object.entries(batchRes.deleted)) {
+          for (const id of ids || []) {
+            const key = deleteKeyByBucketId.get(`${bucket}:${id}`);
+            if (key) {
+              await local.removePendingDeleteLocal(key);
+              hadLocalChanges = true;
+            }
+          }
+        }
+
+        // Persist synced versions locally so subsequent merges preserve them cleanly
+        const persistSynced = async <T extends { id: string; version?: number }>(
+          pending: T[],
+          syncedIds: string[],
+          versions: Record<string, number>,
+          putBulk: (items: T[]) => Promise<void>
+        ) => {
+          if (syncedIds.length === 0) return;
+          const syncedSet = new Set(syncedIds);
+          const updated = pending
+            .filter((item) => syncedSet.has(item.id))
+            .map((item) => ({
+              ...item,
+              householdId: verified.householdId,
+              version: versions[item.id] ?? item.version ?? 1,
+              syncStatus: 'synced' as const,
+            }));
+          if (updated.length > 0) {
+            await putBulk(updated);
+            hadLocalChanges = true;
+          }
+        };
+
+        await Promise.all([
+          persistSynced(
+            pendingVehicles,
+            batchRes.synced.vehicles,
+            batchRes.updatedVersions.vehicles,
+            local.putVehiclesBulkLocal
+          ),
+          persistSynced(
+            pendingTrips,
+            batchRes.synced.trips,
+            batchRes.updatedVersions.trips,
+            local.putTripsBulkLocal
+          ),
+          persistSynced(
+            pendingExpenses,
+            batchRes.synced.expenses,
+            batchRes.updatedVersions.expenses,
+            local.putExpensesBulkLocal
+          ),
+          persistSynced(
+            pendingPlans,
+            batchRes.synced.maintenancePlans,
+            batchRes.updatedVersions.maintenancePlans,
+            local.putMaintenancePlansBulkLocal
+          ),
+          persistSynced(
+            pendingTireSets,
+            batchRes.synced.tireSets,
+            batchRes.updatedVersions.tireSets,
+            local.putTireSetsBulkLocal
+          ),
+          persistSynced(
+            pendingTireEvents,
+            batchRes.synced.tireEvents,
+            batchRes.updatedVersions.tireEvents,
+            local.putTireEventsBulkLocal
+          ),
+          persistSynced(
+            pendingTemplates,
+            batchRes.synced.checklistTemplates,
+            batchRes.updatedVersions.checklistTemplates,
+            local.putChecklistTemplatesBulkLocal
+          ),
+          persistSynced(
+            pendingRuns,
+            batchRes.synced.checklistRuns,
+            batchRes.updatedVersions.checklistRuns,
+            local.putChecklistRunsBulkLocal
+          ),
+          persistSynced(
+            pendingIssues,
+            batchRes.synced.vehicleIssues,
+            batchRes.updatedVersions.vehicleIssues,
+            local.putVehicleIssuesBulkLocal
+          ),
+        ]);
+
+        // Attach localRecord context to any returned conflicts for ConflictResolutionModal
+        const localRecordLookup = new Map<string, Record<string, unknown>>();
+        for (const v of pendingVehicles)
+          localRecordLookup.set(`vehicle:${v.id}`, v as unknown as Record<string, unknown>);
+        for (const t of pendingTrips)
+          localRecordLookup.set(`trip:${t.id}`, t as unknown as Record<string, unknown>);
+        for (const e of pendingExpenses)
+          localRecordLookup.set(`expense:${e.id}`, e as unknown as Record<string, unknown>);
+        for (const p of pendingPlans)
+          localRecordLookup.set(`maintenancePlan:${p.id}`, p as unknown as Record<string, unknown>);
+        for (const s of pendingTireSets)
+          localRecordLookup.set(`tireSet:${s.id}`, s as unknown as Record<string, unknown>);
+        for (const ev of pendingTireEvents)
+          localRecordLookup.set(`tireEvent:${ev.id}`, ev as unknown as Record<string, unknown>);
+        for (const tpl of pendingTemplates)
+          localRecordLookup.set(
+            `checklistTemplate:${tpl.id}`,
+            tpl as unknown as Record<string, unknown>
+          );
+        for (const run of pendingRuns)
+          localRecordLookup.set(`checklistRun:${run.id}`, run as unknown as Record<string, unknown>);
+        for (const iss of pendingIssues)
+          localRecordLookup.set(
+            `vehicleIssue:${iss.id}`,
+            iss as unknown as Record<string, unknown>
+          );
+
+        for (const c of batchRes.conflicts) {
+          const localRec = localRecordLookup.get(`${c.entityType}:${c.id}`);
+          detectedConflicts.push({
+            ...c,
+            localRecord: localRec || c.localRecord,
+          });
+        }
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          // Endpoint not yet deployed on this environment — fall back seamlessly to per-entity endpoints
+          usedAtomicBatchSync = false;
+        } else {
+          throw err;
+        }
+      }
+    }
+  }
+
+  if (!usedAtomicBatchSync) {
+    // Fallback path: chunked per-entity deletes & upserts
+    const pendingDeletes = await local.getAllPendingDeletesLocal();
+    for (const item of pendingDeletes) {
+      try {
+        if (item.entityType === 'expense') {
+          await api.deleteExpenseRemote(pin, item.id);
+        } else if (item.entityType === 'trip') {
+          await api.deleteTripRemote(pin, item.id);
+        } else if (item.entityType === 'vehicle') {
+          await api.deleteVehicleRemote(pin, item.id);
+        } else if (item.entityType === 'tireSet') {
+          await api.deleteTireSetRemote(pin, item.id);
+        } else if (item.entityType === 'tireEvent') {
+          await api.deleteTireEventRemote(pin, item.id);
+        } else if (item.entityType === 'maintenancePlan') {
+          await api.deleteMaintenancePlanRemote(pin, item.id);
+        } else if (item.entityType === 'vehicleIssue') {
+          await api.deleteVehicleIssueRemote(pin, item.id);
+        } else if (item.entityType === 'checklistTemplate') {
+          await api.deleteChecklistRemote(pin, 'template', item.id);
+        } else if (item.entityType === 'checklistRun') {
+          await api.deleteChecklistRemote(pin, 'run', item.id);
+        } else if (item.entityType === 'attachment') {
+          await api.deleteAttachmentRemote(pin, item.id);
+        }
         await local.removePendingDeleteLocal(item.key);
         hadLocalChanges = true;
-      } else {
-        throw err;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          await local.removePendingDeleteLocal(item.key);
+          hadLocalChanges = true;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const localVehicles = await local.getAllVehiclesLocal();
+    const pendingVehicles = localVehicles.filter((v) => v.syncStatus === 'pending');
+    for (let i = 0; i < pendingVehicles.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingVehicles.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertVehiclesRemote(pin, chunk);
+      const syncedSet = new Set(res.syncedIds);
+      const syncedChunk = chunk
+        .filter((v) => syncedSet.has(v.id))
+        .map((v) => ({
+          ...v,
+          householdId: verified.householdId,
+          version: res.updatedVersions[v.id] ?? v.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedChunk.length > 0) {
+        await local.putVehiclesBulkLocal(syncedChunk);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((v) => v.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
+      }
+    }
+
+    const localTrips = await local.getAllTripsLocal();
+    const pendingTrips = localTrips.filter((t) => t.syncStatus === 'pending');
+    for (let i = 0; i < pendingTrips.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingTrips.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertTripsRemote(pin, chunk);
+      const syncedSet = new Set(res.syncedIds);
+      const syncedChunk = chunk
+        .filter((t) => syncedSet.has(t.id))
+        .map((t) => ({
+          ...t,
+          householdId: verified.householdId,
+          version: res.updatedVersions[t.id] ?? t.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedChunk.length > 0) {
+        await local.putTripsBulkLocal(syncedChunk);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((t) => t.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
+      }
+    }
+
+    const localExpenses = await local.getAllExpensesLocal();
+    const pendingExpenses = localExpenses.filter((e) => e.syncStatus === 'pending');
+    for (let i = 0; i < pendingExpenses.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingExpenses.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertExpensesRemote(pin, chunk);
+      const syncedSet = new Set(res.syncedIds);
+      const syncedChunk = chunk
+        .filter((e) => syncedSet.has(e.id))
+        .map((e) => ({
+          ...e,
+          householdId: verified.householdId,
+          version: res.updatedVersions[e.id] ?? e.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedChunk.length > 0) {
+        await local.putExpensesBulkLocal(syncedChunk);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((e) => e.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
+      }
+    }
+
+    const localTireSets = await local.getAllTireSetsLocal();
+    const pendingTireSets = localTireSets.filter((s) => s.syncStatus === 'pending');
+    for (let i = 0; i < pendingTireSets.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingTireSets.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertTiresRemote(pin, { tireSets: chunk });
+      const syncedSet = new Set(res.syncedSetIds);
+      const syncedChunk = chunk
+        .filter((s) => syncedSet.has(s.id))
+        .map((s) => ({
+          ...s,
+          householdId: verified.householdId,
+          version: res.updatedSetVersions[s.id] ?? s.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedChunk.length > 0) {
+        await local.putTireSetsBulkLocal(syncedChunk);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((s) => s.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
+      }
+    }
+
+    const localTireEvents = await local.getAllTireEventsLocal();
+    const pendingTireEvents = localTireEvents.filter((ev) => ev.syncStatus === 'pending');
+    for (let i = 0; i < pendingTireEvents.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingTireEvents.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertTiresRemote(pin, { tireEvents: chunk });
+      const syncedSet = new Set(res.syncedEventIds);
+      const syncedChunk = chunk
+        .filter((ev) => syncedSet.has(ev.id))
+        .map((ev) => ({
+          ...ev,
+          householdId: verified.householdId,
+          version: res.updatedEventVersions[ev.id] ?? ev.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedChunk.length > 0) {
+        await local.putTireEventsBulkLocal(syncedChunk);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((ev) => ev.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
+      }
+    }
+
+    const localPlans = await local.getAllMaintenancePlansLocal();
+    const pendingPlans = localPlans.filter((p) => p.syncStatus === 'pending');
+    for (let i = 0; i < pendingPlans.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingPlans.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertMaintenancePlansRemote(pin, chunk);
+      const syncedSet = new Set(res.syncedIds);
+      const syncedChunk = chunk
+        .filter((p) => syncedSet.has(p.id))
+        .map((p) => ({
+          ...p,
+          householdId: verified.householdId,
+          version: res.updatedVersions[p.id] ?? p.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedChunk.length > 0) {
+        await local.putMaintenancePlansBulkLocal(syncedChunk);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((p) => p.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
+      }
+    }
+
+    const localIssues = await local.getAllVehicleIssuesLocal();
+    const pendingIssues = localIssues.filter((i) => i.syncStatus === 'pending');
+    for (let i = 0; i < pendingIssues.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingIssues.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertVehicleIssuesRemote(pin, chunk);
+      const syncedSet = new Set(res.syncedIds);
+      const syncedChunk = chunk
+        .filter((item) => syncedSet.has(item.id))
+        .map((item) => ({
+          ...item,
+          householdId: verified.householdId,
+          version: res.updatedVersions[item.id] ?? item.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedChunk.length > 0) {
+        await local.putVehicleIssuesBulkLocal(syncedChunk);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((item) => item.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
+      }
+    }
+
+    const [localChecklistTemplates, localChecklistRuns] = await Promise.all([
+      local.getAllChecklistTemplatesLocal(),
+      local.getAllChecklistRunsLocal(),
+    ]);
+    const pendingChecklistTemplates = localChecklistTemplates.filter(
+      (t) => t.syncStatus === 'pending'
+    );
+    for (let i = 0; i < pendingChecklistTemplates.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingChecklistTemplates.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertChecklistsRemote(pin, { templates: chunk });
+      const syncedTplSet = new Set(res.syncedTemplateIds);
+      const syncedTpls = chunk
+        .filter((t) => syncedTplSet.has(t.id))
+        .map((t) => ({
+          ...t,
+          householdId: verified.householdId,
+          version: res.updatedTemplateVersions[t.id] ?? t.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedTpls.length > 0) {
+        await local.putChecklistTemplatesBulkLocal(syncedTpls);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((t) => t.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
+      }
+    }
+
+    const pendingChecklistRuns = localChecklistRuns.filter((r) => r.syncStatus === 'pending');
+    for (let i = 0; i < pendingChecklistRuns.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = pendingChecklistRuns.slice(i, i + BATCH_CHUNK_SIZE);
+      const res = await api.upsertChecklistsRemote(pin, { runs: chunk });
+      const syncedRunSet = new Set(res.syncedRunIds);
+      const syncedRuns = chunk
+        .filter((r) => syncedRunSet.has(r.id))
+        .map((r) => ({
+          ...r,
+          householdId: verified.householdId,
+          version: res.updatedRunVersions[r.id] ?? r.version ?? 1,
+          syncStatus: 'synced' as const,
+        }));
+      if (syncedRuns.length > 0) {
+        await local.putChecklistRunsBulkLocal(syncedRuns);
+        hadLocalChanges = true;
+      }
+      for (const c of res.conflicts) {
+        const localRec = chunk.find((r) => r.id === c.id);
+        detectedConflicts.push({
+          ...c,
+          localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
+        });
       }
     }
   }
 
-  // 2. Push pending vehicles (50/batch)
-  const localVehicles = await local.getAllVehiclesLocal();
-  const pendingVehicles = localVehicles.filter((v) => v.syncStatus === 'pending');
-  for (let i = 0; i < pendingVehicles.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingVehicles.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertVehiclesRemote(pin, chunk);
-    const syncedSet = new Set(res.syncedIds);
-    const syncedChunk = chunk
-      .filter((v) => syncedSet.has(v.id))
-      .map((v) => ({
-        ...v,
-        householdId: verified.householdId,
-        version: res.updatedVersions[v.id] ?? v.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedChunk.length > 0) {
-      await local.putVehiclesBulkLocal(syncedChunk);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((v) => v.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  // 3. Push pending trips (50/batch)
-  const localTrips = await local.getAllTripsLocal();
-  const pendingTrips = localTrips.filter((t) => t.syncStatus === 'pending');
-  for (let i = 0; i < pendingTrips.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingTrips.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertTripsRemote(pin, chunk);
-    const syncedSet = new Set(res.syncedIds);
-    const syncedChunk = chunk
-      .filter((t) => syncedSet.has(t.id))
-      .map((t) => ({
-        ...t,
-        householdId: verified.householdId,
-        version: res.updatedVersions[t.id] ?? t.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedChunk.length > 0) {
-      await local.putTripsBulkLocal(syncedChunk);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((t) => t.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  // 4. Push pending expenses (50/batch)
-  const localExpenses = await local.getAllExpensesLocal();
-  const pendingExpenses = localExpenses.filter((e) => e.syncStatus === 'pending');
-  for (let i = 0; i < pendingExpenses.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingExpenses.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertExpensesRemote(pin, chunk);
-    const syncedSet = new Set(res.syncedIds);
-    const syncedChunk = chunk
-      .filter((e) => syncedSet.has(e.id))
-      .map((e) => ({
-        ...e,
-        householdId: verified.householdId,
-        version: res.updatedVersions[e.id] ?? e.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedChunk.length > 0) {
-      await local.putExpensesBulkLocal(syncedChunk);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((e) => e.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  // 5. Push pending tire sets & tire events (50/batch)
-  const localTireSets = await local.getAllTireSetsLocal();
-  const pendingTireSets = localTireSets.filter((s) => s.syncStatus === 'pending');
-  for (let i = 0; i < pendingTireSets.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingTireSets.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertTiresRemote(pin, { tireSets: chunk });
-    const syncedSet = new Set(res.syncedSetIds);
-    const syncedChunk = chunk
-      .filter((s) => syncedSet.has(s.id))
-      .map((s) => ({
-        ...s,
-        householdId: verified.householdId,
-        version: res.updatedSetVersions[s.id] ?? s.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedChunk.length > 0) {
-      await local.putTireSetsBulkLocal(syncedChunk);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((s) => s.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  const localTireEvents = await local.getAllTireEventsLocal();
-  const pendingTireEvents = localTireEvents.filter((ev) => ev.syncStatus === 'pending');
-  for (let i = 0; i < pendingTireEvents.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingTireEvents.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertTiresRemote(pin, { tireEvents: chunk });
-    const syncedSet = new Set(res.syncedEventIds);
-    const syncedChunk = chunk
-      .filter((ev) => syncedSet.has(ev.id))
-      .map((ev) => ({
-        ...ev,
-        householdId: verified.householdId,
-        version: res.updatedEventVersions[ev.id] ?? ev.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedChunk.length > 0) {
-      await local.putTireEventsBulkLocal(syncedChunk);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((ev) => ev.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  // 6. Push pending manufacturer maintenance plans (50/batch)
-  const localPlans = await local.getAllMaintenancePlansLocal();
-  const pendingPlans = localPlans.filter((p) => p.syncStatus === 'pending');
-  for (let i = 0; i < pendingPlans.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingPlans.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertMaintenancePlansRemote(pin, chunk);
-    const syncedSet = new Set(res.syncedIds);
-    const syncedChunk = chunk
-      .filter((p) => syncedSet.has(p.id))
-      .map((p) => ({
-        ...p,
-        householdId: verified.householdId,
-        version: res.updatedVersions[p.id] ?? p.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedChunk.length > 0) {
-      await local.putMaintenancePlansBulkLocal(syncedChunk);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((p) => p.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  // 6b. Push pending vehicle & trailer issues (BEFORE attachment blobs upload)
-  const localIssues = await local.getAllVehicleIssuesLocal();
-  const pendingIssues = localIssues.filter((i) => i.syncStatus === 'pending');
-  for (let i = 0; i < pendingIssues.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingIssues.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertVehicleIssuesRemote(pin, chunk);
-    const syncedSet = new Set(res.syncedIds);
-    const syncedChunk = chunk
-      .filter((item) => syncedSet.has(item.id))
-      .map((item) => ({
-        ...item,
-        householdId: verified.householdId,
-        version: res.updatedVersions[item.id] ?? item.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedChunk.length > 0) {
-      await local.putVehicleIssuesBulkLocal(syncedChunk);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((item) => item.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  // 6c. Push pending inspection checklist templates first, then runs (50/batch)
-  const [localChecklistTemplates, localChecklistRuns] = await Promise.all([
-    local.getAllChecklistTemplatesLocal(),
-    local.getAllChecklistRunsLocal(),
-  ]);
-  const pendingChecklistTemplates = localChecklistTemplates.filter(
-    (t) => t.syncStatus === 'pending'
-  );
-  for (let i = 0; i < pendingChecklistTemplates.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingChecklistTemplates.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertChecklistsRemote(pin, { templates: chunk });
-    const syncedTplSet = new Set(res.syncedTemplateIds);
-    const syncedTpls = chunk
-      .filter((t) => syncedTplSet.has(t.id))
-      .map((t) => ({
-        ...t,
-        householdId: verified.householdId,
-        version: res.updatedTemplateVersions[t.id] ?? t.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedTpls.length > 0) {
-      await local.putChecklistTemplatesBulkLocal(syncedTpls);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((t) => t.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  const pendingChecklistRuns = localChecklistRuns.filter((r) => r.syncStatus === 'pending');
-  for (let i = 0; i < pendingChecklistRuns.length; i += BATCH_CHUNK_SIZE) {
-    const chunk = pendingChecklistRuns.slice(i, i + BATCH_CHUNK_SIZE);
-    const res = await api.upsertChecklistsRemote(pin, { runs: chunk });
-    const syncedRunSet = new Set(res.syncedRunIds);
-    const syncedRuns = chunk
-      .filter((r) => syncedRunSet.has(r.id))
-      .map((r) => ({
-        ...r,
-        householdId: verified.householdId,
-        version: res.updatedRunVersions[r.id] ?? r.version ?? 1,
-        syncStatus: 'synced' as const,
-      }));
-    if (syncedRuns.length > 0) {
-      await local.putChecklistRunsBulkLocal(syncedRuns);
-      hadLocalChanges = true;
-    }
-    for (const c of res.conflicts) {
-      const localRec = chunk.find((r) => r.id === c.id);
-      detectedConflicts.push({
-        ...c,
-        localRecord: (localRec as unknown as Record<string, unknown>) || c.localRecord,
-      });
-    }
-  }
-
-  // 7. Upload pending polymorphic attachment blobs (parents now exist on server)
+  // Upload pending polymorphic attachment blobs (parents now exist on server)
+  const uploadedAttachmentsThisCycle: Attachment[] = [];
   const pendingAttBlobs = await local.getAllPendingAttachmentBlobsLocal();
   for (const rec of pendingAttBlobs) {
     try {
@@ -845,11 +1134,13 @@ export async function executeSyncCycle(
         rec.date,
         rec.attachmentId
       );
-      await local.putAttachmentLocal({
+      const normalizedAtt: Attachment = {
         ...uploaded,
         hasLocalBlob: false,
         syncStatus: 'synced',
-      });
+      };
+      await local.putAttachmentLocal(normalizedAtt);
+      uploadedAttachmentsThisCycle.push(normalizedAtt);
       await local.deletePendingAttachmentBlobLocal(rec.attachmentId);
       hadLocalChanges = true;
     } catch (err) {
@@ -862,7 +1153,7 @@ export async function executeSyncCycle(
     }
   }
 
-  // 7b. Upload any legacy receiptBlobs queued from v1
+  // Upload any legacy receiptBlobs queued from v1
   const legacyBlobs = await local.getAllReceiptBlobsLocal();
   if (legacyBlobs.length > 0) {
     const currentExpenses = await local.getAllExpensesLocal();
@@ -883,11 +1174,13 @@ export async function executeSyncCycle(
           linkedExp.date
         );
         if (uploaded.attachment) {
-          await local.putAttachmentLocal({
+          const normalizedAtt: Attachment = {
             ...uploaded.attachment,
             hasLocalBlob: false,
             syncStatus: 'synced',
-          });
+          };
+          await local.putAttachmentLocal(normalizedAtt);
+          uploadedAttachmentsThisCycle.push(normalizedAtt);
         }
         await local.deleteReceiptBlobLocal(rec.expenseId);
         hadLocalChanges = true;
@@ -902,36 +1195,90 @@ export async function executeSyncCycle(
     }
   }
 
-  // 8. Determine Full vs Incremental Delta pull mode from per-household watermark
-  const existingWatermark = await local.getSyncWatermarkLocal(verified.householdId);
-  const { isFullSync, updatedAfter } = resolveSyncPullMode(existingWatermark, {
-    householdId: verified.householdId,
-    forceFull: params.forceFull,
-    schemaVersion,
-  });
+  // If we used the fallback path, pull all 8 entity families in parallel now
+  if (!unifiedDeltas) {
+    const [
+      remoteVehiclesRes,
+      remoteTripsRes,
+      remoteExpensesRes,
+      remoteTiresRes,
+      remotePlansRes,
+      remoteIssuesRes,
+      remoteChecklistsRes,
+      remoteAttachmentsRes,
+    ] = await Promise.all([
+      api.fetchVehiclesRemote(pin, updatedAfter),
+      api.fetchTripsRemote(pin, updatedAfter),
+      api.fetchExpensesRemote(pin, updatedAfter),
+      api.fetchTiresRemote(pin, updatedAfter),
+      api.fetchMaintenancePlansRemote(pin, updatedAfter),
+      api.fetchVehicleIssuesRemote(pin, updatedAfter),
+      api.fetchChecklistsRemote(pin, updatedAfter),
+      api.fetchAttachmentsRemote(pin, updatedAfter ? { updatedAfter } : undefined),
+    ]);
 
-  const pullStartedAt = now();
+    unifiedDeltas = {
+      vehicles: { records: remoteVehiclesRes.records, deletedIds: remoteVehiclesRes.deletedIds },
+      trips: { records: remoteTripsRes.records, deletedIds: remoteTripsRes.deletedIds },
+      expenses: { records: remoteExpensesRes.records, deletedIds: remoteExpensesRes.deletedIds },
+      maintenancePlans: { records: remotePlansRes.records, deletedIds: remotePlansRes.deletedIds },
+      tireSets: { records: remoteTiresRes.tireSets, deletedIds: remoteTiresRes.deletedTireSetIds },
+      tireEvents: {
+        records: remoteTiresRes.tireEvents,
+        deletedIds: remoteTiresRes.deletedTireEventIds,
+      },
+      checklistTemplates: {
+        records: remoteChecklistsRes.templates,
+        deletedIds: remoteChecklistsRes.deletedTemplateIds,
+      },
+      checklistRuns: {
+        records: remoteChecklistsRes.runs,
+        deletedIds: remoteChecklistsRes.deletedRunIds,
+      },
+      vehicleIssues: { records: remoteIssuesRes.records, deletedIds: remoteIssuesRes.deletedIds },
+      attachments: {
+        records: remoteAttachmentsRes.records,
+        deletedIds: remoteAttachmentsRes.deletedIds,
+      },
+    };
+    serverTimes = [
+      remoteVehiclesRes.serverTime,
+      remoteTripsRes.serverTime,
+      remoteExpensesRes.serverTime,
+      remoteTiresRes.serverTime,
+      remotePlansRes.serverTime,
+      remoteIssuesRes.serverTime,
+      remoteChecklistsRes.serverTime,
+      remoteAttachmentsRes.serverTime,
+    ];
+  } else if (uploadedAttachmentsThisCycle.length > 0) {
+    // Ensure newly uploaded R2 attachments are included in full-sync reconciliation set
+    const existingAttIds = new Set(unifiedDeltas.attachments.records.map((a) => a.id));
+    for (const att of uploadedAttachmentsThisCycle) {
+      if (!existingAttIds.has(att.id)) {
+        unifiedDeltas.attachments.records.push(att);
+      }
+    }
+  }
 
-  // Pull all 8 entity families in parallel (no partial-failure swallowing so watermark never skips)
-  const [
-    remoteVehiclesRes,
-    remoteTripsRes,
-    remoteExpensesRes,
-    remoteTiresRes,
-    remotePlansRes,
-    remoteIssuesRes,
-    remoteChecklistsRes,
-    remoteAttachmentsRes,
-  ] = await Promise.all([
-    api.fetchVehiclesRemote(pin, updatedAfter),
-    api.fetchTripsRemote(pin, updatedAfter),
-    api.fetchExpensesRemote(pin, updatedAfter),
-    api.fetchTiresRemote(pin, updatedAfter),
-    api.fetchMaintenancePlansRemote(pin, updatedAfter),
-    api.fetchVehicleIssuesRemote(pin, updatedAfter),
-    api.fetchChecklistsRemote(pin, updatedAfter),
-    api.fetchAttachmentsRemote(pin, updatedAfter ? { updatedAfter } : undefined),
-  ]);
+  const remoteVehiclesRes = unifiedDeltas.vehicles;
+  const remoteTripsRes = unifiedDeltas.trips;
+  const remoteExpensesRes = unifiedDeltas.expenses;
+  const remoteTiresRes = {
+    tireSets: unifiedDeltas.tireSets.records,
+    tireEvents: unifiedDeltas.tireEvents.records,
+    deletedTireSetIds: unifiedDeltas.tireSets.deletedIds,
+    deletedTireEventIds: unifiedDeltas.tireEvents.deletedIds,
+  };
+  const remotePlansRes = unifiedDeltas.maintenancePlans;
+  const remoteIssuesRes = unifiedDeltas.vehicleIssues;
+  const remoteChecklistsRes = {
+    templates: unifiedDeltas.checklistTemplates.records,
+    runs: unifiedDeltas.checklistRuns.records,
+    deletedTemplateIds: unifiedDeltas.checklistTemplates.deletedIds,
+    deletedRunIds: unifiedDeltas.checklistRuns.deletedIds,
+  };
+  const remoteAttachmentsRes = unifiedDeltas.attachments;
 
   const [
     afterVehicles,
@@ -1267,22 +1614,9 @@ export async function executeSyncCycle(
     hadLocalChanges = true;
   }
 
-  // 11. Persist updated per-household watermark (only reached if all 8 pulls succeeded)
+  // 11. Persist updated per-household watermark (only reached if sync succeeded)
   const completedAt = now();
-  const nextWatermark = computeNextWatermark(
-    [
-      remoteVehiclesRes.serverTime,
-      remoteTripsRes.serverTime,
-      remoteExpensesRes.serverTime,
-      remoteTiresRes.serverTime,
-      remotePlansRes.serverTime,
-      remoteIssuesRes.serverTime,
-      remoteChecklistsRes.serverTime,
-      remoteAttachmentsRes.serverTime,
-    ],
-    pullStartedAt,
-    skewBufferMs
-  );
+  const nextWatermark = computeNextWatermark(serverTimes, pullStartedAt, skewBufferMs);
 
   await local.setSyncWatermarkLocal({
     householdId: verified.householdId,

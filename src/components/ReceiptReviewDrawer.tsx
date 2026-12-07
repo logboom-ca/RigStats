@@ -21,10 +21,17 @@ import { IsoDateInput } from './IsoDateInput';
 import { getLocalDateString, getLocalTimeString } from '../utils/telemetry';
 import type { PreparedReceiptFile } from '../utils/receiptMedia';
 import {
+  INSURANCE_SUBCATEGORIES,
+  OPERATING_SUBCATEGORIES,
+  extractPositionsFromText,
+  getDefaultSubCategoryForType,
+  normalizeWheelPositions,
+  resolveNonFuelSubCategory,
+} from '../data/expenseTaxonomy';
+import { MaintenanceTaxonomyPicker } from '../features/expenses/MaintenanceTaxonomyPicker';
+import {
   CURRENCY_CODES,
   FUEL_GRADES,
-  INSURANCE_OPERATING_SUBCATEGORIES,
-  MAINTENANCE_SUBCATEGORIES,
   US_GALLON_TO_LITRES,
   type CurrencyCode,
   type ExpenseDraft,
@@ -32,6 +39,7 @@ import {
   type FuelGrade,
   type ScannedReceiptData,
   type VolumeUnit,
+  type WheelPosition,
 } from '../types';
 
 interface ReceiptReviewDrawerProps {
@@ -87,6 +95,7 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   const [brand, setBrand] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [nextDueOdometer, setNextDueOdometer] = useState<string>('');
+  const [positions, setPositions] = useState<WheelPosition[]>([]);
   const [nextDueDate, setNextDueDate] = useState<string>('');
   const [warrantyExpires, setWarrantyExpires] = useState<string>('');
   const [showIntervalSection, setShowIntervalSection] = useState<boolean>(false);
@@ -147,14 +156,15 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
     setIsFullTank(true);
     setTowing(false);
 
-    if (nextType === 'maintenance') {
-      setSubCategory(extracted?.subCategory || 'Oil Change');
-    } else if (nextType === 'insurance') {
-      setSubCategory(extracted?.subCategory || 'Insurance');
-    } else if (nextType === 'operating') {
-      setSubCategory(extracted?.subCategory || 'Parking/Tolls');
+    if (nextType !== 'fuel') {
+      const resolvedSub = resolveNonFuelSubCategory(nextType, extracted?.subCategory);
+      setSubCategory(resolvedSub);
+      setPositions(
+        nextType === 'maintenance' ? extractPositionsFromText(resolvedSub).positions : []
+      );
     } else {
-      setSubCategory('Oil Change');
+      setSubCategory('');
+      setPositions([]);
     }
 
     setVendor(extracted?.vendor || '');
@@ -225,21 +235,18 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   if (!open) return null;
 
   const handleTypeChange = (nextType: ExpenseType) => {
+    const prevType = type;
     setType(nextType);
-    if (nextType === 'maintenance') {
-      if (!MAINTENANCE_SUBCATEGORIES.includes(subCategory as never)) {
-        setSubCategory('Oil Change');
-      }
-    } else if (nextType === 'insurance') {
-      setSubCategory('Insurance');
-    } else if (nextType === 'operating') {
-      if (
-        !INSURANCE_OPERATING_SUBCATEGORIES.includes(subCategory as never) ||
-        subCategory === 'Insurance'
-      ) {
-        setSubCategory('Parking/Tolls');
-      }
+    setPositions([]);
+    if (prevType === 'fuel' && nextType !== 'fuel') {
+      setLitres('');
+      setPricePerLitre('');
+      setPumpDiscountPerLitre('');
     }
+    if (prevType === 'insurance' && nextType !== 'insurance') {
+      setNextDueDate('');
+    }
+    setSubCategory(nextType === 'fuel' ? '' : getDefaultSubCategoryForType(nextType));
   };
 
   const handleFuelNumberChange = (field: FuelCalcField, raw: string) => {
@@ -367,6 +374,8 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
 
     const trimmedNextDueDate = type === 'maintenance' ? nextDueDate.trim() : '';
     const trimmedWarrantyExpires = type === 'maintenance' ? warrantyExpires.trim() : '';
+    const normalizedPositions =
+      type === 'maintenance' ? normalizeWheelPositions(positions) : [];
 
     const draft: ExpenseDraft = {
       vehicleId,
@@ -402,6 +411,7 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
           }
         : {
             subCategory,
+            ...(normalizedPositions.length > 0 ? { positions: normalizedPositions } : {}),
             ...((type === 'maintenance' || type === 'operating') &&
             Array.isArray(extracted?.lineItems) &&
             extracted.lineItems.length >= 2
@@ -450,8 +460,13 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
     { id: 'operating', label: 'Operating', Icon: Receipt },
   ];
 
-  const subCategories =
-    type === 'maintenance' ? MAINTENANCE_SUBCATEGORIES : INSURANCE_OPERATING_SUBCATEGORIES;
+  const flatSubCategories =
+    type === 'insurance' ? INSURANCE_SUBCATEGORIES : OPERATING_SUBCATEGORIES;
+  const hasLegacyFlatSub =
+    type !== 'maintenance' &&
+    type !== 'fuel' &&
+    Boolean(subCategory) &&
+    !(flatSubCategories as readonly string[]).includes(subCategory);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true">
@@ -845,23 +860,41 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                    Sub-Category
-                  </label>
-                  <select
-                    value={subCategory}
-                    onChange={(e) => setSubCategory(e.target.value)}
-                    className={inputClass}
-                  >
-                    {subCategories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {type === 'maintenance' && (
+                <MaintenanceTaxonomyPicker
+                  subCategory={subCategory}
+                  positions={positions}
+                  onChange={(nextSub, nextPos) => {
+                    setSubCategory(nextSub);
+                    setPositions(nextPos);
+                  }}
+                  inputClass={inputClass}
+                  compact
+                  idPrefix="review-maint"
+                />
+              )}
+              <div className={type === 'maintenance' ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
+                {type !== 'maintenance' && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
+                      Sub-Category
+                    </label>
+                    <select
+                      value={subCategory}
+                      onChange={(e) => setSubCategory(e.target.value)}
+                      className={inputClass}
+                    >
+                      {hasLegacyFlatSub && (
+                        <option value={subCategory}>{subCategory} (Legacy)</option>
+                      )}
+                      {flatSubCategories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">

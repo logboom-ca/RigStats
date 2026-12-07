@@ -9,9 +9,12 @@ import {
   resolveCoordinatesOffline,
 } from '../data/locationCatalog';
 import {
+  INSURANCE_SUBCATEGORIES,
+  OPERATING_SUBCATEGORIES,
+  getMaintenanceFlatSubCategories,
+} from '../data/expenseTaxonomy';
+import {
   FUEL_GRADES,
-  INSURANCE_OPERATING_SUBCATEGORIES,
-  MAINTENANCE_SUBCATEGORIES,
   NORTH_AMERICAN_FUEL_BRANDS,
   type Expense,
   type ExpenseBatchRowPatch,
@@ -1104,7 +1107,9 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
                         list={
                           row.type === 'maintenance'
                             ? 'ledger-sheet-maint-subcats'
-                            : 'ledger-sheet-other-subcats'
+                            : row.type === 'insurance'
+                            ? 'ledger-sheet-insurance-subcats'
+                            : 'ledger-sheet-operating-subcats'
                         }
                         placeholder="Sub-category"
                         data-sheet-row={rowIdx}
@@ -1532,12 +1537,17 @@ export const LedgerSpreadsheetEditor: React.FC<LedgerSpreadsheetEditorProps> = (
         ))}
       </datalist>
       <datalist id="ledger-sheet-maint-subcats">
-        {MAINTENANCE_SUBCATEGORIES.map((s) => (
+        {getMaintenanceFlatSubCategories().map((s) => (
           <option key={s} value={s} />
         ))}
       </datalist>
-      <datalist id="ledger-sheet-other-subcats">
-        {INSURANCE_OPERATING_SUBCATEGORIES.map((s) => (
+      <datalist id="ledger-sheet-insurance-subcats">
+        {INSURANCE_SUBCATEGORIES.map((s) => (
+          <option key={s} value={s} />
+        ))}
+      </datalist>
+      <datalist id="ledger-sheet-operating-subcats">
+        {OPERATING_SUBCATEGORIES.map((s) => (
           <option key={s} value={s} />
         ))}
       </datalist>

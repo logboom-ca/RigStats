@@ -808,3 +808,299 @@ describe('syncEngine — checklist batching & 503 schema-out-of-date handling', 
   });
 });
 
+describe('syncEngine — consolidated POST /api/sync batch flow', () => {
+  it('pushes pending deletes + dirty entities and pulls deltas in a single syncBatchRemote round-trip, then uploads R2 attachments', async () => {
+    const dirtyVehicle = makeVehicle({ id: 'veh-local', syncStatus: 'pending', version: 1 });
+    const dirtyExpense = makeExpense({
+      id: 'exp-local',
+      vehicleId: 'veh-local',
+      syncStatus: 'pending',
+      version: 1,
+    });
+    const pendingAtt: Attachment = {
+      id: 'att-local',
+      entityType: 'expense',
+      entityId: 'exp-local',
+      r2Key: '',
+      fileName: 'receipt.jpg',
+      mimeType: 'image/jpeg',
+      byteSize: 1200,
+      createdAt: '2026-07-01T00:00:00.000Z',
+      syncStatus: 'pending',
+    };
+    const pendingBlob: PendingAttachmentBlob = {
+      attachmentId: 'att-local',
+      entityType: 'expense',
+      entityId: 'exp-local',
+      fileName: 'receipt.jpg',
+      mimeType: 'image/jpeg',
+      blob: new Blob(['jpeg-bytes'], { type: 'image/jpeg' }),
+      createdAt: '2026-07-01T00:00:00.000Z',
+    };
+    const pendingDel: PendingDelete = {
+      key: 'trip:trip-old',
+      entityType: 'trip',
+      id: 'trip-old',
+      createdAt: '2026-07-01T00:00:00.000Z',
+    };
+
+    const { state, local } = createInMemoryLocalDeps({
+      vehicles: new Map([[dirtyVehicle.id, dirtyVehicle]]),
+      expenses: new Map([[dirtyExpense.id, dirtyExpense]]),
+      attachments: new Map([[pendingAtt.id, pendingAtt]]),
+      pendingAttachmentBlobs: new Map([[pendingBlob.attachmentId, pendingBlob]]),
+      pendingDeletes: new Map([[pendingDel.key, pendingDel]]),
+      watermarks: new Map([
+        [
+          'hh-1',
+          {
+            householdId: 'hh-1',
+            lastSyncedAt: '2026-06-01T00:00:00.000Z',
+            dbSchemaVersion: CURRENT_SYNC_SCHEMA_VERSION,
+            updatedAt: '2026-06-01T00:00:00.000Z',
+          },
+        ],
+      ]),
+    });
+
+    const callOrder: string[] = [];
+    const syncBatchRemote = vi.fn(async (_pin, payload) => {
+      callOrder.push('syncBatch');
+      expect(payload.updatedAfter).toBe('2026-06-01T00:00:00.000Z');
+      expect(payload.deletes?.trips).toEqual(['trip-old']);
+      expect(payload.changes?.vehicles).toHaveLength(1);
+      expect(payload.changes?.expenses).toHaveLength(1);
+      return {
+        synced: {
+          vehicles: ['veh-local'],
+          trips: [],
+          expenses: ['exp-local'],
+          maintenancePlans: [],
+          tireSets: [],
+          tireEvents: [],
+          checklistTemplates: [],
+          checklistRuns: [],
+          vehicleIssues: [],
+        },
+        deleted: {
+          vehicles: [],
+          trips: ['trip-old'],
+          expenses: [],
+          maintenancePlans: [],
+          tireSets: [],
+          tireEvents: [],
+          checklistTemplates: [],
+          checklistRuns: [],
+          vehicleIssues: [],
+          attachments: [],
+        },
+        updatedVersions: {
+          vehicles: { 'veh-local': 2 },
+          trips: {},
+          expenses: { 'exp-local': 2 },
+          maintenancePlans: {},
+          tireSets: {},
+          tireEvents: {},
+          checklistTemplates: {},
+          checklistRuns: {},
+          vehicleIssues: {},
+        },
+        conflicts: [],
+        deltas: {
+          vehicles: { records: [makeVehicle({ id: 'veh-remote', name: 'Remote Rig', version: 1 })], deletedIds: [] },
+          trips: { records: [], deletedIds: ['trip-old'] },
+          expenses: { records: [], deletedIds: [] },
+          maintenancePlans: { records: [], deletedIds: [] },
+          tireSets: { records: [], deletedIds: [] },
+          tireEvents: { records: [], deletedIds: [] },
+          checklistTemplates: { records: [], deletedIds: [] },
+          checklistRuns: { records: [], deletedIds: [] },
+          vehicleIssues: { records: [], deletedIds: [] },
+          attachments: { records: [], deletedIds: [] },
+        },
+        serverTimestamp: '2026-07-02T12:00:00.000Z',
+      };
+    });
+
+    const uploadAttachmentRemote = vi.fn(
+      async (
+        _pin,
+        entityType: Attachment['entityType'],
+        entityId: string,
+        _blob: Blob,
+        fileName: string,
+        _date?: string,
+        attachmentId?: string
+      ) => {
+        callOrder.push('uploadAttachment');
+        const id = attachmentId || 'att-local';
+        return {
+          id,
+          entityType,
+          entityId,
+          r2Key: `r2/${id}.jpg`,
+          fileName,
+          mimeType: 'image/jpeg',
+          byteSize: 1200,
+          createdAt: '2026-07-01T00:00:00.000Z',
+          syncStatus: 'synced' as const,
+        };
+      }
+    );
+
+    const api = createMockApiDeps({
+      syncBatchRemote,
+      uploadAttachmentRemote,
+    });
+
+    const result = await executeSyncCycle({}, { api, local });
+
+    expect(syncBatchRemote).toHaveBeenCalledTimes(1);
+    // Per-entity endpoints were NOT called when batch sync succeeded
+    expect(api.upsertVehiclesRemote).not.toHaveBeenCalled();
+    expect(api.upsertExpensesRemote).not.toHaveBeenCalled();
+    expect(api.fetchVehiclesRemote).not.toHaveBeenCalled();
+    expect(api.fetchExpensesRemote).not.toHaveBeenCalled();
+    expect(api.deleteTripRemote).not.toHaveBeenCalled();
+
+    // R2 attachment upload ran right AFTER batch metadata commit
+    expect(callOrder).toEqual(['syncBatch', 'uploadAttachment']);
+    expect(state.pendingDeletes.size).toBe(0);
+    expect(state.vehicles.get('veh-local')?.syncStatus).toBe('synced');
+    expect(state.vehicles.get('veh-local')?.version).toBe(2);
+    expect(state.vehicles.get('veh-remote')?.name).toBe('Remote Rig');
+    expect(state.expenses.get('exp-local')?.syncStatus).toBe('synced');
+    expect(state.attachments.get('att-local')?.r2Key).toBe('r2/att-local.jpg');
+    expect(state.watermarks.get('hh-1')?.lastSyncedAt).toBe(
+      computeNextWatermark(['2026-07-02T12:00:00.000Z'], '2026-07-02T12:00:00.000Z')
+    );
+    expect(result.conflicts).toEqual([]);
+    expect(result.hadLocalChanges).toBe(true);
+    expect(result.snapshot?.vehicles).toHaveLength(2);
+  });
+
+  it('surfaces conflicts returned by syncBatchRemote enriched with localRecord and preserves dirty local edits', async () => {
+    const localExp = makeExpense({
+      id: 'exp-conflict',
+      vendor: 'Local Edit',
+      syncStatus: 'pending',
+      version: 1,
+    });
+    const serverExp = makeExpense({
+      id: 'exp-conflict',
+      vendor: 'Server Edit',
+      syncStatus: 'synced',
+      version: 2,
+    });
+
+    const { state, local } = createInMemoryLocalDeps({
+      expenses: new Map([[localExp.id, localExp]]),
+    });
+
+    const api = createMockApiDeps({
+      syncBatchRemote: vi.fn(async () => ({
+        synced: {
+          vehicles: [],
+          trips: [],
+          expenses: [],
+          maintenancePlans: [],
+          tireSets: [],
+          tireEvents: [],
+          checklistTemplates: [],
+          checklistRuns: [],
+          vehicleIssues: [],
+        },
+        deleted: {
+          vehicles: [],
+          trips: [],
+          expenses: [],
+          maintenancePlans: [],
+          tireSets: [],
+          tireEvents: [],
+          checklistTemplates: [],
+          checklistRuns: [],
+          vehicleIssues: [],
+          attachments: [],
+        },
+        updatedVersions: {
+          vehicles: {},
+          trips: {},
+          expenses: {},
+          maintenancePlans: {},
+          tireSets: {},
+          tireEvents: {},
+          checklistTemplates: {},
+          checklistRuns: {},
+          vehicleIssues: {},
+        },
+        conflicts: [
+          {
+            id: 'exp-conflict',
+            entityType: 'expense' as const,
+            localVersion: 1,
+            serverVersion: 2,
+            localRecord: localExp as unknown as Record<string, unknown>,
+            serverRecord: serverExp as unknown as Record<string, unknown>,
+          },
+        ],
+        deltas: {
+          vehicles: { records: [], deletedIds: [] },
+          trips: { records: [], deletedIds: [] },
+          expenses: { records: [serverExp], deletedIds: [] },
+          maintenancePlans: { records: [], deletedIds: [] },
+          tireSets: { records: [], deletedIds: [] },
+          tireEvents: { records: [], deletedIds: [] },
+          checklistTemplates: { records: [], deletedIds: [] },
+          checklistRuns: { records: [], deletedIds: [] },
+          vehicleIssues: { records: [], deletedIds: [] },
+          attachments: { records: [], deletedIds: [] },
+        },
+        serverTimestamp: '2026-07-03T00:00:00.000Z',
+      })),
+    });
+
+    const result = await executeSyncCycle({}, { api, local });
+
+    expect(result.conflicts).toHaveLength(1);
+    expect(result.conflicts[0].id).toBe('exp-conflict');
+    expect(result.conflicts[0].localRecord).toMatchObject({ vendor: 'Local Edit' });
+    expect(result.conflicts[0].serverRecord).toMatchObject({ vendor: 'Server Edit' });
+    // Local pending record is NOT clobbered by delta pull until user resolves it
+    expect(state.expenses.get('exp-conflict')?.vendor).toBe('Local Edit');
+    expect(state.expenses.get('exp-conflict')?.syncStatus).toBe('pending');
+  });
+
+  it('falls back gracefully to per-entity endpoints when /api/sync returns 404', async () => {
+    const dirtyExp = makeExpense({ id: 'exp-fb', syncStatus: 'pending', version: 1 });
+    const { state, local } = createInMemoryLocalDeps({
+      expenses: new Map([[dirtyExp.id, dirtyExp]]),
+    });
+
+    const api = createMockApiDeps({
+      syncBatchRemote: vi.fn(async () => {
+        throw new ApiError('Not Found', 404);
+      }),
+      upsertExpensesRemote: vi.fn(async () => ({
+        syncedIds: ['exp-fb'],
+        updatedVersions: { 'exp-fb': 2 },
+        conflicts: [],
+      })),
+      fetchExpensesRemote: vi.fn(async () => ({
+        records: [{ ...dirtyExp, syncStatus: 'synced' as const, version: 2 }],
+        deletedIds: [],
+        serverTime: '2026-06-01T12:00:05.000Z',
+      })),
+    });
+
+    const result = await executeSyncCycle({}, { api, local });
+
+    expect(api.syncBatchRemote).toHaveBeenCalledTimes(1);
+    expect(api.upsertExpensesRemote).toHaveBeenCalledTimes(1);
+    expect(api.fetchExpensesRemote).toHaveBeenCalledTimes(1);
+    expect(state.expenses.get('exp-fb')?.syncStatus).toBe('synced');
+    expect(result.hadLocalChanges).toBe(true);
+    expect(result.conflicts).toEqual([]);
+  });
+});
+
+

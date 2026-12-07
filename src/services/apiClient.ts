@@ -845,3 +845,170 @@ export async function fetchReceiptRemote(
   const contentType = res.headers.get('Content-Type') || blob.type || 'application/octet-stream';
   return { blob, contentType };
 }
+
+// --- Atomic Batch Sync (POST /api/sync) ---
+export type SyncBatchBucketKey =
+  | 'vehicles'
+  | 'trips'
+  | 'expenses'
+  | 'maintenancePlans'
+  | 'tireSets'
+  | 'tireEvents'
+  | 'checklistTemplates'
+  | 'checklistRuns'
+  | 'vehicleIssues';
+
+export interface SyncBatchPayload {
+  updatedAfter?: string;
+  includeDeltas?: boolean;
+  changes?: {
+    vehicles?: Vehicle[];
+    trips?: Trip[];
+    expenses?: Expense[];
+    maintenancePlans?: MaintenancePlanItem[];
+    tireSets?: TireSet[];
+    tireEvents?: TireEvent[];
+    checklistTemplates?: ChecklistTemplate[];
+    checklistRuns?: ChecklistRun[];
+    vehicleIssues?: VehicleIssue[];
+  };
+  deletes?: Partial<Record<SyncBatchBucketKey | 'attachments', string[]>>;
+  forceOverwriteIds?: Partial<Record<SyncBatchBucketKey, string[]>>;
+}
+
+export interface SyncBatchDeltas {
+  vehicles: RemoteFetchResult<Vehicle>;
+  trips: RemoteFetchResult<Trip>;
+  expenses: RemoteFetchResult<Expense>;
+  maintenancePlans: RemoteFetchResult<MaintenancePlanItem>;
+  tireSets: RemoteFetchResult<TireSet>;
+  tireEvents: RemoteFetchResult<TireEvent>;
+  checklistTemplates: RemoteFetchResult<ChecklistTemplate>;
+  checklistRuns: RemoteFetchResult<ChecklistRun>;
+  vehicleIssues: RemoteFetchResult<VehicleIssue>;
+  attachments: RemoteFetchResult<Attachment>;
+}
+
+export interface SyncBatchResponse {
+  synced: Record<SyncBatchBucketKey, string[]>;
+  deleted: Record<SyncBatchBucketKey | 'attachments', string[]>;
+  updatedVersions: Record<SyncBatchBucketKey, Record<string, number>>;
+  conflicts: SyncConflict[];
+  deltas: SyncBatchDeltas | null;
+  serverTimestamp: string;
+}
+
+function emptyBucketList(): Record<SyncBatchBucketKey, string[]> {
+  return {
+    vehicles: [],
+    trips: [],
+    expenses: [],
+    maintenancePlans: [],
+    tireSets: [],
+    tireEvents: [],
+    checklistTemplates: [],
+    checklistRuns: [],
+    vehicleIssues: [],
+  };
+}
+
+function emptyVersionMap(): Record<SyncBatchBucketKey, Record<string, number>> {
+  return {
+    vehicles: {},
+    trips: {},
+    expenses: {},
+    maintenancePlans: {},
+    tireSets: {},
+    tireEvents: {},
+    checklistTemplates: {},
+    checklistRuns: {},
+    vehicleIssues: {},
+  };
+}
+
+function normalizeDeltaSlice<T>(raw: unknown): RemoteFetchResult<T> {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    records: Array.isArray(obj.records) ? (obj.records as T[]) : [],
+    deletedIds: Array.isArray(obj.deletedIds) ? (obj.deletedIds as string[]) : [],
+  };
+}
+
+export async function syncBatchRemote(
+  pin: string,
+  payload: SyncBatchPayload
+): Promise<SyncBatchResponse> {
+  const res = await fetch('/api/sync', {
+    method: 'POST',
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload),
+  });
+  const { body, rawText } = await readResponsePayload(res);
+  if (!res.ok && res.status !== 409) {
+    throw buildApiError(res, body, rawText, '/api/sync');
+  }
+
+  const rawSynced =
+    body?.synced && typeof body.synced === 'object'
+      ? (body.synced as Record<string, unknown>)
+      : {};
+  const rawDeleted =
+    body?.deleted && typeof body.deleted === 'object'
+      ? (body.deleted as Record<string, unknown>)
+      : {};
+  const rawVersions =
+    body?.updatedVersions && typeof body.updatedVersions === 'object'
+      ? (body.updatedVersions as Record<string, unknown>)
+      : {};
+
+  const synced = emptyBucketList();
+  const updatedVersions = emptyVersionMap();
+  const deleted: Record<SyncBatchBucketKey | 'attachments', string[]> = {
+    ...emptyBucketList(),
+    attachments: Array.isArray(rawDeleted.attachments)
+      ? (rawDeleted.attachments as string[])
+      : [],
+  };
+
+  for (const key of Object.keys(synced) as SyncBatchBucketKey[]) {
+    if (Array.isArray(rawSynced[key])) synced[key] = rawSynced[key] as string[];
+    if (Array.isArray(rawDeleted[key])) deleted[key] = rawDeleted[key] as string[];
+    if (rawVersions[key] && typeof rawVersions[key] === 'object') {
+      updatedVersions[key] = rawVersions[key] as Record<string, number>;
+    }
+  }
+
+  const rawDeltas =
+    body?.deltas && typeof body.deltas === 'object'
+      ? (body.deltas as Record<string, unknown>)
+      : null;
+
+  const deltas: SyncBatchDeltas | null = rawDeltas
+    ? {
+        vehicles: normalizeDeltaSlice<Vehicle>(rawDeltas.vehicles),
+        trips: normalizeDeltaSlice<Trip>(rawDeltas.trips),
+        expenses: normalizeDeltaSlice<Expense>(rawDeltas.expenses),
+        maintenancePlans: normalizeDeltaSlice<MaintenancePlanItem>(rawDeltas.maintenancePlans),
+        tireSets: normalizeDeltaSlice<TireSet>(rawDeltas.tireSets),
+        tireEvents: normalizeDeltaSlice<TireEvent>(rawDeltas.tireEvents),
+        checklistTemplates: normalizeDeltaSlice<ChecklistTemplate>(rawDeltas.checklistTemplates),
+        checklistRuns: normalizeDeltaSlice<ChecklistRun>(rawDeltas.checklistRuns),
+        vehicleIssues: normalizeDeltaSlice<VehicleIssue>(rawDeltas.vehicleIssues),
+        attachments: normalizeDeltaSlice<Attachment>(rawDeltas.attachments),
+      }
+    : null;
+
+  return {
+    synced,
+    deleted,
+    updatedVersions,
+    conflicts: Array.isArray(body?.conflicts) ? (body.conflicts as SyncConflict[]) : [],
+    deltas,
+    serverTimestamp:
+      typeof body?.serverTimestamp === 'string' && body.serverTimestamp.trim()
+        ? body.serverTimestamp.trim()
+        : new Date().toISOString(),
+  };
+}
+

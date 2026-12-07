@@ -1,5 +1,7 @@
 export type ExpenseType = 'fuel' | 'maintenance' | 'insurance' | 'operating';
 
+export type WheelPosition = 'FL' | 'FR' | 'RL' | 'RR';
+
 export type FuelGrade = 'Regular' | 'Mid' | 'Premium' | 'Diesel';
 
 export type CurrencyCode = 'CAD' | 'USD';
@@ -225,6 +227,7 @@ export interface ExpenseLineItem {
   id: string;
   label: string;
   subCategory?: string;
+  positions?: WheelPosition[];
   amount: number;
   maintenancePlanId?: string;
   notes?: string;
@@ -264,6 +267,7 @@ export interface Expense {
   trailerId?: string; // Linked trailer asset when towing
   // Maintenance / Insurance / Operating
   subCategory?: string;
+  positions?: WheelPosition[]; // Optional axle/corner tags for brake, tire/wheel, and suspension work
   coverageMonths?: number;
   // Maintenance interval & warranty tracking (type === 'maintenance' only)
   nextDueOdometer?: number; // positive integer km

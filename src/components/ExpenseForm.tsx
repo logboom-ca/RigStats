@@ -366,6 +366,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
           type={state.type}
           subCategory={state.subCategory}
           setSubCategory={state.setSubCategory}
+          positions={state.positions}
+          setPositions={state.setPositions}
           currency={state.currency}
           setCurrency={state.setCurrency}
           totalCost={state.totalCost}

@@ -19,6 +19,7 @@ import {
   getMatchedLineItemsForMaintenanceItem,
   type MaintenanceItemMatchedTransaction,
 } from '../../utils/calculations';
+import { formatExpenseSubCategoryDisplay } from '../../data/expenseTaxonomy';
 import type { Expense, MaintenancePlanItem, MaintenancePlanItemStatus } from '../../types';
 
 interface MaintenanceItemHistoryDrawerProps {
@@ -169,7 +170,7 @@ export const MaintenanceItemHistoryDrawer: React.FC<MaintenanceItemHistoryDrawer
                 </span>
               </div>
               <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1">
-                {item.subCategory}
+                {formatExpenseSubCategoryDisplay(item.subCategory).baseLabel || item.subCategory}
                 {status.triggerMode !== 'time_only' && item.intervalKm
                   ? ` · Every ${formatNumber(item.intervalKm)} km`
                   : ''}
@@ -307,6 +308,10 @@ export const MaintenanceItemHistoryDrawer: React.FC<MaintenanceItemHistoryDrawer
                     const displayAmount = matchedLine
                       ? matchedLine.matchedAmount
                       : expense.totalCost;
+                    const expSubDisplay = formatExpenseSubCategoryDisplay(
+                      expense.subCategory,
+                      expense.positions
+                    );
                     return (
                     <li
                       key={expense.id}
@@ -332,15 +337,41 @@ export const MaintenanceItemHistoryDrawer: React.FC<MaintenanceItemHistoryDrawer
                             >
                               {matchKind === 'explicit' ? 'Linked' : 'Matched by keyword'}
                             </span>
+                            {!matchedLine && expSubDisplay.positionBadge && (
+                              <span
+                                title={`Axle / corner position: ${expSubDisplay.positionBadge}`}
+                                className="inline-flex items-center px-1.5 py-0.5 rounded border border-[#C96F43]/40 bg-[#C96F43]/10 text-[#C96F43] font-mono text-[10px] font-semibold"
+                              >
+                                {expSubDisplay.positionBadge}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] mt-1">
-                            {expense.vendor || expense.subCategory || 'Maintenance Service'}
+                            {expense.vendor || expSubDisplay.baseLabel || 'Maintenance Service'}
                           </p>
                           {matchedLine && (
-                            <p className="text-[11px] font-medium text-[#4E5E55] dark:text-[#B5C4BB] mt-0.5">
-                              Line item:{' '}
-                              {matchedLine.lineItems.map((li) => li.label).join(' + ')}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-[#4E5E55] dark:text-[#B5C4BB] mt-0.5">
+                              <span>
+                                Line item:{' '}
+                                {matchedLine.lineItems.map((li) => li.label).join(' + ')}
+                              </span>
+                              {matchedLine.lineItems.map((li) => {
+                                const liDisp = formatExpenseSubCategoryDisplay(
+                                  li.subCategory,
+                                  li.positions
+                                );
+                                if (!liDisp.positionBadge) return null;
+                                return (
+                                  <span
+                                    key={`${li.id}-pos`}
+                                    title={`Axle / corner position: ${liDisp.positionBadge}`}
+                                    className="inline-flex items-center px-1.5 py-0.2 rounded border border-[#C96F43]/40 bg-[#C96F43]/10 text-[#C96F43] font-mono text-[10px] font-semibold"
+                                  >
+                                    {liDisp.positionBadge}
+                                  </span>
+                                );
+                              })}
+                            </div>
                           )}
                           {expense.notes && (
                             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5 whitespace-pre-line">
@@ -357,9 +388,9 @@ export const MaintenanceItemHistoryDrawer: React.FC<MaintenanceItemHistoryDrawer
                               of {formatCurrency(expense.totalCost)} receipt
                             </span>
                           )}
-                          {expense.subCategory && (
+                          {expSubDisplay.baseLabel && (
                             <span className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                              {expense.subCategory}
+                              {expSubDisplay.baseLabel}
                             </span>
                           )}
                         </div>

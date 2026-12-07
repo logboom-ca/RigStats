@@ -26,8 +26,12 @@ import {
   type KnownLocation,
 } from '../../data/locationCatalog';
 import {
-  INSURANCE_OPERATING_SUBCATEGORIES,
-  MAINTENANCE_SUBCATEGORIES,
+  extractPositionsFromText,
+  getDefaultSubCategoryForType,
+  normalizeWheelPositions,
+  resolveNonFuelSubCategory,
+} from '../../data/expenseTaxonomy';
+import {
   NORTH_AMERICAN_FUEL_BRANDS,
   US_GALLON_TO_LITRES,
   isUnresolvedIssueStatus,
@@ -40,6 +44,7 @@ import {
   type FuelGrade,
   type ScannedReceiptData,
   type VolumeUnit,
+  type WheelPosition,
 } from '../../types';
 import type { LineItemDraftRow } from './SplitLineItemsSection';
 
@@ -170,15 +175,21 @@ export function useExpenseFormState({
   const [towing, setTowing] = useState<boolean>(Boolean(initialExpense?.towing));
   const [trailerId, setTrailerId] = useState<string>(initialExpense?.trailerId || '');
   const [isOffRoad, setIsOffRoad] = useState<boolean>(Boolean(initialExpense?.isOffRoad));
-  const [subCategory, setSubCategory] = useState<string>(
-    initialExpense?.subCategory ||
-      defaultSubCategory ||
-      (resolvedInitialType === 'maintenance'
-        ? 'Oil Change'
-        : resolvedInitialType === 'insurance'
-        ? 'Insurance'
-        : 'Parking/Tolls')
-  );
+  const [subCategory, setSubCategory] = useState<string>(() => {
+    if (initialExpense?.subCategory) return initialExpense.subCategory;
+    if (defaultSubCategory) {
+      return resolvedInitialType === 'fuel'
+        ? defaultSubCategory
+        : resolveNonFuelSubCategory(resolvedInitialType, defaultSubCategory);
+    }
+    return getDefaultSubCategoryForType(resolvedInitialType);
+  });
+  const [positions, setPositions] = useState<WheelPosition[]>(() => {
+    if (initialExpense?.type !== 'maintenance') return [];
+    const explicit = normalizeWheelPositions(initialExpense.positions);
+    if (explicit.length > 0) return explicit;
+    return extractPositionsFromText(initialExpense.subCategory).positions;
+  });
   const [selectedPlanIds, setSelectedPlanIds] = useState<string[]>(
     initialExpense?.maintenancePlanIds || preselectedPlanIds || []
   );
@@ -198,14 +209,25 @@ export function useExpenseFormState({
       initialExpense.lineItems &&
       initialExpense.lineItems.length > 0
     ) {
-      return initialExpense.lineItems.map((li, idx) => ({
-        id: li.id || `li-${idx + 1}`,
-        label: li.label || '',
-        subCategory: li.subCategory || initialExpense.subCategory || 'Other',
-        amount: Number.isFinite(li.amount) ? li.amount.toFixed(2) : '',
-        maintenancePlanId: li.maintenancePlanId || '',
-        notes: li.notes || '',
-      }));
+      return initialExpense.lineItems.map((li, idx) => {
+        const sub = li.subCategory || initialExpense.subCategory || getDefaultSubCategoryForType(initialExpense.type);
+        const explicitPos = normalizeWheelPositions(li.positions);
+        const parsedPos =
+          initialExpense.type === 'maintenance'
+            ? explicitPos.length > 0
+              ? explicitPos
+              : extractPositionsFromText(sub).positions
+            : [];
+        return {
+          id: li.id || `li-${idx + 1}`,
+          label: li.label || '',
+          subCategory: sub,
+          positions: parsedPos,
+          amount: Number.isFinite(li.amount) ? li.amount.toFixed(2) : '',
+          maintenancePlanId: li.maintenancePlanId || '',
+          notes: li.notes || '',
+        };
+      });
     }
     return [];
   });
@@ -429,14 +451,11 @@ export function useExpenseFormState({
         }
       } else {
         setIsDraft(false);
-        const resolvedSub =
-          extracted.subCategory ||
-          (nextType === 'maintenance'
-            ? 'Scheduled Service'
-            : nextType === 'insurance'
-            ? 'Insurance'
-            : 'Other');
+        const resolvedSub = resolveNonFuelSubCategory(nextType, extracted.subCategory);
         setSubCategory(resolvedSub);
+        setPositions(
+          nextType === 'maintenance' ? extractPositionsFromText(resolvedSub).positions : []
+        );
 
         if (nextType === 'maintenance') {
           if (extracted.nextDueOdometer) {
@@ -460,14 +479,21 @@ export function useExpenseFormState({
         ) {
           setSplitEnabled(true);
           setLineItems(
-            extracted.lineItems.map((li, idx) => ({
-              id: `li-scan-${Date.now()}-${idx + 1}`,
-              label: li.label,
-              subCategory: li.subCategory || resolvedSub,
-              amount: Number.isFinite(li.amount) ? li.amount.toFixed(2) : '',
-              maintenancePlanId: '',
-              notes: '',
-            }))
+            extracted.lineItems.map((li, idx) => {
+              const liSub = li.subCategory
+                ? resolveNonFuelSubCategory(nextType, li.subCategory)
+                : resolvedSub;
+              return {
+                id: `li-scan-${Date.now()}-${idx + 1}`,
+                label: li.label,
+                subCategory: liSub,
+                positions:
+                  nextType === 'maintenance' ? extractPositionsFromText(liSub).positions : [],
+                amount: Number.isFinite(li.amount) ? li.amount.toFixed(2) : '',
+                maintenancePlanId: '',
+                notes: '',
+              };
+            })
           );
           if (rawTotal !== undefined && rawTotal !== null && rawTotal > 0) {
             setLineItemsAutoSumTotal(false);
@@ -904,45 +930,76 @@ export function useExpenseFormState({
 
   const handleTypeChange = useCallback(
     (nextType: ExpenseType) => {
+      const prevType = type;
       setType(nextType);
-      if (nextType !== 'fuel') {
+
+      // Clear fuel-only fields when leaving fuel
+      if (prevType === 'fuel' && nextType !== 'fuel') {
+        setLitres('');
+        setPricePerLitre('');
+        setPumpDiscountPerLitre('');
+        setShowPumpDiscount(false);
+        setIsDraft(false);
+      } else if (nextType !== 'fuel') {
         setIsDraft(false);
       }
+
+      // Clear insurance coverage & renewal fields when leaving insurance
+      if (prevType === 'insurance' && nextType !== 'insurance') {
+        setCoverageMonths('');
+        setNextDueDate('');
+      }
+
+      // Reset corner positions and split items cleanly on category switch
+      setPositions([]);
       if (nextType === 'fuel' || nextType === 'insurance') {
         setSplitEnabled(false);
       }
-      if (nextType === 'maintenance') {
-        if (!MAINTENANCE_SUBCATEGORIES.includes(subCategory as never)) {
-          setSubCategory('Oil Change');
-        }
-      } else if (nextType === 'insurance') {
-        setSubCategory('Insurance');
-        if (!coverageMonths) setCoverageMonths('12');
-      } else if (nextType === 'operating') {
-        if (
-          !INSURANCE_OPERATING_SUBCATEGORIES.includes(subCategory as never) ||
-          subCategory === 'Insurance'
-        ) {
-          setSubCategory('Parking/Tolls');
+
+      // Reset subCategory to the first valid option for the chosen top-level category
+      if (nextType === 'fuel') {
+        setSubCategory('');
+      } else {
+        setSubCategory(getDefaultSubCategoryForType(nextType));
+        if (nextType === 'insurance' && !coverageMonths) {
+          setCoverageMonths('12');
         }
       }
+
+      // Reset any open split line items to valid sub-categories for the new type
+      if (prevType !== nextType && (nextType === 'maintenance' || nextType === 'operating')) {
+        const nextDefault = getDefaultSubCategoryForType(nextType);
+        setLineItems((prev) =>
+          prev.map((row) => ({
+            ...row,
+            subCategory: nextDefault,
+            positions: [],
+            maintenancePlanId: nextType === 'maintenance' ? row.maintenancePlanId : '',
+          }))
+        );
+      }
     },
-    [subCategory, coverageMonths]
+    [type, coverageMonths]
   );
 
   const createEmptyLineItemRow = useCallback(
-    (defaultSub?: string): LineItemDraftRow => ({
-      id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      label: '',
-      subCategory:
+    (defaultSub?: string): LineItemDraftRow => {
+      const resolvedSub =
         defaultSub ||
         (type === 'maintenance'
-          ? subCategory || 'Scheduled Service'
-          : subCategory || 'Accessories/Upgrades'),
-      amount: '',
-      maintenancePlanId: '',
-      notes: '',
-    }),
+          ? subCategory || getDefaultSubCategoryForType('maintenance')
+          : subCategory || getDefaultSubCategoryForType('operating'));
+      return {
+        id: `li-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        label: '',
+        subCategory: resolvedSub,
+        positions:
+          type === 'maintenance' ? extractPositionsFromText(resolvedSub).positions : [],
+        amount: '',
+        maintenancePlanId: '',
+        notes: '',
+      };
+    },
     [type, subCategory]
   );
 
@@ -1379,8 +1436,11 @@ export function useExpenseFormState({
       parsedNextDueOdo = rawNextOdo;
     }
 
-    const trimmedNextDueDate = type !== 'fuel' ? nextDueDate.trim() : '';
+    const trimmedNextDueDate =
+      type === 'maintenance' || type === 'insurance' ? nextDueDate.trim() : '';
     const trimmedWarrantyExpires = type === 'maintenance' ? warrantyExpires.trim() : '';
+    const normalizedExpensePositions =
+      type === 'maintenance' ? normalizeWheelPositions(positions) : [];
 
     let cleanLineItems: ExpenseLineItem[] | undefined;
     if (splitEnabled && (type === 'maintenance' || type === 'operating')) {
@@ -1405,11 +1465,14 @@ export function useExpenseFormState({
           currency === 'USD'
             ? Number((parsedAmt * parsedFx).toFixed(2))
             : Number(parsedAmt.toFixed(2));
+        const rowPositions =
+          type === 'maintenance' ? normalizeWheelPositions(row.positions) : [];
         built.push({
           id: row.id,
           label: trimmedLabel.slice(0, 120),
           amount: canonicalAmt,
           ...(row.subCategory ? { subCategory: row.subCategory } : {}),
+          ...(rowPositions.length > 0 ? { positions: rowPositions } : {}),
           ...(type === 'maintenance' && row.maintenancePlanId
             ? { maintenancePlanId: row.maintenancePlanId }
             : {}),
@@ -1470,13 +1533,14 @@ export function useExpenseFormState({
           }
         : {
             subCategory,
+            ...(normalizedExpensePositions.length > 0
+              ? { positions: normalizedExpensePositions }
+              : {}),
             ...(type === 'maintenance' && finalPlanIds.length > 0
               ? { maintenancePlanIds: finalPlanIds }
               : {}),
             ...(cleanLineItems ? { lineItems: cleanLineItems } : {}),
-            ...((type === 'insurance' || type === 'operating') &&
-            Number.isFinite(parsedMonths) &&
-            parsedMonths >= 1
+            ...(type === 'insurance' && Number.isFinite(parsedMonths) && parsedMonths >= 1
               ? { coverageMonths: Math.min(60, parsedMonths) }
               : {}),
             ...(type === 'maintenance' && parsedNextDueOdo !== undefined
@@ -1565,6 +1629,7 @@ export function useExpenseFormState({
         setIsDraft(false);
         setSelectedPlanIds([]);
         setSelectedIssueIds([]);
+        setPositions([]);
         setSplitEnabled(false);
         setLineItems([]);
         setLineItemsAutoSumTotal(true);
@@ -1678,6 +1743,8 @@ export function useExpenseFormState({
     setIsOffRoad,
     subCategory,
     setSubCategory,
+    positions,
+    setPositions,
     vehiclePlans,
     selectedPlanIds,
     setSelectedPlanIds,

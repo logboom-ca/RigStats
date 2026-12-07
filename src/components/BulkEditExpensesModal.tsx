@@ -20,10 +20,13 @@ import {
 import { formatCurrency } from '../utils/calculations';
 import { formatCoordinates } from '../utils/telemetry';
 import {
+  INSURANCE_SUBCATEGORIES,
+  OPERATING_SUBCATEGORIES,
+  getMaintenanceFlatSubCategories,
+} from '../data/expenseTaxonomy';
+import {
   CATEGORY_META,
   FUEL_GRADES,
-  INSURANCE_OPERATING_SUBCATEGORIES,
-  MAINTENANCE_SUBCATEGORIES,
   NORTH_AMERICAN_FUEL_BRANDS,
   type Expense,
   type ExpenseBulkEditNotesMode,
@@ -183,12 +186,15 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
   }, [allExpenses]);
 
   const subCategoryOptions = useMemo(() => {
-    if (enableType && expenseType === 'maintenance') return [...MAINTENANCE_SUBCATEGORIES];
-    if (enableType && (expenseType === 'insurance' || expenseType === 'operating')) {
-      return [...INSURANCE_OPERATING_SUBCATEGORIES];
-    }
+    if (enableType && expenseType === 'maintenance') return getMaintenanceFlatSubCategories();
+    if (enableType && expenseType === 'insurance') return [...INSURANCE_SUBCATEGORIES];
+    if (enableType && expenseType === 'operating') return [...OPERATING_SUBCATEGORIES];
     return Array.from(
-      new Set([...MAINTENANCE_SUBCATEGORIES, ...INSURANCE_OPERATING_SUBCATEGORIES])
+      new Set([
+        ...getMaintenanceFlatSubCategories(),
+        ...INSURANCE_SUBCATEGORIES,
+        ...OPERATING_SUBCATEGORIES,
+      ])
     );
   }, [enableType, expenseType]);
 
@@ -921,7 +927,7 @@ export const BulkEditExpensesModal: React.FC<BulkEditExpensesModalProps> = ({
                         type="text"
                         list="bulk-subcat-list"
                         maxLength={60}
-                        placeholder="e.g. Oil Change, Tires (blank clears)"
+                        placeholder="e.g. Brakes · Brake Pads (blank clears)"
                         value={subCategoryValue}
                         onChange={(e) => setSubCategoryValue(e.target.value)}
                         className={`${inputClass} h-10 text-xs`}

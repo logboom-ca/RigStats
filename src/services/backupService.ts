@@ -1,3 +1,4 @@
+import { normalizeWheelPositions } from '../data/expenseTaxonomy';
 import {
   resolveMaintenanceTriggerMode,
   type Attachment,
@@ -379,17 +380,26 @@ export function parseAndNormalizeHouseholdBackup(
         expType !== 'fuel' && Array.isArray(e.lineItems)
           ? e.lineItems
               .filter((li) => li && typeof li.label === 'string' && li.label.trim().length > 0)
-              .map((li, idx) => ({
-                id: li.id || `li-${idx + 1}`,
-                label: li.label.trim().slice(0, 120),
-                amount: Number.isFinite(Number(li.amount)) ? Math.max(0, Number(Number(li.amount).toFixed(2))) : 0,
-                ...(li.subCategory?.trim() ? { subCategory: li.subCategory.trim().slice(0, 60) } : {}),
-                ...(expType === 'maintenance' && li.maintenancePlanId?.trim()
-                  ? { maintenancePlanId: li.maintenancePlanId.trim() }
-                  : {}),
-                ...(li.notes?.trim() ? { notes: li.notes.trim().slice(0, 250) } : {}),
-              }))
+              .map((li, idx) => {
+                const liPositions =
+                  expType === 'maintenance' ? normalizeWheelPositions(li.positions) : [];
+                return {
+                  id: li.id || `li-${idx + 1}`,
+                  label: li.label.trim().slice(0, 120),
+                  amount: Number.isFinite(Number(li.amount))
+                    ? Math.max(0, Number(Number(li.amount).toFixed(2)))
+                    : 0,
+                  ...(li.subCategory?.trim() ? { subCategory: li.subCategory.trim().slice(0, 60) } : {}),
+                  ...(liPositions.length > 0 ? { positions: liPositions } : {}),
+                  ...(expType === 'maintenance' && li.maintenancePlanId?.trim()
+                    ? { maintenancePlanId: li.maintenancePlanId.trim() }
+                    : {}),
+                  ...(li.notes?.trim() ? { notes: li.notes.trim().slice(0, 250) } : {}),
+                };
+              })
           : [];
+      const expensePositions =
+        expType === 'maintenance' ? normalizeWheelPositions(e.positions) : [];
 
       return {
         id: e.id || makeId(),
@@ -400,6 +410,7 @@ export function parseAndNormalizeHouseholdBackup(
         time: e.time,
         type: expType,
         subCategory: e.subCategory,
+        ...(expensePositions.length > 0 ? { positions: expensePositions } : {}),
         odometer: Number(e.odometer) || 0,
         ...(e.odometerEstimated === true || (e.odometerEstimated as unknown) === 1
           ? { odometerEstimated: true }
