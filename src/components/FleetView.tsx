@@ -5,8 +5,11 @@ import {
   Edit3,
   FileText,
   Fuel,
+  Loader2,
   Paperclip,
   Plus,
+  Search,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Truck,
@@ -14,7 +17,19 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { countPopulatedSpecs, getFleetSpecPreviewItems } from '../data/vehicleSpecs';
+import {
+  countPopulatedSpecs,
+  getFleetSpecPreviewItems,
+  parseVehicleSpecs,
+  serializeVehicleSpecs,
+} from '../data/vehicleSpecs';
+import {
+  decodeVinLookup,
+  isValidVin,
+  normalizeVinInput,
+  type DecodedVinSpecs,
+} from '../services/nhtsaClient';
+import { formatApiErrorMessage } from '../services/apiClient';
 import {
   CURRENCY_CODES,
   FUEL_GRADES,
@@ -32,10 +47,12 @@ import {
   calculateTrailerMileage,
   calculateVehicleMileageBreakdown,
   formatNumber,
+  getEffectiveAssetOdometer,
   getLatestOdometer,
   getVehicleInsuranceExpiry,
 } from '../utils/calculations';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
+import { RecallsDrawer } from '../features/fleet/RecallsDrawer';
 
 const ReceiptViewerModal = React.lazy(() =>
   import('./ReceiptViewerModal').then((m) => ({ default: m.ReceiptViewerModal }))
@@ -126,9 +143,13 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
     expenses,
     trips,
     tireEvents,
+    vehicleIssues,
+    profile,
+    driverDisplayName,
     addVehicle,
     editVehicle,
     removeVehicle,
+    addVehicleIssue,
     getEntityAttachments,
     uploadAttachment,
     deleteAttachment,
@@ -138,15 +159,27 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<AssetFormState>(() => emptyAssetForm('vehicle'));
   const [saving, setSaving] = useState(false);
+  const [vinDecoding, setVinDecoding] = useState(false);
+  const [vinDecodeStatus, setVinDecodeStatus] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [pendingDecodedSpecs, setPendingDecodedSpecs] = useState<DecodedVinSpecs | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [viewingEntity, setViewingEntity] = useState<{ title: string; entityId: string } | null>(
     null
   );
   const [specsDrawerVehicleId, setSpecsDrawerVehicleId] = useState<string | null>(null);
+  const [recallsDrawerAssetId, setRecallsDrawerAssetId] = useState<string | null>(null);
 
   const specsDrawerVehicle = useMemo(
     () => (specsDrawerVehicleId ? vehicles.find((v) => v.id === specsDrawerVehicleId) || null : null),
     [vehicles, specsDrawerVehicleId]
+  );
+
+  const recallsDrawerAsset = useMemo(
+    () => (recallsDrawerAssetId ? vehicles.find((v) => v.id === recallsDrawerAssetId) || null : null),
+    [vehicles, recallsDrawerAssetId]
   );
 
   const vehicleBreakdowns = useMemo(() => {
@@ -160,7 +193,7 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
   const trailerSummaries = useMemo(() => {
     const map = new Map<string, ReturnType<typeof calculateTrailerMileage>>();
     for (const tr of trailers) {
-      map.set(tr.id, calculateTrailerMileage(tr.id, trips, expenses, motorizedVehicles));
+      map.set(tr.id, calculateTrailerMileage(tr.id, trips, expenses, motorizedVehicles, tr));
     }
     return map;
   }, [trailers, trips, expenses, motorizedVehicles]);
@@ -176,13 +209,105 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
   const openAdd = (vehicleType: VehicleType) => {
     setEditingId(null);
     setForm(emptyAssetForm(vehicleType));
+    setVinDecodeStatus(null);
+    setPendingDecodedSpecs(null);
     setFormOpen(true);
   };
 
   const openEdit = (asset: Vehicle) => {
     setEditingId(asset.id);
     setForm(vehicleToFormState(asset));
+    setVinDecodeStatus(null);
+    setPendingDecodedSpecs(null);
     setFormOpen(true);
+  };
+
+  const handleDecodeVin = async () => {
+    const cleanVin = normalizeVinInput(form.vin);
+    if (!isValidVin(cleanVin)) {
+      setVinDecodeStatus({
+        kind: 'error',
+        text: 'Enter a valid 17-character VIN (letters and numbers, excluding I, O, and Q).',
+      });
+      return;
+    }
+
+    setVinDecoding(true);
+    setVinDecodeStatus(null);
+    try {
+      const decoded = await decodeVinLookup(cleanVin, profile.householdPin);
+      const filledFields: string[] = [];
+      const currentYearStr = String(new Date().getFullYear());
+
+      setForm((prev) => {
+        const next = { ...prev, vin: cleanVin };
+        // Populate year only if blank or untouched default current year on a new asset
+        if (
+          decoded.year &&
+          (!prev.year.trim() || (!editingId && prev.year === currentYearStr && String(decoded.year) !== currentYearStr))
+        ) {
+          next.year = String(decoded.year);
+          filledFields.push('Year');
+        }
+        if (decoded.make && !prev.make.trim()) {
+          next.make = decoded.make;
+          filledFields.push('Make');
+        }
+        if (decoded.model && !prev.model.trim()) {
+          next.model = decoded.trim ? `${decoded.model} ${decoded.trim}`.trim() : decoded.model;
+          filledFields.push('Model');
+        }
+        if (
+          prev.vehicleType === 'vehicle' &&
+          decoded.fuelTypePrimary &&
+          !editingId &&
+          prev.fuelType === 'Regular' &&
+          /diesel/i.test(decoded.fuelTypePrimary)
+        ) {
+          next.fuelType = 'Diesel';
+          filledFields.push('Fuel Grade');
+        }
+        return next;
+      });
+
+      const engineParts = [
+        decoded.engineDisplacementL ? `${decoded.engineDisplacementL}L` : null,
+        decoded.engineCylinders ? `${decoded.engineCylinders}-cyl` : null,
+        decoded.engineModel || null,
+        decoded.driveType || null,
+        decoded.transmissionStyle || null,
+      ].filter(Boolean);
+
+      if (engineParts.length > 0 || decoded.gvwr) {
+        setPendingDecodedSpecs(decoded);
+        filledFields.push('Engine/Drivetrain Specs');
+      }
+
+      const headline = [decoded.year, decoded.make, decoded.model].filter(Boolean).join(' ');
+      if (filledFields.length > 0) {
+        setVinDecodeStatus({
+          kind: 'success',
+          text: `${headline ? `Decoded ${headline}. ` : ''}Populated empty fields: ${filledFields.join(', ')}.`,
+        });
+      } else if (headline) {
+        setVinDecodeStatus({
+          kind: 'success',
+          text: `Decoded ${headline}. Existing fields were preserved.`,
+        });
+      } else {
+        setVinDecodeStatus({
+          kind: 'error',
+          text: decoded.errorText || 'VIN decoded, but NHTSA returned no vehicle metadata for this serial.',
+        });
+      }
+    } catch (err) {
+      setVinDecodeStatus({
+        kind: 'error',
+        text: formatApiErrorMessage(err, 'Unable to decode VIN right now.'),
+      });
+    } finally {
+      setVinDecoding(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -195,6 +320,49 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
           ? Number(form.fuelTankCapacityLitres)
           : undefined;
       const priceNum = form.purchasePrice.trim() ? Number(form.purchasePrice) : undefined;
+      // Merge decoded engine/drivetrain specs without overwriting existing user-entered specs
+      const existingAsset = editingId ? vehicles.find((v) => v.id === editingId) : undefined;
+      let mergedSpecsJson = existingAsset?.specsJson;
+      if (pendingDecodedSpecs) {
+        const specsData = parseVehicleSpecs(existingAsset?.specsJson);
+        const addCustomIfMissing = (id: string, label: string, value: string | null) => {
+          if (!value) return;
+          const exists = specsData.customSpecs.some(
+            (c) => c.id === id || c.label.toLowerCase() === label.toLowerCase()
+          );
+          if (!exists) {
+            specsData.customSpecs.push({
+              id,
+              label,
+              value,
+              category: 'Engine & Drivetrain (VIN)',
+            });
+          }
+        };
+        const engineSummary = [
+          pendingDecodedSpecs.engineDisplacementL
+            ? `${pendingDecodedSpecs.engineDisplacementL}L`
+            : null,
+          pendingDecodedSpecs.engineCylinders
+            ? `${pendingDecodedSpecs.engineCylinders}-Cyl`
+            : null,
+          pendingDecodedSpecs.engineModel || null,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        addCustomIfMissing('vin-engine', 'Engine', engineSummary || null);
+        addCustomIfMissing('vin-drivetrain', 'Drivetrain', pendingDecodedSpecs.driveType);
+        addCustomIfMissing(
+          'vin-transmission',
+          'Transmission',
+          pendingDecodedSpecs.transmissionStyle
+        );
+        if (form.vehicleType === 'trailer' && pendingDecodedSpecs.gvwr && !specsData.fields.gvwrDryWeight) {
+          specsData.fields.gvwrDryWeight = pendingDecodedSpecs.gvwr;
+        }
+        mergedSpecsJson = serializeVehicleSpecs(specsData);
+      }
+
       const draft: VehicleDraft = {
         vehicleType: form.vehicleType,
         trailerType: form.vehicleType === 'trailer' ? form.trailerType : undefined,
@@ -217,6 +385,7 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
         purchaseDealer: form.purchaseDealer.trim() || undefined,
         vin: form.vin.trim().toUpperCase() || undefined,
         licensePlate: form.licensePlate.trim().toUpperCase() || undefined,
+        ...(mergedSpecsJson ? { specsJson: mergedSpecsJson } : {}),
         isActive: form.isActive,
       };
 
@@ -227,6 +396,8 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
       }
       setFormOpen(false);
       setEditingId(null);
+      setPendingDecodedSpecs(null);
+      setVinDecodeStatus(null);
     } finally {
       setSaving(false);
     }
@@ -536,18 +707,50 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
               />
             </label>
 
-            <label className="block sm:col-span-2">
+            <div className="block sm:col-span-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
                 VIN / Serial
               </span>
-              <input
-                type="text"
-                placeholder="Optional"
-                value={form.vin}
-                onChange={(e) => setForm((f) => ({ ...f, vin: e.target.value }))}
-                className="mt-1 w-full h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono uppercase"
-              />
-            </label>
+              <div className="mt-1 flex items-center gap-2">
+                <input
+                  type="text"
+                  aria-label="VIN or Serial Number"
+                  placeholder="17-character VIN (Optional)"
+                  maxLength={24}
+                  value={form.vin}
+                  onChange={(e) => {
+                    setForm((f) => ({ ...f, vin: e.target.value }));
+                    if (vinDecodeStatus) setVinDecodeStatus(null);
+                  }}
+                  className="flex-1 min-w-0 h-11 px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-sm font-mono uppercase"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleDecodeVin()}
+                  disabled={vinDecoding || normalizeVinInput(form.vin).length < 17}
+                  className="min-h-[44px] px-3.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#181A18] hover:border-[#87968D] disabled:opacity-45 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  {vinDecoding ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#87968D]" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5 text-[#87968D]" />
+                  )}
+                  Decode VIN
+                </button>
+              </div>
+              {vinDecodeStatus && (
+                <p
+                  role={vinDecodeStatus.kind === 'error' ? 'alert' : 'status'}
+                  className={`mt-1.5 text-[11px] ${
+                    vinDecodeStatus.kind === 'error'
+                      ? 'text-[#C96F43] font-medium'
+                      : 'text-[#4E5E55] dark:text-[#A7C1B2]'
+                  }`}
+                >
+                  {vinDecodeStatus.text}
+                </p>
+              )}
+            </div>
 
             <label className="block">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
@@ -804,6 +1007,20 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
 
                 {renderSpecStrip(v)}
 
+                <div className="pt-2.5 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                    Transport Canada &amp; NHTSA Safety Recalls
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRecallsDrawerAssetId(v.id)}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/60 dark:bg-[#181A18] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5 text-[#C96F43]" />
+                    Check Recalls
+                  </button>
+                </div>
+
                 {renderAttachmentStrip(v, atts)}
 
                 {confirmDeleteId === v.id && (
@@ -996,6 +1213,20 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
 
                   {renderSpecStrip(tr)}
 
+                  <div className="pt-2.5 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                      Transport Canada &amp; NHTSA Safety Recalls
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setRecallsDrawerAssetId(tr.id)}
+                      className="min-h-[34px] px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/60 dark:bg-[#181A18] hover:border-[#C96F43] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5 text-[#C96F43]" />
+                      Check Recalls
+                    </button>
+                  </div>
+
                   {renderAttachmentStrip(tr, atts)}
 
                   {confirmDeleteId === tr.id && (
@@ -1074,6 +1305,24 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
             </React.Suspense>
           </div>
         </div>
+      )}
+
+      {recallsDrawerAsset && (
+        <RecallsDrawer
+          asset={recallsDrawerAsset}
+          latestOdometer={getEffectiveAssetOdometer(
+            recallsDrawerAsset,
+            trips,
+            expenses,
+            motorizedVehicles,
+            tireEvents
+          )}
+          householdPin={profile.householdPin}
+          driverDisplayName={driverDisplayName}
+          existingIssues={vehicleIssues}
+          onLogIssue={addVehicleIssue}
+          onClose={() => setRecallsDrawerAssetId(null)}
+        />
       )}
     </div>
   );

@@ -24,6 +24,7 @@ import {
   formatCurrency,
   formatNumber,
   getEffectiveAssetOdometer,
+  getTrailerOdometerAtDate,
   getUnlinkedServiceRotationsForVehicle,
   isServiceSyncedRotationEventId,
 } from '../utils/calculations';
@@ -163,16 +164,31 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     [vehicleTireSets]
   );
 
+  const trailerTireContext = useMemo(
+    () =>
+      isTrailerActive && activeVehicle
+        ? { trailer: activeVehicle, trips, vehicles: motorizedVehicles }
+        : undefined,
+    [isTrailerActive, activeVehicle, trips, motorizedVehicles]
+  );
+
   const statsBySetId = useMemo(() => {
     const map = new Map<string, ReturnType<typeof calculateTireSetStats>>();
     for (const set of vehicleTireSets) {
       map.set(
         set.id,
-        calculateTireSetStats(set, tireEvents, latestOdo, expenses, maintenancePlans)
+        calculateTireSetStats(
+          set,
+          tireEvents,
+          latestOdo,
+          expenses,
+          maintenancePlans,
+          trailerTireContext
+        )
       );
     }
     return map;
-  }, [vehicleTireSets, tireEvents, latestOdo, expenses, maintenancePlans]);
+  }, [vehicleTireSets, tireEvents, latestOdo, expenses, maintenancePlans, trailerTireContext]);
 
   const tireSetById = useMemo(() => new Map(tireSets.map((s) => [s.id, s])), [tireSets]);
 
@@ -274,9 +290,19 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
     setSetWarrantyKm('');
     setSetRotationIntervalKm(presetSeason === 'winter' ? '8000' : '10000');
     setSetInitialTread('');
-    setSetInstalledDate(defaultMounted ? getLocalDateString() : '');
-    setSetInstalledTime(defaultMounted ? getLocalTimeString() : '');
-    setSetInstalledOdometer(defaultMounted && latestOdo > 0 ? String(latestOdo) : '');
+    const today = getLocalDateString();
+    const nowTime = getLocalTimeString();
+    const initialSuggestedOdo =
+      defaultMounted && isTrailerActive && activeVehicle
+        ? getTrailerOdometerAtDate(activeVehicle, today, trips, expenses, nowTime, motorizedVehicles)
+        : latestOdo;
+    setSetInstalledDate(defaultMounted ? today : '');
+    setSetInstalledTime(defaultMounted ? nowTime : '');
+    setSetInstalledOdometer(
+      defaultMounted && (initialSuggestedOdo > 0 || isTrailerActive)
+        ? String(initialSuggestedOdo)
+        : ''
+    );
     setSetStatus(defaultMounted ? 'mounted' : 'stored');
     setSetNotes('');
     setSetError(null);
@@ -877,7 +903,11 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
 
                     <div>
                       <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                        {isMounted ? 'Current Stint' : 'Seasons Used'}
+                        {isMounted
+                          ? stats.isTrailerDateScoped
+                            ? 'Towed Since Mount'
+                            : 'Current Stint'
+                          : 'Seasons Used'}
                       </span>
                       <span className="text-sm sm:text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
                         {isMounted
@@ -886,7 +916,9 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                       </span>
                       <span className="block text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
                         {isMounted
-                          ? `${stats.mountCount} ${stats.mountCount === 1 ? 'install' : 'installs'}`
+                          ? stats.isTrailerDateScoped && stats.activeMountDate
+                            ? `Since ${stats.activeMountDate}`
+                            : `${stats.mountCount} ${stats.mountCount === 1 ? 'install' : 'installs'}`
                           : 'Stored off-vehicle'}
                       </span>
                     </div>
@@ -909,6 +941,74 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                       </span>
                     </div>
                   </div>
+
+                  {/* Tread Wear Projection */}
+                  {(() => {
+                    const wp = stats.wearProjection;
+                    if (!wp) return null;
+                    const barColor =
+                      wp.status === 'replace'
+                        ? 'bg-[#B8432E]'
+                        : wp.status === 'low'
+                        ? 'bg-[#C96F43]'
+                        : 'bg-[#87968D]';
+                    const textColor =
+                      wp.status === 'replace'
+                        ? 'text-[#B8432E] dark:text-[#F07E68]'
+                        : wp.status === 'low'
+                        ? 'text-[#C96F43]'
+                        : 'text-[#4E5E55] dark:text-[#B5C4BB]';
+
+                    if (wp.currentValue === null) {
+                      return (
+                        <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                          Log tread depth checks (2+ readings ≥ 1,000 km apart) to project usable
+                          life &amp; remaining km.
+                        </p>
+                      );
+                    }
+
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                          <span className="font-sans text-[#555B55] dark:text-[#9FA6A0]">
+                            Usable Tread Life (min {wp.minThreshold} mm)
+                          </span>
+                          <span className={`font-semibold ${textColor}`}>
+                            {wp.status === 'replace'
+                              ? 'Replace Now (0%)'
+                              : wp.status === 'low'
+                              ? `Low · ${wp.usableLifeRemainingPct ?? 0}% left`
+                              : `${wp.usableLifeRemainingPct ?? 0}% left`}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-[#E3DED4] dark:bg-[#181A18] overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${barColor}`}
+                            style={{ width: `${wp.usableLifeRemainingPct ?? 0}%` }}
+                          />
+                        </div>
+                        <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                          {wp.hasEnoughData && wp.projectedRemainingKm !== null ? (
+                            <>
+                              ~{formatNumber(wp.projectedRemainingKm)} km remaining
+                              {wp.wearRatePer10kKm !== null
+                                ? ` · ${wp.wearRatePer10kKm} mm / 10k km`
+                                : ''}
+                            </>
+                          ) : wp.hasEnoughData && wp.wearRatePer10kKm === 0 ? (
+                            <>
+                              Minimal measurable wear across {formatNumber(wp.spanKm)} km
+                            </>
+                          ) : (
+                            <span className="font-sans">
+                              Log another tread check ≥ 1,000 km later to project remaining km
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    );
+                  })()}
 
                   {/* Rotation Interval Progress (Mounted Sets) */}
                   {isMounted && (
@@ -1479,24 +1579,51 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                     <button
                       type="button"
                       onClick={() => {
-                        setSetInstalledDate(getLocalDateString());
-                        setSetInstalledTime(getLocalTimeString());
-                        if (latestOdo > 0) setSetInstalledOdometer(String(latestOdo));
+                        const today = getLocalDateString();
+                        const nowTime = getLocalTimeString();
+                        setSetInstalledDate(today);
+                        setSetInstalledTime(nowTime);
+                        if (isTrailerActive && activeVehicle) {
+                          const computed = getTrailerOdometerAtDate(
+                            activeVehicle,
+                            today,
+                            trips,
+                            expenses,
+                            nowTime,
+                            motorizedVehicles
+                          );
+                          setSetInstalledOdometer(String(computed));
+                        } else if (latestOdo > 0) {
+                          setSetInstalledOdometer(String(latestOdo));
+                        }
                       }}
                       className="text-[11px] font-medium text-[#C96F43] hover:underline"
                     >
-                      Fill Now &amp; Latest Odo
+                      {isTrailerActive ? 'Fill Now & Towed Odo' : 'Fill Now & Latest Odo'}
                     </button>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div>
                       <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                        Installed Date
+                        {isTrailerActive ? 'Mounted Date' : 'Installed Date'}
                       </label>
                       <IsoDateInput
                         ariaLabel="Tire Set Installed Date"
                         value={setInstalledDate}
-                        onChange={setSetInstalledDate}
+                        onChange={(nextDate) => {
+                          setSetInstalledDate(nextDate);
+                          if (isTrailerActive && activeVehicle && nextDate) {
+                            const suggested = getTrailerOdometerAtDate(
+                              activeVehicle,
+                              nextDate,
+                              trips,
+                              expenses,
+                              setInstalledTime || undefined,
+                              motorizedVehicles
+                            );
+                            setSetInstalledOdometer(String(suggested));
+                          }
+                        }}
                         className={inputClass}
                       />
                     </div>
@@ -1513,7 +1640,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                     </div>
                     <div>
                       <label className="block text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                        Installed Odometer (km)
+                        {isTrailerActive ? 'Towed Odo at Mount (km)' : 'Installed Odometer (km)'}
                       </label>
                       <input
                         type="number"
@@ -1527,7 +1654,9 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
                     </div>
                   </div>
                   <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                    Editing the installed odometer immediately recalculates current stint and lifetime tire mileage.
+                    {isTrailerActive
+                      ? 'Trailer tire mileage is computed chronologically from towed trips and standalone towing legs on or after the Mounted Date.'
+                      : 'Editing the installed odometer immediately recalculates current stint and lifetime tire mileage.'}
                   </p>
                 </div>
 

@@ -755,9 +755,24 @@ export interface TireSetComputedStats {
   lastRotationDate?: string | null;
   lastRotationSource?: 'tire_event' | 'service_expense' | null;
   activeMountOdometer?: number | null;
+  activeMountDate?: string | null;
+  isTrailerDateScoped?: boolean;
   latestTreadAvgMm: number | null;
   latestTreadMinMm: number | null;
   wearRateMmPer10kKm: number | null;
+  wearProjection?: {
+    unit: 'mm' | '32nds' | '%';
+    startingValue: number;
+    minThreshold: number;
+    currentValue: number | null;
+    usableLifeRemainingPct: number | null;
+    wearRatePer10kKm: number | null;
+    projectedRemainingKm: number | null;
+    status: 'ok' | 'low' | 'replace';
+    hasEnoughData: boolean;
+    spanKm: number;
+    readingCount: number;
+  };
   remainingWarrantyKm: number | null;
   mountCount: number;
 }

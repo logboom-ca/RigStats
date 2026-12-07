@@ -4,8 +4,18 @@ import type {
   TireEvent,
   TireSet,
   TireSetComputedStats,
+  Trip,
+  Vehicle,
 } from '../types';
 import { compareExpensesAsc, compareTireEventsAsc } from './shared';
+import { getTrailerDistanceBetweenDates } from './trips';
+import { calculateWearProjection, type WearReading } from './wear';
+
+export interface TrailerTireMileageContext {
+  trailer: Vehicle;
+  trips: Trip[];
+  vehicles?: Vehicle[];
+}
 
 export const TIRE_ROTATION_KEYWORD_RE =
   /tire\s*rotat|rotate\s*(?:the\s*)?tire|rotat(?:e|ed|ing|ion)\s*(?:&|and)?\s*(?:torque|balance|tires?|wheels?)|wheel\s*rotat/i;
@@ -198,19 +208,25 @@ export function getUnlinkedServiceRotationsForVehicle(
 
 /**
  * Computes lifetime km driven, current mounted stint km, rotation interval tracking,
- * and corner tread wear summary for a seasonal tire set.
- * Honors editable `tireSet.installedOdometer` / `installedDate` / `installedTime`
- * when no mount events exist or when the current mount baseline is edited directly,
- * and incorporates matched tire-rotation maintenance expenses occurring at or after
- * the active mount baseline.
+ * and wear projection for a tire set.
+ * - For motorized vehicles: uses odometer stint diffs and honors editable `installedOdometer`.
+ * - For trailers (when `trailerContext` is provided): computes stint & lifetime mileage strictly
+ *   from date-ordered towing legs (`getTrailerDistanceBetweenDates`) within each mounted window.
+ * - Wires tread-depth readings into the shared wear projection engine (`calculateWearProjection`).
  */
 export function calculateTireSetStats(
   tireSet: TireSet,
   allTireEvents: TireEvent[],
   latestVehicleOdometer: number,
   expenses: Expense[] = [],
-  maintenancePlans: MaintenancePlanItem[] = []
+  maintenancePlans: MaintenancePlanItem[] = [],
+  trailerContext?: TrailerTireMileageContext
 ): TireSetComputedStats {
+  const isTrailerDateScoped = trailerContext?.trailer?.vehicleType === 'trailer';
+  const trailer = trailerContext?.trailer;
+  const trips = trailerContext?.trips || [];
+  const fleetVehicles = trailerContext?.vehicles || [];
+
   const events = allTireEvents
     .filter((ev) => ev.tireSetId === tireSet.id)
     .sort(compareTireEventsAsc);
@@ -225,9 +241,60 @@ export function calculateTireSetStats(
 
   let latestTreadAvgMm: number | null = null;
   let latestTreadMinMm: number | null = null;
-  let earliestTreadAvgMm: number | null = tireSet.initialTreadDepthMm ?? null;
+  const wearReadings: WearReading[] = [];
+
+  // Track baseline mount point so initialTreadDepthMm can serve as reading #1 when no mount event has tread depth
+  let firstBaselineDate: string | null = tireSet.installedDate || null;
+  let firstBaselineSetKm = 0;
+  let hasMountBaselineTread = false;
+
+  const computeTrailerSpan = (startDate: string, endDate?: string | null): number => {
+    if (!trailer || !startDate) return 0;
+    return getTrailerDistanceBetweenDates(
+      trailer,
+      startDate,
+      endDate,
+      trips,
+      expenses,
+      fleetVehicles
+    );
+  };
 
   for (const ev of events) {
+    if (ev.eventType === 'mount') {
+      activeMountOdo = ev.odometer;
+      activeMountDate = ev.date || null;
+      lastMountEvent = ev;
+      mountCount += 1;
+      if (!firstBaselineDate && ev.date) {
+        firstBaselineDate = ev.date;
+      }
+      if (ev.rotationPattern) {
+        lastRotationEvent = ev;
+      }
+    } else if (ev.eventType === 'rotate') {
+      lastRotationEvent = ev;
+    }
+
+    // Compute cumulative km driven on THIS tire set as of this event (for accurate wear rate across swaps)
+    let stintKmAtEvent = 0;
+    if (isTrailerDateScoped) {
+      const stintStart = activeMountDate || tireSet.installedDate || null;
+      if (stintStart && ev.date && ev.date >= stintStart) {
+        stintKmAtEvent = computeTrailerSpan(stintStart, ev.date);
+      }
+    } else if (activeMountOdo !== null && ev.odometer >= activeMountOdo) {
+      stintKmAtEvent = ev.odometer - activeMountOdo;
+    } else if (
+      activeMountOdo === null &&
+      typeof tireSet.installedOdometer === 'number' &&
+      ev.odometer >= tireSet.installedOdometer
+    ) {
+      stintKmAtEvent = ev.odometer - tireSet.installedOdometer;
+    }
+
+    const cumulativeSetKmAtEvent = Math.round(totalKm + stintKmAtEvent);
+
     const corners = [ev.treadDepthFL, ev.treadDepthFR, ev.treadDepthRL, ev.treadDepthRR].filter(
       (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
     );
@@ -236,24 +303,26 @@ export function calculateTireSetStats(
       const min = Math.min(...corners);
       latestTreadAvgMm = Number(avg.toFixed(1));
       latestTreadMinMm = Number(min.toFixed(1));
-      if (earliestTreadAvgMm === null) {
-        earliestTreadAvgMm = latestTreadAvgMm;
+      if (cumulativeSetKmAtEvent === 0) {
+        hasMountBaselineTread = true;
       }
+      wearReadings.push({
+        date: ev.date,
+        odometer: cumulativeSetKmAtEvent,
+        value: Number(avg.toFixed(2)),
+      });
     }
 
-    if (ev.eventType === 'mount') {
-      activeMountOdo = ev.odometer;
-      activeMountDate = ev.date || null;
-      lastMountEvent = ev;
-      mountCount += 1;
-      if (ev.rotationPattern) {
-        lastRotationEvent = ev;
-      }
-    } else if (ev.eventType === 'rotate') {
-      lastRotationEvent = ev;
-    } else if (ev.eventType === 'remove') {
+    if (ev.eventType === 'remove') {
       lastRemoveEvent = ev;
-      if (activeMountOdo !== null && ev.odometer >= activeMountOdo) {
+      if (isTrailerDateScoped) {
+        const stintStart = activeMountDate || tireSet.installedDate || null;
+        if (stintStart && ev.date && ev.date >= stintStart) {
+          totalKm += computeTrailerSpan(stintStart, ev.date);
+        } else if (activeMountOdo !== null && ev.odometer >= activeMountOdo) {
+          totalKm += ev.odometer - activeMountOdo;
+        }
+      } else if (activeMountOdo !== null && ev.odometer >= activeMountOdo) {
         totalKm += ev.odometer - activeMountOdo;
       } else if (
         activeMountOdo === null &&
@@ -268,27 +337,66 @@ export function calculateTireSetStats(
   }
 
   // Honor editable installedOdometer / installedDate on currently mounted sets
-  if (tireSet.status === 'mounted' && typeof tireSet.installedOdometer === 'number') {
-    if (activeMountOdo === null) {
-      activeMountOdo = tireSet.installedOdometer;
-      activeMountDate = tireSet.installedDate || null;
-      mountCount = Math.max(1, mountCount);
-    } else if (lastMountEvent && lastMountEvent.odometer !== tireSet.installedOdometer) {
-      activeMountOdo = tireSet.installedOdometer;
-      activeMountDate = tireSet.installedDate || lastMountEvent.date || null;
+  if (tireSet.status === 'mounted') {
+    if (isTrailerDateScoped) {
+      // For trailers, installedDate (when explicitly edited) takes precedence over an older mount event date
+      if (tireSet.installedDate) {
+        if (!activeMountDate || (lastMountEvent && lastMountEvent.date !== tireSet.installedDate)) {
+          activeMountDate = tireSet.installedDate;
+          mountCount = Math.max(1, mountCount);
+        }
+      }
+      if (typeof tireSet.installedOdometer === 'number') {
+        if (activeMountOdo === null || (lastMountEvent && lastMountEvent.odometer !== tireSet.installedOdometer)) {
+          activeMountOdo = tireSet.installedOdometer;
+        }
+      }
+    } else if (typeof tireSet.installedOdometer === 'number') {
+      if (activeMountOdo === null) {
+        activeMountOdo = tireSet.installedOdometer;
+        activeMountDate = tireSet.installedDate || null;
+        mountCount = Math.max(1, mountCount);
+      } else if (lastMountEvent && lastMountEvent.odometer !== tireSet.installedOdometer) {
+        activeMountOdo = tireSet.installedOdometer;
+        activeMountDate = tireSet.installedDate || lastMountEvent.date || null;
+      }
+    } else if (!activeMountDate && tireSet.installedDate) {
+      activeMountDate = tireSet.installedDate;
     }
-  } else if (tireSet.status === 'mounted' && !activeMountDate && tireSet.installedDate) {
-    activeMountDate = tireSet.installedDate;
   }
 
   let currentStintKm = 0;
-  if (tireSet.status === 'mounted' && activeMountOdo !== null) {
-    const effectiveOdo = Math.max(latestVehicleOdometer, activeMountOdo);
-    currentStintKm = Math.max(0, effectiveOdo - activeMountOdo);
-    totalKm += currentStintKm;
+  if (tireSet.status === 'mounted') {
+    if (isTrailerDateScoped && activeMountDate) {
+      currentStintKm = computeTrailerSpan(activeMountDate, undefined);
+      totalKm += currentStintKm;
+    } else if (activeMountOdo !== null) {
+      const effectiveOdo = Math.max(latestVehicleOdometer, activeMountOdo);
+      currentStintKm = Math.max(0, effectiveOdo - activeMountOdo);
+      totalKm += currentStintKm;
+    }
   }
 
-  // Find the highest valid rotation odometer at or after the active mount baseline,
+  // Prepend initial tread depth baseline at set km = 0 when provided and not already captured at km 0
+  if (
+    typeof tireSet.initialTreadDepthMm === 'number' &&
+    Number.isFinite(tireSet.initialTreadDepthMm) &&
+    tireSet.initialTreadDepthMm > 0 &&
+    !hasMountBaselineTread
+  ) {
+    const baselineDate = firstBaselineDate || activeMountDate || tireSet.purchaseDate || '';
+    wearReadings.unshift({
+      date: baselineDate,
+      odometer: firstBaselineSetKm,
+      value: tireSet.initialTreadDepthMm,
+    });
+    if (latestTreadAvgMm === null) {
+      latestTreadAvgMm = Number(tireSet.initialTreadDepthMm.toFixed(1));
+      latestTreadMinMm = Number(tireSet.initialTreadDepthMm.toFixed(1));
+    }
+  }
+
+  // Find the highest valid rotation at or after the active mount baseline,
   // checking both explicit 'rotate' tire_events and matched tire-rotation maintenance expenses.
   let lastRotationOdometer: number | null = null;
   let lastRotationDate: string | null = null;
@@ -298,6 +406,9 @@ export function calculateTireSetStats(
 
   if (tireSet.status === 'mounted') {
     const occursAtOrAfterMount = (odo: number, date: string): boolean => {
+      if (isTrailerDateScoped) {
+        return !activeMountDate || !date || date >= activeMountDate;
+      }
       if (activeMountOdo !== null) {
         if (odo > activeMountOdo) return true;
         if (odo < activeMountOdo) return false;
@@ -310,11 +421,12 @@ export function calculateTireSetStats(
     for (const ev of events) {
       if (ev.eventType !== 'rotate') continue;
       if (!occursAtOrAfterMount(ev.odometer, ev.date)) continue;
-      if (
-        lastRotationOdometer === null ||
-        ev.odometer > lastRotationOdometer ||
-        (ev.odometer === lastRotationOdometer && (ev.date || '') >= (lastRotationDate || ''))
-      ) {
+      const isNewer = isTrailerDateScoped
+        ? !lastRotationDate || (ev.date || '') >= lastRotationDate
+        : lastRotationOdometer === null ||
+          ev.odometer > lastRotationOdometer ||
+          (ev.odometer === lastRotationOdometer && (ev.date || '') >= (lastRotationDate || ''));
+      if (isNewer) {
         lastRotationOdometer = ev.odometer;
         lastRotationDate = ev.date || null;
         lastRotationSource = isServiceSyncedRotationEventId(ev.id)
@@ -327,17 +439,23 @@ export function calculateTireSetStats(
     // 2. Matched tire-rotation maintenance expenses on this vehicleId
     for (const exp of expenses) {
       if (exp.vehicleId !== tireSet.vehicleId) continue;
-      if (!exp.odometer || exp.odometer <= 0) continue;
+      if (!isTrailerDateScoped && (!exp.odometer || exp.odometer <= 0)) continue;
       if (!isTireRotationExpense(exp, maintenancePlans)) continue;
       if (!occursAtOrAfterMount(exp.odometer, exp.date)) continue;
 
-      if (lastRotationOdometer === null || exp.odometer > lastRotationOdometer) {
+      const isNewer = isTrailerDateScoped
+        ? !lastRotationDate || (exp.date || '') > lastRotationDate
+        : lastRotationOdometer === null || exp.odometer > lastRotationOdometer;
+
+      if (isNewer) {
         lastRotationOdometer = exp.odometer;
         lastRotationDate = exp.date || null;
         lastRotationSource = 'service_expense';
         lastRotationExpense = exp;
-      } else if (exp.odometer === lastRotationOdometer) {
-        // Attach expense reference for context when an auto-synced event shares this odometer
+      } else if (
+        (!isTrailerDateScoped && exp.odometer === lastRotationOdometer) ||
+        (isTrailerDateScoped && exp.date === lastRotationDate)
+      ) {
         if (!lastRotationExpense || (exp.date || '') >= (lastRotationExpense.date || '')) {
           lastRotationExpense = exp;
         }
@@ -355,32 +473,53 @@ export function calculateTireSetStats(
   let rotationStatus: TireSetComputedStats['rotationStatus'] = 'stored';
 
   if (tireSet.status === 'mounted') {
-    const anchorOdo = lastRotationOdometer ?? activeMountOdo;
-    if (anchorOdo !== null) {
-      kmSinceLastRotation = Math.max(0, latestVehicleOdometer - anchorOdo);
-      rotationDueInKm = rotationInterval - kmSinceLastRotation;
-      if (rotationDueInKm <= 0) {
-        rotationStatus = 'overdue';
-      } else if (rotationDueInKm <= 1000) {
-        rotationStatus = 'due_soon';
+    if (isTrailerDateScoped) {
+      const anchorDate = lastRotationDate || activeMountDate;
+      if (anchorDate) {
+        kmSinceLastRotation = computeTrailerSpan(anchorDate, undefined);
+        rotationDueInKm = rotationInterval - kmSinceLastRotation;
+        if (rotationDueInKm <= 0) {
+          rotationStatus = 'overdue';
+        } else if (rotationDueInKm <= 1000) {
+          rotationStatus = 'due_soon';
+        } else {
+          rotationStatus = 'ok';
+        }
       } else {
         rotationStatus = 'ok';
       }
     } else {
-      rotationStatus = 'ok';
+      const anchorOdo = lastRotationOdometer ?? activeMountOdo;
+      if (anchorOdo !== null) {
+        kmSinceLastRotation = Math.max(0, latestVehicleOdometer - anchorOdo);
+        rotationDueInKm = rotationInterval - kmSinceLastRotation;
+        if (rotationDueInKm <= 0) {
+          rotationStatus = 'overdue';
+        } else if (rotationDueInKm <= 1000) {
+          rotationStatus = 'due_soon';
+        } else {
+          rotationStatus = 'ok';
+        }
+      } else {
+        rotationStatus = 'ok';
+      }
     }
   }
 
-  let wearRateMmPer10kKm: number | null = null;
-  if (
-    earliestTreadAvgMm !== null &&
-    latestTreadAvgMm !== null &&
-    earliestTreadAvgMm > latestTreadAvgMm &&
-    totalKm >= 500
-  ) {
-    const mmLost = earliestTreadAvgMm - latestTreadAvgMm;
-    wearRateMmPer10kKm = Number(((mmLost / totalKm) * 10000).toFixed(2));
-  }
+  // Shared Wear Projection Engine:
+  // Winter / 3PMSF sets default to 4.0 mm minimum; all-season, AT, summer, and trailer sets default to 2.5 mm.
+  const minThresholdMm = !isTrailerDateScoped && tireSet.season === 'winter' ? 4.0 : 2.5;
+  const startingTreadMm =
+    typeof tireSet.initialTreadDepthMm === 'number' && tireSet.initialTreadDepthMm > 0
+      ? tireSet.initialTreadDepthMm
+      : wearReadings[0]?.value ?? (tireSet.season === 'winter' ? 9.5 : 8.5);
+
+  const wearProjection = calculateWearProjection({
+    startingValue: startingTreadMm,
+    minThreshold: minThresholdMm,
+    unit: 'mm',
+    readings: wearReadings,
+  });
 
   const remainingWarrantyKm =
     typeof tireSet.warrantyKm === 'number' && tireSet.warrantyKm > 0
@@ -402,9 +541,12 @@ export function calculateTireSetStats(
     lastRotationDate,
     lastRotationSource,
     activeMountOdometer: activeMountOdo !== null ? Math.round(activeMountOdo) : null,
+    activeMountDate,
+    isTrailerDateScoped,
     latestTreadAvgMm,
     latestTreadMinMm,
-    wearRateMmPer10kKm,
+    wearRateMmPer10kKm: wearProjection.wearRatePer10kKm,
+    wearProjection,
     remainingWarrantyKm: remainingWarrantyKm !== null ? Math.round(remainingWarrantyKm) : null,
     mountCount,
   };

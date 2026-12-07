@@ -63,6 +63,27 @@ export interface ExpenseFormProps {
 }
 
 export type FuelCalcField = 'litres' | 'pricePerLitre' | 'totalCost';
+
+export const DEFAULT_PUMP_DISCOUNT_PER_LITRE = '0.03';
+
+/**
+ * Resolves the pump discount input value when toggling the Off / Disc control:
+ * - Turning Disc ON defaults empty / 0 / invalid values to `'0.03'` while preserving any existing >0 value.
+ * - Turning Disc OFF resets the discount back to `''` (0).
+ */
+export function resolvePumpDiscountToggleValue(
+  enabled: boolean,
+  currentValue: string,
+  defaultDiscount = DEFAULT_PUMP_DISCOUNT_PER_LITRE
+): string {
+  if (!enabled) return '';
+  const trimmed = currentValue.trim();
+  const parsed = trimmed ? parseFloat(trimmed) : NaN;
+  if (!trimmed || !Number.isFinite(parsed) || parsed <= 0) {
+    return defaultDiscount;
+  }
+  return currentValue;
+}
 export type GpsState = 'idle' | 'locating' | 'locked' | 'override' | 'unavailable';
 
 export function useExpenseFormState({
@@ -1392,8 +1413,9 @@ export function useExpenseFormState({
   const handleTogglePumpDiscount = useCallback(
     (enabled: boolean) => {
       setShowPumpDiscount(enabled);
-      if (!enabled && pumpDiscountPerLitre !== '') {
-        handlePumpDiscountChange('');
+      const nextValue = resolvePumpDiscountToggleValue(enabled, pumpDiscountPerLitre);
+      if (nextValue !== pumpDiscountPerLitre) {
+        handlePumpDiscountChange(nextValue);
       }
     },
     [handlePumpDiscountChange, pumpDiscountPerLitre]

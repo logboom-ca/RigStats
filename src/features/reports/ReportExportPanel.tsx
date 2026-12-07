@@ -41,6 +41,7 @@ interface ReportExportPanelProps {
   onOpenAddItemModal: () => void;
   onExportCsv: () => void;
   onPrintReport: () => void;
+  onOpenDossierModal: () => void;
 }
 
 export const ReportExportPanel: React.FC<ReportExportPanelProps> = ({
@@ -56,6 +57,7 @@ export const ReportExportPanel: React.FC<ReportExportPanelProps> = ({
   onOpenAddItemModal,
   onExportCsv,
   onPrintReport,
+  onOpenDossierModal,
 }) => {
   return (
     <section
@@ -115,11 +117,19 @@ export const ReportExportPanel: React.FC<ReportExportPanelProps> = ({
             </button>
             <button
               type="button"
+              onClick={onOpenDossierModal}
+              className="min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg border border-[#87968D] bg-[#87968D]/12 hover:bg-[#87968D]/20 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Printer className="w-3.5 h-3.5 text-[#87968D]" />
+              Service Dossier (Print / PDF)
+            </button>
+            <button
+              type="button"
               onClick={onPrintReport}
               className="min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] hover:border-[#87968D] text-xs font-medium text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <Printer className="w-3.5 h-3.5 text-[#87968D]" />
-              Print / PDF
+              Quick Print
             </button>
           </div>
         )}
@@ -279,6 +289,8 @@ interface VehicleDossierSectionsProps {
   activeWarranties: ActiveWarrantyRow[];
   vehicleTireSets: TireSet[];
   tireEvents: TireEvent[];
+  expenses?: Expense[];
+  trailerTireContext?: import('../../utils/calculations').TrailerTireMileageContext;
   vehicleAccessories: Expense[];
   accessoriesTotal: number;
   vehicleConsumables: Expense[];
@@ -299,6 +311,8 @@ export const VehicleDossierSections: React.FC<VehicleDossierSectionsProps> = ({
   activeWarranties,
   vehicleTireSets,
   tireEvents,
+  expenses = [],
+  trailerTireContext,
   vehicleAccessories,
   accessoriesTotal,
   vehicleConsumables,
@@ -398,7 +412,14 @@ export const VehicleDossierSections: React.FC<VehicleDossierSectionsProps> = ({
           ) : (
             <div className="divide-y divide-[#D4CEC2]/70 dark:divide-[#343A35]/70 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70">
               {vehicleTireSets.map((set) => {
-                const stats = calculateTireSetStats(set, tireEvents, latestOdometer);
+                const stats = calculateTireSetStats(
+                  set,
+                  tireEvents,
+                  latestOdometer,
+                  expenses,
+                  [],
+                  trailerTireContext
+                );
                 return (
                   <div
                     key={set.id}

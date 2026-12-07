@@ -117,5 +117,19 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  body.dossier-print-active .dossier-print-hide-when-open {
+    display: none !important;
+  }
+
+  body.dossier-print-active header,
+  body.dossier-print-active nav,
+  body.dossier-print-active aside {
+    display: none !important;
+  }
+
+  body.dossier-print-active .service-dossier-sheet header {
+    display: block !important;
+  }
 }
 

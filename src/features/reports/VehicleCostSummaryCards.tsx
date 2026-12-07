@@ -8,7 +8,7 @@ import {
   type KpiSummary,
   type MaintenancePlanItemStatus,
   type TireSet,
-  type TireSetStats,
+  type TireSetComputedStats,
   type TrailerMileageSummary,
   type Vehicle,
 } from '../../types';
@@ -42,7 +42,7 @@ interface VehicleCostSummaryCardsProps {
   latestOdometer: number;
   nextOilChange: MaintenancePlanItemStatus | null;
   rotationDisplay: RotationDisplay | null;
-  mountedTireSummary?: { set: TireSet; stats: TireSetStats } | null;
+  mountedTireSummary?: { set: TireSet; stats: TireSetComputedStats } | null;
   trailerSummary?: TrailerMileageSummary | null;
   openIssuesCount?: number;
   checklistsDueCount?: number;

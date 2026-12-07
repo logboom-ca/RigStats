@@ -47,16 +47,34 @@ export {
   getUnlinkedServiceRotationsForVehicle,
   calculateTireSetStats,
   type MatchedServiceRotationEntry,
+  type TrailerTireMileageContext,
 } from '../domain/tires';
+
+export {
+  calculateWearProjection,
+  MIN_WEAR_PROJECTION_SPAN_KM,
+  LOW_WEAR_PCT_THRESHOLD,
+  LOW_WEAR_REMAINING_KM_THRESHOLD,
+  type WearUnit,
+  type WearStatus,
+  type WearReading,
+  type WearProjectionInput,
+  type WearProjectionResult,
+} from '../domain/wear';
 
 export {
   findDateRangeCandidateExpenses,
   calculateTripStats,
+  buildTrailerMileageTimeline,
+  getTrailerOdometerAtDate,
+  getTrailerDistanceBetweenDates,
   calculateTrailerMileage,
   getEffectiveAssetOdometer,
   calculateVehicleMileageBreakdown,
   detectSuggestedTripsWithMeta,
   detectSuggestedTrips,
+  type TrailerMileageLeg,
+  type TrailerBaselineRef,
   type DetectSuggestedTripsOptions,
   type SuggestedTripsDetectionResult,
 } from '../domain/trips';

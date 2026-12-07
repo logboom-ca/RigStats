@@ -28,6 +28,7 @@ import {
   type VehicleReportTab,
 } from '../types';
 import { ReportExportPanel, VehicleDossierSections } from '../features/reports/ReportExportPanel';
+import { ServiceDossierModal } from '../features/reports/ServiceDossierModal';
 import { VehicleCostSummaryCards } from '../features/reports/VehicleCostSummaryCards';
 import { FuelEfficiencyBreakdown } from '../features/reports/FuelEfficiencyBreakdown';
 import { MaintenanceScheduleTable } from '../features/reports/MaintenanceScheduleTable';
@@ -86,6 +87,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
 
   const [activeSubTab, setActiveSubTab] = useState<VehicleReportTab>(initialTab);
   const [presetModalOpen, setPresetModalOpen] = useState(false);
+  const [dossierModalOpen, setDossierModalOpen] = useState(false);
   const [addItemRequestSeq, setAddItemRequestSeq] = useState(0);
   const [excludedFallbackByPlanId, setExcludedFallbackByPlanId] = useState<Record<string, string[]>>(
     () => loadExcludedMaintenanceMatches()
@@ -249,14 +251,29 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     return tireSets.filter((t) => t.vehicleId === selectedVehicle.id);
   }, [tireSets, selectedVehicle]);
 
+  const trailerTireContext = useMemo(
+    () =>
+      isSelectedTrailer && selectedVehicle
+        ? { trailer: selectedVehicle, trips, vehicles: motorizedVehicles }
+        : undefined,
+    [isSelectedTrailer, selectedVehicle, trips, motorizedVehicles]
+  );
+
   const mountedTireSummary = useMemo(() => {
     const mounted = vehicleTireSets.find((t) => t.status === 'mounted') || null;
     if (!mounted) return null;
     return {
       set: mounted,
-      stats: calculateTireSetStats(mounted, tireEvents, latestOdometer, expenses, maintenancePlans),
+      stats: calculateTireSetStats(
+        mounted,
+        tireEvents,
+        latestOdometer,
+        expenses,
+        maintenancePlans,
+        trailerTireContext
+      ),
     };
-  }, [vehicleTireSets, tireEvents, latestOdometer, expenses, maintenancePlans]);
+  }, [vehicleTireSets, tireEvents, latestOdometer, expenses, maintenancePlans, trailerTireContext]);
 
   const nextTireRotationPlan = useMemo(() => {
     return (
@@ -446,20 +463,22 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
 
   return (
     <div className="space-y-6 vehicle-report-root">
-      <ReportExportPanel
-        selectedVehicle={selectedVehicle}
-        activeSubTab={activeSubTab}
-        onSelectSubTab={setActiveSubTab}
-        summaryCounts={summaryCounts}
-        vehicleTireSetsCount={vehicleTireSets.length}
-        openIssuesCount={selectedVehicleOpenIssuesCount}
-        specsCount={selectedVehicleSpecsCount}
-        checklistsDueCount={selectedVehicleChecklistsDueCount}
-        onOpenPresetModal={() => setPresetModalOpen(true)}
-        onOpenAddItemModal={() => setAddItemRequestSeq((n) => n + 1)}
-        onExportCsv={handleExportReportCsv}
-        onPrintReport={handlePrintReport}
-      />
+      <div className="dossier-print-hide-when-open space-y-6">
+        <ReportExportPanel
+          selectedVehicle={selectedVehicle}
+          activeSubTab={activeSubTab}
+          onSelectSubTab={setActiveSubTab}
+          summaryCounts={summaryCounts}
+          vehicleTireSetsCount={vehicleTireSets.length}
+          openIssuesCount={selectedVehicleOpenIssuesCount}
+          specsCount={selectedVehicleSpecsCount}
+          checklistsDueCount={selectedVehicleChecklistsDueCount}
+          onOpenPresetModal={() => setPresetModalOpen(true)}
+          onOpenAddItemModal={() => setAddItemRequestSeq((n) => n + 1)}
+          onExportCsv={handleExportReportCsv}
+          onPrintReport={handlePrintReport}
+          onOpenDossierModal={() => setDossierModalOpen(true)}
+        />
 
       {activeSubTab === 'tires' ? (
         <React.Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
@@ -554,6 +573,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             activeWarranties={activeWarranties}
             vehicleTireSets={vehicleTireSets}
             tireEvents={tireEvents}
+            expenses={expenses}
+            trailerTireContext={trailerTireContext}
             vehicleAccessories={vehicleAccessories}
             accessoriesTotal={accessoriesTotal}
             vehicleConsumables={vehicleConsumables}
@@ -564,6 +585,24 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             onQuickLogExpense={onQuickLogExpense}
           />
         </>
+      )}
+      </div>
+
+      {dossierModalOpen && (
+        <ServiceDossierModal
+          vehicle={selectedVehicle}
+          latestOdometer={latestOdometer}
+          trailerSummary={selectedTrailerSummary}
+          vehicleExpenses={vehicleAllExpenses}
+          allExpenses={expenses}
+          vehicleTireSets={vehicleTireSets}
+          tireEvents={tireEvents}
+          trailerTireContext={trailerTireContext}
+          checklistTemplates={checklistTemplates}
+          checklistRuns={checklistRuns}
+          vehicleIssues={vehicleIssues}
+          onClose={() => setDossierModalOpen(false)}
+        />
       )}
     </div>
   );

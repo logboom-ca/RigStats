@@ -1241,7 +1241,7 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
             )}
             <button
               type="submit"
-              disabled={saving || vehicles.length === 0}
+              disabled={saving || allFleetVehicles.length === 0}
               className="flex-1 min-h-[46px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-50 text-white text-sm font-semibold transition-colors"
             >
               {saving && <Loader2 className="w-4 h-4 animate-spin" />}
