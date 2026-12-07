@@ -19,13 +19,12 @@ import {
 import { useFleet } from './context/FleetContext';
 import { useRecords } from './context/RecordsContext';
 import { useSync, useToasts } from './context/SyncContext';
-import type { QuickAddDefaults } from './components/QuickAddDrawer';
+import { QuickAddDrawer, type QuickAddDefaults } from './components/QuickAddDrawer';
+import { DashboardView } from './components/DashboardView';
+import { LedgerView } from './components/LedgerView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ViewLoadingSkeleton } from './components/ViewLoadingSkeleton';
 
-const DashboardView = lazy(() =>
-  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
-);
 const FleetView = lazy(() =>
   import('./components/FleetView').then((m) => ({ default: m.FleetView }))
 );
@@ -38,9 +37,6 @@ const BatchEntryView = lazy(() =>
 const TripsView = lazy(() =>
   import('./components/TripsView').then((m) => ({ default: m.TripsView }))
 );
-const LedgerView = lazy(() =>
-  import('./components/LedgerView').then((m) => ({ default: m.LedgerView }))
-);
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
@@ -50,9 +46,6 @@ const IssuesView = lazy(() =>
 const ChecklistsView = lazy(() =>
   import('./components/ChecklistsView').then((m) => ({ default: m.ChecklistsView }))
 );
-const QuickAddDrawer = lazy(() =>
-  import('./components/QuickAddDrawer').then((m) => ({ default: m.QuickAddDrawer }))
-);
 const ChangelogModal = lazy(() =>
   import('./components/ChangelogModal').then((m) => ({ default: m.ChangelogModal }))
 );
@@ -61,7 +54,7 @@ const ConflictResolutionModal = lazy(() =>
     default: m.ConflictResolutionModal,
   }))
 );
-import { calculateChecklistDueItems } from './data/checklists';
+import { calculateChecklistDueItems } from './data/checklistDue';
 import { HouseholdSetupModal } from './components/HouseholdSetupModal';
 import { SyncStatusBadge } from './components/SyncStatusBadge';
 import { VehicleSwitchModal } from './components/VehicleSwitchModal';
@@ -149,7 +142,7 @@ const ConflictModalGate: React.FC = React.memo(() => {
   if (syncConflicts.length === 0) return null;
   return (
     <ErrorBoundary compact resetKey="conflict-modal">
-      <Suspense fallback={null}>
+      <Suspense fallback={<ViewLoadingSkeleton variant="modal" />}>
         <ConflictResolutionModal />
       </Suspense>
     </ErrorBoundary>
@@ -661,17 +654,15 @@ export default function App() {
         </div>
       </nav>
 
-      {/* Slide-Over Quick Add / Edit Expense Drawer */}
+      {/* Slide-Over Quick Add / Edit Expense Drawer (eager for instant mobile logging) */}
       {drawerOpen && (
         <ErrorBoundary compact resetKey="quick-add-drawer">
-          <Suspense fallback={null}>
-            <QuickAddDrawer
-              open={drawerOpen}
-              onClose={closeDrawer}
-              editingExpense={editingExpense}
-              defaults={quickAddDefaults}
-            />
-          </Suspense>
+          <QuickAddDrawer
+            open={drawerOpen}
+            onClose={closeDrawer}
+            editingExpense={editingExpense}
+            defaults={quickAddDefaults}
+          />
         </ErrorBoundary>
       )}
 
@@ -684,7 +675,7 @@ export default function App() {
       {/* Version History & Changelog Modal */}
       {changelogOpen && (
         <ErrorBoundary compact resetKey="changelog-modal">
-          <Suspense fallback={null}>
+          <Suspense fallback={<ViewLoadingSkeleton variant="modal" />}>
             <ChangelogModal open={changelogOpen} onClose={() => setChangelogOpen(false)} />
           </Suspense>
         </ErrorBoundary>

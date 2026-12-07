@@ -1,12 +1,38 @@
 import React from 'react';
 
 interface ViewLoadingSkeletonProps {
-  variant?: 'page' | 'section' | 'drawer';
+  variant?: 'page' | 'section' | 'drawer' | 'modal';
 }
 
 export const ViewLoadingSkeleton: React.FC<ViewLoadingSkeletonProps> = ({
   variant = 'page',
 }) => {
+  if (variant === 'modal') {
+    return (
+      <div
+        role="status"
+        aria-label="Loading dialog"
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#181A18]/45 backdrop-blur-[2px] p-4"
+      >
+        <div className="w-full max-w-md rounded-2xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-5 shadow-xl space-y-4 animate-pulse">
+          <div className="flex items-center justify-between gap-3">
+            <div className="h-5 w-44 rounded bg-[#DFD9CE] dark:bg-[#303632]" />
+            <div className="h-7 w-7 rounded-lg bg-[#E3DED4] dark:bg-[#2E332F]" />
+          </div>
+          <div className="space-y-2.5">
+            <div className="h-10 rounded-lg bg-[#EBE7DF] dark:bg-[#1E211F]" />
+            <div className="h-10 rounded-lg bg-[#EBE7DF] dark:bg-[#1E211F]" />
+            <div className="h-16 rounded-lg bg-[#EBE7DF] dark:bg-[#1E211F]" />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <div className="h-9 w-20 rounded-lg bg-[#E3DED4] dark:bg-[#2E332F]" />
+            <div className="h-9 w-24 rounded-lg bg-[#DFD9CE] dark:bg-[#343A35]" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (variant === 'drawer') {
     return (
       <div

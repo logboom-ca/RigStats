@@ -1,4 +1,4 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertTriangle,
@@ -32,9 +32,17 @@ import {
 import { useFleet } from '../context/FleetContext';
 import { useRecords } from '../context/RecordsContext';
 import { useUiPreferences } from '../context/SyncContext';
-import { BulkEditExpensesModal } from './BulkEditExpensesModal';
-import { LedgerSpreadsheetEditor } from './LedgerSpreadsheetEditor';
-import { ReceiptViewerModal } from './ReceiptViewerModal';
+import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
+
+const BulkEditExpensesModal = lazy(() =>
+  import('./BulkEditExpensesModal').then((m) => ({ default: m.BulkEditExpensesModal }))
+);
+const LedgerSpreadsheetEditor = lazy(() =>
+  import('./LedgerSpreadsheetEditor').then((m) => ({ default: m.LedgerSpreadsheetEditor }))
+);
+const ReceiptViewerModal = lazy(() =>
+  import('./ReceiptViewerModal').then((m) => ({ default: m.ReceiptViewerModal }))
+);
 import {
   detectFuelAnomalies,
   exportExpensesToCsv,
@@ -1894,17 +1902,19 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
 
       {/* Batch Edit Grid OR Virtualized Ledger Viewport */}
       {viewMode === 'batchEdit' ? (
-        <LedgerSpreadsheetEditor
-          expenses={filtered}
-          allExpenses={expenses}
-          trips={vehicleTrips}
-          trailers={trailers}
-          activeVehicleName={activeVehicle?.name}
-          onSaveBatch={batchUpdateExpenses}
-          onDeleteBatch={removeExpensesBatch}
-          onDirtyChange={handleBatchDirtyChange}
-          onNotify={pushToast}
-        />
+        <Suspense fallback={<ViewLoadingSkeleton variant="section" />}>
+          <LedgerSpreadsheetEditor
+            expenses={filtered}
+            allExpenses={expenses}
+            trips={vehicleTrips}
+            trailers={trailers}
+            activeVehicleName={activeVehicle?.name}
+            onSaveBatch={batchUpdateExpenses}
+            onDeleteBatch={removeExpensesBatch}
+            onDirtyChange={handleBatchDirtyChange}
+            onNotify={pushToast}
+          />
+        </Suspense>
       ) : (
       <div ref={listContainerRef}>
         {filtered.length === 0 ? (
@@ -2140,27 +2150,31 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
 
       {/* Bulk Edit Selected Expenses Modal */}
       {showBulkEditModal && selectedExpenses.length > 0 && (
-        <BulkEditExpensesModal
-          selectedExpenses={selectedExpenses}
-          allExpenses={expenses}
-          vehicles={vehicles}
-          trailers={trailers}
-          trips={vehicleTrips}
-          onApply={handleApplyBulkEdit}
-          onDeleteSelected={handleBulkDeleteSelected}
-          onClose={() => setShowBulkEditModal(false)}
-        />
+        <Suspense fallback={<ViewLoadingSkeleton variant="modal" />}>
+          <BulkEditExpensesModal
+            selectedExpenses={selectedExpenses}
+            allExpenses={expenses}
+            vehicles={vehicles}
+            trailers={trailers}
+            trips={vehicleTrips}
+            onApply={handleApplyBulkEdit}
+            onDeleteSelected={handleBulkDeleteSelected}
+            onClose={() => setShowBulkEditModal(false)}
+          />
+        </Suspense>
       )}
 
       {/* Archived Receipt / Multi-Attachment Viewer Modal */}
       {viewingReceiptExpense && (
-        <ReceiptViewerModal
-          entityType="expense"
-          entityId={viewingReceiptExpense.id}
-          expense={viewingReceiptExpense}
-          onClose={handleCloseReceipt}
-          onDeleteAttachment={deleteAttachment}
-        />
+        <Suspense fallback={<ViewLoadingSkeleton variant="modal" />}>
+          <ReceiptViewerModal
+            entityType="expense"
+            entityId={viewingReceiptExpense.id}
+            expense={viewingReceiptExpense}
+            onClose={handleCloseReceipt}
+            onDeleteAttachment={deleteAttachment}
+          />
+        </Suspense>
       )}
     </div>
   );

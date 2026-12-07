@@ -35,9 +35,11 @@ import {
   getLatestOdometer,
   getVehicleInsuranceExpiry,
 } from '../utils/calculations';
-import { ReceiptViewerModal } from './ReceiptViewerModal';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
 
+const ReceiptViewerModal = React.lazy(() =>
+  import('./ReceiptViewerModal').then((m) => ({ default: m.ReceiptViewerModal }))
+);
 const VehicleSpecsPanel = React.lazy(() =>
   import('./VehicleSpecsPanel').then((m) => ({ default: m.VehicleSpecsPanel }))
 );
@@ -1028,13 +1030,15 @@ export const FleetView: React.FC<FleetViewProps> = ({ onOpenVehicleSpecs }) => {
       </section>
 
       {viewingEntity && (
-        <ReceiptViewerModal
-          entityType="vehicle"
-          entityId={viewingEntity.entityId}
-          title={`${viewingEntity.title} — Documents`}
-          onClose={() => setViewingEntity(null)}
-          onDeleteAttachment={deleteAttachment}
-        />
+        <React.Suspense fallback={<ViewLoadingSkeleton variant="modal" />}>
+          <ReceiptViewerModal
+            entityType="vehicle"
+            entityId={viewingEntity.entityId}
+            title={`${viewingEntity.title} — Documents`}
+            onClose={() => setViewingEntity(null)}
+            onDeleteAttachment={deleteAttachment}
+          />
+        </React.Suspense>
       )}
       </div>
 

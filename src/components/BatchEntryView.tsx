@@ -1,13 +1,9 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { IsoDateInput } from './IsoDateInput';
-import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
+import { ExpenseForm } from './ExpenseForm';
 import { getLocalDateString, getLocalTimeString } from '../utils/telemetry';
-
-const ExpenseForm = lazy(() =>
-  import('./ExpenseForm').then((m) => ({ default: m.ExpenseForm }))
-);
 import {
   INSURANCE_SUBCATEGORIES,
   MAINTENANCE_SYSTEMS,
@@ -291,9 +287,7 @@ export const BatchEntryView: React.FC = () => {
       {/* Single Entry Card (Always shown on Mobile, or Tablet/Desktop single mode) */}
       <div className={desktopMode === 'batch' ? 'md:hidden' : ''}>
         <div className="max-w-3xl lg:max-w-4xl rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-6">
-          <Suspense fallback={<ViewLoadingSkeleton variant="drawer" />}>
-            <ExpenseForm />
-          </Suspense>
+          <ExpenseForm />
         </div>
       </div>
 

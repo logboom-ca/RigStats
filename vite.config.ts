@@ -190,7 +190,7 @@ export default defineConfig(() => {
             groups: [
               {
                 name: 'vendor-react',
-                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                test: /node_modules[\\/](react|react-dom|react-is|scheduler)[\\/]/,
                 priority: 30,
               },
               {
@@ -201,7 +201,17 @@ export default defineConfig(() => {
               {
                 name: 'vendor-d3',
                 test: /node_modules[\\/]d3-/,
-                priority: 22,
+                priority: 24,
+              },
+              {
+                name: 'vendor-maps',
+                test: /node_modules[\\/](leaflet|react-leaflet|@react-leaflet)[\\/]/,
+                priority: 23,
+              },
+              {
+                name: 'vendor-virtual',
+                test: /node_modules[\\/]@tanstack[\\/]/,
+                priority: 21,
               },
               {
                 name: 'vendor-motion',

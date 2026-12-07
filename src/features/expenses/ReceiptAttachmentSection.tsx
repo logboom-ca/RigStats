@@ -1,8 +1,12 @@
-import React, { useRef } from 'react';
+import React, { Suspense, lazy, useRef } from 'react';
 import { Camera, FileText, FileUp, Loader2, Paperclip, Sparkles, X } from 'lucide-react';
-import { ReceiptReviewDrawer } from '../../components/ReceiptReviewDrawer';
+import { ViewLoadingSkeleton } from '../../components/ViewLoadingSkeleton';
 import type { PreparedReceiptFile } from '../../utils/receiptMedia';
 import type { Expense, ScannedReceiptData } from '../../types';
+
+const ReceiptReviewDrawer = lazy(() =>
+  import('../../components/ReceiptReviewDrawer').then((m) => ({ default: m.ReceiptReviewDrawer }))
+);
 
 interface ReceiptScanBarProps {
   canAiScan: boolean;
@@ -180,18 +184,22 @@ export const ReceiptAttachmentSection: React.FC<ReceiptAttachmentSectionProps> =
         )}
       </div>
 
-      {/* Mandatory Human-in-the-Loop Receipt Review & Approve Drawer */}
-      <ReceiptReviewDrawer
-        open={reviewOpen}
-        preparedFile={reviewFile}
-        extracted={reviewExtracted}
-        scanMode={reviewScanMode}
-        scanNotice={reviewNotice}
-        defaultVehicleId={vehicleId}
-        onClose={onCloseReview}
-        onSaved={onReviewSaved}
-        onApplyToForm={onApplyToForm}
-      />
+      {/* Mandatory Human-in-the-Loop Receipt Review & Approve Drawer (loaded on demand) */}
+      {reviewOpen && (
+        <Suspense fallback={<ViewLoadingSkeleton variant="modal" />}>
+          <ReceiptReviewDrawer
+            open={reviewOpen}
+            preparedFile={reviewFile}
+            extracted={reviewExtracted}
+            scanMode={reviewScanMode}
+            scanNotice={reviewNotice}
+            defaultVehicleId={vehicleId}
+            onClose={onCloseReview}
+            onSaved={onReviewSaved}
+            onApplyToForm={onApplyToForm}
+          />
+        </Suspense>
+      )}
     </>
   );
 };

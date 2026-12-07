@@ -25,8 +25,12 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { IsoDateInput } from './IsoDateInput';
-import { ReceiptViewerModal } from './ReceiptViewerModal';
+import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
 import { formatCurrency, formatNumber, getLatestOdometer } from '../utils/calculations';
+
+const ReceiptViewerModal = React.lazy(() =>
+  import('./ReceiptViewerModal').then((m) => ({ default: m.ReceiptViewerModal }))
+);
 import {
   ISSUE_CATEGORIES,
   ISSUE_CATEGORY_LABELS,
@@ -1682,14 +1686,16 @@ export const IssuesView: React.FC<IssuesViewProps> = ({
 
       {/* Photo / Video / PDF Attachment Lightbox */}
       {viewerIssue && (
-        <ReceiptViewerModal
-          entityType="issue"
-          entityId={viewerIssue.id}
-          title={`${viewerIssue.title} · ${
-            vehicleMap.get(viewerIssue.vehicleId)?.name || 'Vehicle'
-          }`}
-          onClose={() => setViewerIssue(null)}
-        />
+        <React.Suspense fallback={<ViewLoadingSkeleton variant="modal" />}>
+          <ReceiptViewerModal
+            entityType="issue"
+            entityId={viewerIssue.id}
+            title={`${viewerIssue.title} · ${
+              vehicleMap.get(viewerIssue.vehicleId)?.name || 'Vehicle'
+            }`}
+            onClose={() => setViewerIssue(null)}
+          />
+        </React.Suspense>
       )}
     </div>
   );
