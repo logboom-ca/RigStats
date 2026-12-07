@@ -268,7 +268,14 @@ export const TripSummaryHeader: React.FC<TripSummaryHeaderProps> = ({
       </section>
 
       {/* Interactive / Offline-Capable Route Maplet */}
-      <TripRouteMaplet waypoints={waypoints} fuelStops={fuelStops} />
+      <TripRouteMaplet
+        tripName={trip.name}
+        tripDescription={
+          trip.notes?.trim() || `${trip.startDate} to ${trip.endDate || 'Ongoing'}`
+        }
+        waypoints={waypoints}
+        fuelStops={fuelStops}
+      />
 
       {/* Inline Route Waypoints Editor & GPS Lookup */}
       {onUpdateWaypoints && (

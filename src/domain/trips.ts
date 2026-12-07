@@ -904,3 +904,264 @@ export function detectSuggestedTrips(
 ): SuggestedTrip[] {
   return detectSuggestedTripsWithMeta(expenses, trips, vehicle, options).suggestions;
 }
+
+// ============================================================================
+// Route Distance (Offline Haversine), Coordinate Hashing & GPX 1.1 Export
+// ============================================================================
+
+export interface RouteCoord {
+  lat: number;
+  lng: number;
+}
+
+export interface RouteLegDistance {
+  fromIndex: number;
+  toIndex: number;
+  distanceKm: number;
+}
+
+export interface HaversineRouteSummary {
+  legs: RouteLegDistance[];
+  totalDistanceKm: number;
+}
+
+export interface RoadRouteLeg {
+  distanceKm: number;
+  durationMinutes: number;
+}
+
+export interface RoadRouteResult {
+  totalDistanceKm: number;
+  totalDurationMinutes: number;
+  legs: RoadRouteLeg[];
+  /** Ordered track points in [lat, lng] tuple order. */
+  geometry: Array<[number, number]>;
+}
+
+export interface GpxWaypointInput {
+  name: string;
+  lat: number;
+  lng: number;
+  time?: string;
+  desc?: string;
+  type?: 'waypoint' | 'fuel';
+}
+
+export interface BuildTripGpxOptions {
+  tripName: string;
+  tripDescription?: string;
+  waypoints: GpxWaypointInput[];
+  /** Optional road-routed track points in [lat, lng] order. Falls back to waypoints when omitted/empty. */
+  trackPoints?: Array<[number, number]>;
+  generatedAtIso?: string;
+}
+
+const EARTH_RADIUS_KM = 6371.0088;
+
+export function isValidRouteCoord(coord: Partial<RouteCoord> | null | undefined): coord is RouteCoord {
+  if (!coord) return false;
+  return (
+    typeof coord.lat === 'number' &&
+    typeof coord.lng === 'number' &&
+    Number.isFinite(coord.lat) &&
+    Number.isFinite(coord.lng) &&
+    coord.lat >= -90 &&
+    coord.lat <= 90 &&
+    coord.lng >= -180 &&
+    coord.lng <= 180
+  );
+}
+
+/**
+ * Great-circle Haversine distance in kilometres between two WGS84 coordinates.
+ */
+export function calculateHaversineKm(a: RouteCoord, b: RouteCoord): number {
+  if (!isValidRouteCoord(a) || !isValidRouteCoord(b)) return 0;
+  if (a.lat === b.lat && a.lng === b.lng) return 0;
+
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const lat1 = toRad(a.lat);
+  const lat2 = toRad(b.lat);
+
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+  const c = 2 * Math.atan2(Math.sqrt(Math.min(1, h)), Math.sqrt(Math.max(0, 1 - h)));
+  return Number((EARTH_RADIUS_KM * c).toFixed(2));
+}
+
+/**
+ * Computes consecutive straight-line Haversine leg distances (km) and total distance
+ * across an ordered sequence of geocoded stops.
+ */
+export function calculateConsecutiveHaversineDistances(
+  coords: RouteCoord[]
+): HaversineRouteSummary {
+  if (coords.length < 2) {
+    return { legs: [], totalDistanceKm: 0 };
+  }
+
+  const legs: RouteLegDistance[] = [];
+  let sum = 0;
+
+  for (let i = 1; i < coords.length; i += 1) {
+    const dist = calculateHaversineKm(coords[i - 1], coords[i]);
+    legs.push({
+      fromIndex: i - 1,
+      toIndex: i,
+      distanceKm: Number(dist.toFixed(1)),
+    });
+    sum += dist;
+  }
+
+  return {
+    legs,
+    totalDistanceKm: Number(sum.toFixed(1)),
+  };
+}
+
+/**
+ * Produces a deterministic short hash key for an ordered sequence of coordinates
+ * (used to cache on-demand road routes in localStorage).
+ */
+export function hashRouteCoordinates(coords: RouteCoord[]): string {
+  const canonical = coords
+    .filter(isValidRouteCoord)
+    .map((c) => `${c.lat.toFixed(5)},${c.lng.toFixed(5)}`)
+    .join(';');
+
+  // 32-bit FNV-1a hash
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < canonical.length; i += 1) {
+    hash ^= canonical.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `r${coords.length}_${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Formats a duration in minutes into a compact human-readable string (e.g. "6h 15m" or "42m").
+ */
+export function formatDriveDuration(totalMinutes: number): string {
+  if (!Number.isFinite(totalMinutes) || totalMinutes <= 0) return '0m';
+  const rounded = Math.round(totalMinutes);
+  const hours = Math.floor(rounded / 60);
+  const mins = rounded % 60;
+  if (hours === 0) return `${mins}m`;
+  if (mins === 0) return `${hours}h`;
+  return `${hours}h ${mins}m`;
+}
+
+/**
+ * Escapes XML special characters and strips invalid XML 1.0 control characters.
+ */
+export function escapeXml(value: string): string {
+  // Strip control characters invalid in XML 1.0 (keeping \t, \n, \r)
+  let cleaned = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      (code >= 0x20 && code !== 0xfffe && code !== 0xffff)
+    ) {
+      cleaned += value[i];
+    }
+  }
+  return cleaned
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function normalizeGpxTime(raw?: string): string | null {
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return `${trimmed}T12:00:00Z`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}$/.test(trimmed)) {
+    return `${trimmed.replace(' ', 'T')}:00Z`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+/**
+ * Builds a standards-compliant GPX 1.1 XML string purely client-side with zero dependencies.
+ * Writes `<wpt>` pins for all valid geocoded stops and `<trk><trkseg>` using road-routed
+ * track points when available (falling back to straight-line stop coordinates otherwise).
+ */
+export function buildTripGpxXml(options: BuildTripGpxOptions): string {
+  const safeName = (options.tripName || 'RigStats Trip').trim() || 'RigStats Trip';
+  const safeDesc = options.tripDescription?.trim() || '';
+  const timestamp = options.generatedAtIso || new Date().toISOString();
+  const validWaypoints = options.waypoints.filter((w) =>
+    isValidRouteCoord({ lat: w.lat, lng: w.lng })
+  );
+
+  const lines: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<gpx version="1.1" creator="RigStats" xmlns="http://www.topografix.com/GPX/1/1">',
+    '  <metadata>',
+    `    <name>${escapeXml(safeName)}</name>`,
+  ];
+
+  if (safeDesc) {
+    lines.push(`    <desc>${escapeXml(safeDesc)}</desc>`);
+  }
+  lines.push(`    <time>${escapeXml(timestamp)}</time>`);
+  lines.push('  </metadata>');
+
+  for (const wp of validWaypoints) {
+    const latStr = wp.lat.toFixed(6);
+    const lonStr = wp.lng.toFixed(6);
+    lines.push(`  <wpt lat="${latStr}" lon="${lonStr}">`);
+    lines.push(`    <name>${escapeXml(wp.name.trim() || 'Stop')}</name>`);
+    if (wp.desc && wp.desc.trim()) {
+      lines.push(`    <desc>${escapeXml(wp.desc.trim())}</desc>`);
+    }
+    const isoTime = normalizeGpxTime(wp.time);
+    if (isoTime) {
+      lines.push(`    <time>${escapeXml(isoTime)}</time>`);
+    }
+    const sym = wp.type === 'fuel' ? 'Gas Station' : 'Flag, Red';
+    lines.push(`    <sym>${sym}</sym>`);
+    if (wp.type) {
+      lines.push(`    <type>${wp.type === 'fuel' ? 'Fuel Stop' : 'Waypoint'}</type>`);
+    }
+    lines.push('  </wpt>');
+  }
+
+  const validTrackCoords: Array<[number, number]> =
+    options.trackPoints && options.trackPoints.length >= 2
+      ? options.trackPoints.filter(
+          (pt): pt is [number, number] =>
+            Array.isArray(pt) &&
+            pt.length >= 2 &&
+            isValidRouteCoord({ lat: pt[0], lng: pt[1] })
+        )
+      : validWaypoints.map((wp) => [wp.lat, wp.lng]);
+
+  if (validTrackCoords.length >= 2) {
+    lines.push('  <trk>');
+    lines.push(`    <name>${escapeXml(safeName)}</name>`);
+    lines.push('    <trkseg>');
+    for (const [lat, lng] of validTrackCoords) {
+      lines.push(`      <trkpt lat="${lat.toFixed(6)}" lon="${lng.toFixed(6)}" />`);
+    }
+    lines.push('    </trkseg>');
+    lines.push('  </trk>');
+  }
+
+  lines.push('</gpx>');
+  return lines.join('\n');
+}
+

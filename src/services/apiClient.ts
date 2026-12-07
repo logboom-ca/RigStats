@@ -1026,3 +1026,35 @@ export async function syncBatchRemote(
   };
 }
 
+export interface RemoteRoadRouteLeg {
+  distanceKm: number;
+  durationMinutes: number;
+}
+
+export interface RemoteRoadRouteResponse {
+  totalDistanceKm: number;
+  totalDurationMinutes: number;
+  legs: RemoteRoadRouteLeg[];
+  /** Ordered polyline track points in [lat, lng] tuple order. */
+  geometry: Array<[number, number]>;
+}
+
+/**
+ * Fetches an on-demand driving route via the authenticated POST /api/route OSRM proxy.
+ */
+export async function fetchRoadRouteRemote(
+  pin: string,
+  coordinates: Array<{ lat: number; lng: number }>,
+  signal?: AbortSignal
+): Promise<RemoteRoadRouteResponse> {
+  const res = await fetch('/api/route', {
+    method: 'POST',
+    credentials: 'include',
+    headers: authHeaders(pin, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ coordinates }),
+    signal,
+  });
+  return parseJsonOrThrow<RemoteRoadRouteResponse>(res, '/api/route');
+}
+
+
