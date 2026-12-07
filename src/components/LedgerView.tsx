@@ -1173,9 +1173,17 @@ export const LedgerView: React.FC<LedgerViewProps> = ({ onEditExpense }) => {
     () => new Map(maintenancePlans.map((p) => [p.id, p])),
     [maintenancePlans]
   );
+  const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
   const vehicleTrips = useMemo(
-    () => trips.filter((t) => !activeVehicleId || t.vehicleId === activeVehicleId),
-    [trips, activeVehicleId]
+    () =>
+      trips.filter((t) =>
+        !activeVehicleId
+          ? true
+          : isTrailerActive
+          ? t.trailerId === activeVehicleId
+          : t.vehicleId === activeVehicleId
+      ),
+    [trips, activeVehicleId, isTrailerActive]
   );
   const tripMap = useMemo(() => new Map(trips.map((t) => [t.id, t])), [trips]);
 

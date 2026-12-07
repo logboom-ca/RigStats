@@ -106,16 +106,23 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   const [assignEndDate, setAssignEndDate] = useState<string>('');
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
 
+  const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
+
   // Reset detail selection if global active vehicle switches to a different rig
   useEffect(() => {
     if (selectedTripId) {
       const sel = trips.find((t) => t.id === selectedTripId);
-      if (sel && activeVehicleId && sel.vehicleId !== activeVehicleId) {
+      const belongsToActive = !sel || !activeVehicleId
+        ? true
+        : isTrailerActive
+        ? sel.trailerId === activeVehicleId
+        : sel.vehicleId === activeVehicleId;
+      if (!belongsToActive) {
         setSelectedTripId(null);
         setShowAssignPanel(false);
       }
     }
-  }, [activeVehicleId, selectedTripId, trips]);
+  }, [activeVehicleId, isTrailerActive, selectedTripId, trips]);
 
   const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
   const trailerMap = useMemo(() => new Map(trailers.map((t) => [t.id, t])), [trailers]);
@@ -130,8 +137,13 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
   }, [trips, expenses, vehicleMap]);
 
   const activeVehicleTrips = useMemo(
-    () => (activeVehicleId ? trips.filter((t) => t.vehicleId === activeVehicleId) : trips),
-    [trips, activeVehicleId]
+    () =>
+      activeVehicleId
+        ? trips.filter((t) =>
+            isTrailerActive ? t.trailerId === activeVehicleId : t.vehicleId === activeVehicleId
+          )
+        : trips,
+    [trips, activeVehicleId, isTrailerActive]
   );
 
   const filteredTrips = useMemo(() => {
@@ -169,14 +181,15 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
     [selectedTripExpenses]
   );
 
-  const detectionVehicle = useMemo(
-    () =>
+  const detectionVehicle = useMemo(() => {
+    if (isTrailerActive) return null;
+    return (
       activeVehicle ||
       (activeVehicleId ? motorizedVehicles.find((v) => v.id === activeVehicleId) : null) ||
       motorizedVehicles[0] ||
-      null,
-    [activeVehicle, activeVehicleId, motorizedVehicles]
-  );
+      null
+    );
+  }, [isTrailerActive, activeVehicle, activeVehicleId, motorizedVehicles]);
 
   const detectedTripResult = useMemo(
     () =>
@@ -233,7 +246,16 @@ export const TripsView: React.FC<TripsViewProps> = ({ onEditExpense }) => {
 
   const openCreateForm = () => {
     setEditingTrip(null);
-    setPrefillDraft(null);
+    if (isTrailerActive && activeVehicleId) {
+      setPrefillDraft({
+        vehicleId: motorizedVehicles[0]?.id || '',
+        category: 'towing',
+        towing: true,
+        trailerId: activeVehicleId,
+      });
+    } else {
+      setPrefillDraft(null);
+    }
     setPendingLinkExpenseIds([]);
     setTripModalOpen(true);
   };

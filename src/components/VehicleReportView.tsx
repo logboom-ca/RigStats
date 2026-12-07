@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
 import { useFleet } from '../context/FleetContext';
 import { useRecords } from '../context/RecordsContext';
@@ -11,7 +11,7 @@ import {
   calculateVehicleMaintenancePlanStatuses,
   estimateVehicleKmPerDay,
   exportVehicleReportToCsv,
-  getLatestOdometer,
+  getEffectiveAssetOdometer,
   getVehicleInsuranceExpiry,
   loadExcludedMaintenanceMatches,
   saveExcludedMaintenanceMatches,
@@ -91,26 +91,46 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
     () => loadExcludedMaintenanceMatches()
   );
 
+  const [navOverrideVehicleId, setNavOverrideVehicleId] = useState<string | null>(
+    initialVehicleId || null
+  );
+  const prevActiveVehicleIdRef = useRef(activeVehicleId);
+  const prevNavSeqRef = useRef(navigationSeq);
+
   const todayIso = getTodayIso();
 
   useEffect(() => {
     setActiveSubTab(initialTab);
-  }, [initialTab, navigationSeq]);
+    if (navigationSeq !== prevNavSeqRef.current) {
+      prevNavSeqRef.current = navigationSeq;
+      if (initialVehicleId) {
+        setNavOverrideVehicleId(initialVehicleId);
+      }
+    }
+  }, [initialTab, initialVehicleId, navigationSeq]);
+
+  useEffect(() => {
+    if (prevActiveVehicleIdRef.current !== activeVehicleId) {
+      prevActiveVehicleIdRef.current = activeVehicleId;
+      setNavOverrideVehicleId(null);
+    }
+  }, [activeVehicleId]);
 
   const effectiveVehicleId =
-    (activeVehicleId && motorizedVehicles.some((v) => v.id === activeVehicleId)
+    (navOverrideVehicleId && vehicles.some((v) => v.id === navOverrideVehicleId)
+      ? navOverrideVehicleId
+      : activeVehicleId && vehicles.some((v) => v.id === activeVehicleId)
       ? activeVehicleId
-      : initialVehicleId && motorizedVehicles.some((v) => v.id === initialVehicleId)
+      : initialVehicleId && vehicles.some((v) => v.id === initialVehicleId)
       ? initialVehicleId
-      : motorizedVehicles[0]?.id) || '';
+      : vehicles[0]?.id) || '';
 
   const selectedVehicle = useMemo(
-    () =>
-      motorizedVehicles.find((v) => v.id === effectiveVehicleId) ||
-      motorizedVehicles[0] ||
-      null,
-    [motorizedVehicles, effectiveVehicleId]
+    () => vehicles.find((v) => v.id === effectiveVehicleId) || vehicles[0] || null,
+    [vehicles, effectiveVehicleId]
   );
+
+  const isSelectedTrailer = selectedVehicle?.vehicleType === 'trailer';
 
   const selectedVehicleOpenIssuesCount = useMemo(() => {
     if (!selectedVehicle) return 0;
@@ -140,13 +160,19 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
 
   const latestOdometer = useMemo(() => {
     if (!selectedVehicle) return 0;
-    return getLatestOdometer(expenses, selectedVehicle.id, selectedVehicle.initialOdometer, tireEvents);
-  }, [selectedVehicle, expenses, tireEvents]);
+    return getEffectiveAssetOdometer(
+      selectedVehicle,
+      trips,
+      expenses,
+      motorizedVehicles,
+      tireEvents
+    );
+  }, [selectedVehicle, trips, expenses, motorizedVehicles, tireEvents]);
 
   const kmPerDay = useMemo(() => {
-    if (!selectedVehicle) return null;
+    if (!selectedVehicle || isSelectedTrailer) return null;
     return estimateVehicleKmPerDay(selectedVehicle, expenses, tireEvents);
-  }, [selectedVehicle, expenses, tireEvents]);
+  }, [selectedVehicle, isSelectedTrailer, expenses, tireEvents]);
 
   const vehiclePlanItems = useMemo(() => {
     if (!selectedVehicle) return [];
@@ -250,6 +276,19 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       })),
     [trailers, trips, expenses, motorizedVehicles]
   );
+
+  const selectedTrailerSummary = useMemo(() => {
+    if (!selectedVehicle || !isSelectedTrailer) return null;
+    return (
+      trailerReportRows.find((row) => row.trailer.id === selectedVehicle.id)?.summary ||
+      calculateTrailerMileage(selectedVehicle.id, trips, expenses, motorizedVehicles, selectedVehicle)
+    );
+  }, [selectedVehicle, isSelectedTrailer, trailerReportRows, trips, expenses, motorizedVehicles]);
+
+  const visibleTrailerReportRows = useMemo(() => {
+    if (!isSelectedTrailer || !selectedVehicle) return trailerReportRows;
+    return trailerReportRows.filter((row) => row.trailer.id === selectedVehicle.id);
+  }, [isSelectedTrailer, selectedVehicle, trailerReportRows]);
 
   const vehicleAllExpenses = useMemo(() => {
     if (!selectedVehicle) return [];
@@ -457,6 +496,10 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
             latestOdometer={latestOdometer}
             nextOilChange={nextOilChange}
             rotationDisplay={rotationDisplay}
+            mountedTireSummary={mountedTireSummary}
+            trailerSummary={selectedTrailerSummary}
+            openIssuesCount={selectedVehicleOpenIssuesCount}
+            checklistsDueCount={selectedVehicleChecklistsDueCount}
             summaryCounts={summaryCounts}
             lifetimeKpis={lifetimeKpis}
             accessoriesTotal={accessoriesTotal}
@@ -502,7 +545,7 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
           <FuelEfficiencyBreakdown
             selectedVehicle={selectedVehicle}
             vehicleAllExpenses={vehicleAllExpenses}
-            trailerReportRows={trailerReportRows}
+            trailerReportRows={visibleTrailerReportRows}
           />
 
           <VehicleDossierSections

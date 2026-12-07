@@ -67,12 +67,18 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   onSaved,
   onApplyToForm,
 }) => {
-  const { motorizedVehicles: vehicles, activeVehicleId, trips, driverDisplayName, addExpense } =
-    useApp();
+  const {
+    vehicles: allFleetVehicles,
+    motorizedVehicles,
+    activeVehicleId,
+    trips,
+    driverDisplayName,
+    addExpense,
+  } = useApp();
 
   const activeVehicles = useMemo(
-    () => vehicles.filter((v) => v.isActive !== false),
-    [vehicles]
+    () => motorizedVehicles.filter((v) => v.isActive !== false),
+    [motorizedVehicles]
   );
 
   const [vehicleId, setVehicleId] = useState<string>('');
@@ -111,9 +117,15 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
     if (!open) return;
 
     const fallbackVehicle =
-      defaultVehicleId || activeVehicleId || activeVehicles[0]?.id || vehicles[0]?.id || '';
-    const vehObj = vehicles.find((v) => v.id === fallbackVehicle);
-    const nextType: ExpenseType = extracted?.type || 'fuel';
+      defaultVehicleId ||
+      activeVehicleId ||
+      activeVehicles[0]?.id ||
+      allFleetVehicles[0]?.id ||
+      '';
+    const vehObj = allFleetVehicles.find((v) => v.id === fallbackVehicle);
+    const fallbackIsTrailer = vehObj?.vehicleType === 'trailer';
+    const rawType: ExpenseType = extracted?.type || (fallbackIsTrailer ? 'maintenance' : 'fuel');
+    const nextType: ExpenseType = fallbackIsTrailer && rawType === 'fuel' ? 'maintenance' : rawType;
     const nextUnit: VolumeUnit = extracted?.originalVolumeUnit === 'gal' ? 'gal' : 'L';
     const nextCurrency: CurrencyCode = extracted?.entryCurrency || extracted?.currency || 'CAD';
     const nativeTotal =
@@ -186,11 +198,23 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
     setErrorMsg(null);
 
     // Pre-select active trip for fuel/operating if one exists
-    const activeTrip = trips.find(
-      (t) => t.vehicleId === fallbackVehicle && t.status === 'active'
+    const activeTrip = trips.find((t) =>
+      fallbackIsTrailer
+        ? t.trailerId === fallbackVehicle && t.status === 'active'
+        : t.vehicleId === fallbackVehicle && t.status === 'active'
     );
     setTripId(nextType === 'fuel' || nextType === 'operating' ? activeTrip?.id || '' : '');
-  }, [open, extracted, preparedFile, scanMode, defaultVehicleId, activeVehicleId, activeVehicles, vehicles, trips]);
+  }, [
+    open,
+    extracted,
+    preparedFile,
+    scanMode,
+    defaultVehicleId,
+    activeVehicleId,
+    activeVehicles,
+    allFleetVehicles,
+    trips,
+  ]);
 
   // Escape key closes review without saving
   useEffect(() => {
@@ -202,14 +226,18 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, saving, onClose]);
 
-  const vehicleTrips = useMemo(
-    () => trips.filter((t) => t.vehicleId === vehicleId),
-    [trips, vehicleId]
-  );
-
   const selectedVehicle = useMemo(
-    () => vehicles.find((v) => v.id === vehicleId) || null,
-    [vehicles, vehicleId]
+    () => allFleetVehicles.find((v) => v.id === vehicleId) || null,
+    [allFleetVehicles, vehicleId]
+  );
+  const isTrailerSelected = selectedVehicle?.vehicleType === 'trailer';
+
+  const vehicleTrips = useMemo(
+    () =>
+      isTrailerSelected
+        ? trips.filter((t) => t.trailerId === vehicleId)
+        : trips.filter((t) => t.vehicleId === vehicleId),
+    [trips, vehicleId, isTrailerSelected]
   );
 
   const reviewWarnings = useMemo(() => {
@@ -235,6 +263,7 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
   if (!open) return null;
 
   const handleTypeChange = (nextType: ExpenseType) => {
+    if (isTrailerSelected && nextType === 'fuel') return;
     const prevType = type;
     setType(nextType);
     setPositions([]);
@@ -340,6 +369,10 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
         : undefined;
 
     if (type === 'fuel') {
+      if (isTrailerSelected) {
+        setErrorMsg('Fuel fill-ups must be logged on a tow vehicle with Towing enabled.');
+        return;
+      }
       if (!Number.isFinite(canonicalLitres) || canonicalLitres <= 0) {
         setErrorMsg(`Enter fuel volume in ${volumeUnit === 'gal' ? 'US gallons' : 'litres'}.`);
         return;
@@ -595,25 +628,34 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
             </div>
           )}
 
-          {/* Vehicle Selector */}
+          {/* Vehicle / Asset Selector */}
           <div>
             <label className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5">
-              Vehicle
+              {isTrailerSelected ? 'Trailer Asset' : 'Vehicle'}
             </label>
-            {vehicles.length === 0 ? (
+            {allFleetVehicles.length === 0 ? (
               <p className="rounded-lg border border-[#C96F43]/50 bg-[#C96F43]/10 p-3 text-xs text-[#C96F43]">
                 No vehicles found in this household yet. Add a vehicle in Settings first.
               </p>
             ) : (
               <select
                 value={vehicleId}
-                onChange={(e) => setVehicleId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setVehicleId(nextId);
+                  const nextAsset = allFleetVehicles.find((v) => v.id === nextId);
+                  if (nextAsset?.vehicleType === 'trailer' && type === 'fuel') {
+                    setType('maintenance');
+                    setSubCategory(getDefaultSubCategoryForType('maintenance'));
+                  }
+                }}
                 required
                 className={inputClass}
               >
-                {vehicles.map((veh) => (
+                {allFleetVehicles.map((veh) => (
                   <option key={veh.id} value={veh.id}>
                     {veh.name} ({veh.year} {veh.make} {veh.model})
+                    {veh.vehicleType === 'trailer' ? ' · Trailer' : ''}
                   </option>
                 ))}
               </select>
@@ -628,14 +670,18 @@ export const ReceiptReviewDrawer: React.FC<ReceiptReviewDrawerProps> = ({
             <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]">
               {typeOptions.map(({ id, label, Icon }) => {
                 const active = type === id;
+                const disabled = id === 'fuel' && isTrailerSelected;
                 return (
                   <button
                     key={id}
                     type="button"
+                    disabled={disabled}
                     onClick={() => handleTypeChange(id)}
                     className={`min-h-[38px] flex items-center justify-center gap-1 rounded-md text-xs font-medium transition-colors ${
                       active
                         ? 'bg-[#C96F43] text-white'
+                        : disabled
+                        ? 'text-[#555B55]/45 dark:text-[#9FA6A0]/40 cursor-not-allowed'
                         : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
                     }`}
                   >

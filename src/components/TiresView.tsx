@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CalendarClock,
+  Caravan,
   CheckCircle2,
   CircleDot,
   Clock,
@@ -22,7 +23,7 @@ import {
   calculateTireSetStats,
   formatCurrency,
   formatNumber,
-  getLatestOdometer,
+  getEffectiveAssetOdometer,
   getUnlinkedServiceRotationsForVehicle,
   isServiceSyncedRotationEventId,
 } from '../utils/calculations';
@@ -30,6 +31,7 @@ import { getLocalDateString, getLocalTimeString } from '../utils/telemetry';
 import {
   TIRE_ROTATION_PATTERNS,
   TIRE_SEASON_META,
+  getTrailerTypeLabel,
   type Expense,
   type TireEvent,
   type TireEventType,
@@ -73,8 +75,10 @@ interface TiresViewProps {
 
 export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = false }) => {
   const {
+    vehicles,
     motorizedVehicles,
     activeVehicleId,
+    trips,
     expenses,
     maintenancePlans,
     tireSets,
@@ -89,44 +93,52 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   } = useApp();
 
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>(
-    vehicleId || activeVehicleId || motorizedVehicles[0]?.id || ''
+    vehicleId || activeVehicleId || vehicles[0]?.id || ''
   );
   const [historySetFilter, setHistorySetFilter] = useState<string>('all');
   const [confirmDeleteSetId, setConfirmDeleteSetId] = useState<string | null>(null);
   const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<string | null>(null);
 
-  // Sync vehicle scope with parent Vehicle Report module or global active vehicle
+  // Sync vehicle/trailer scope with parent Vehicle Report module or global active asset
   useEffect(() => {
     if (vehicleId) {
       setSelectedVehicleId(vehicleId);
       setHistorySetFilter('all');
       return;
     }
-    if (activeVehicleId && motorizedVehicles.some((v) => v.id === activeVehicleId)) {
+    if (activeVehicleId && vehicles.some((v) => v.id === activeVehicleId)) {
       setSelectedVehicleId(activeVehicleId);
       setHistorySetFilter('all');
       return;
     }
-    if (motorizedVehicles.length === 0) {
+    if (vehicles.length === 0) {
       setSelectedVehicleId('');
       return;
     }
-    if (!motorizedVehicles.some((v) => v.id === selectedVehicleId)) {
-      setSelectedVehicleId(motorizedVehicles[0].id);
+    if (!vehicles.some((v) => v.id === selectedVehicleId)) {
+      setSelectedVehicleId(vehicles[0].id);
     }
-  }, [vehicleId, activeVehicleId, motorizedVehicles, selectedVehicleId]);
+  }, [vehicleId, activeVehicleId, vehicles, selectedVehicleId]);
 
   const effectiveVehicleId = vehicleId || activeVehicleId || selectedVehicleId;
 
   const activeVehicle = useMemo(
-    () => motorizedVehicles.find((v) => v.id === effectiveVehicleId) || motorizedVehicles[0] || null,
-    [motorizedVehicles, effectiveVehicleId]
+    () => vehicles.find((v) => v.id === effectiveVehicleId) || vehicles[0] || null,
+    [vehicles, effectiveVehicleId]
   );
+
+  const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
 
   const latestOdo = useMemo(() => {
     if (!activeVehicle) return 0;
-    return getLatestOdometer(expenses, activeVehicle.id, activeVehicle.initialOdometer, tireEvents);
-  }, [activeVehicle, expenses, tireEvents]);
+    return getEffectiveAssetOdometer(
+      activeVehicle,
+      trips,
+      expenses,
+      motorizedVehicles,
+      tireEvents
+    );
+  }, [activeVehicle, trips, expenses, motorizedVehicles, tireEvents]);
 
   const vehicleTireSets = useMemo(() => {
     if (!activeVehicle) return [];
@@ -550,7 +562,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
   const inputClass =
     'w-full h-10 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 text-sm text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43] focus:ring-2 focus:ring-[#C96F43]/20';
 
-  if (motorizedVehicles.length === 0) {
+  if (vehicles.length === 0) {
     return (
       <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-8 text-center space-y-2">
         <CircleDot className="w-8 h-8 text-[#87968D] mx-auto" />
@@ -558,8 +570,8 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
           No Vehicles Configured
         </h1>
         <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] max-w-md mx-auto">
-          Add a motorized vehicle in Fleet or Settings first to track All-Season and Winter tire
-          sets, seasonal swaps, rotations, and tread wear.
+          Add a vehicle or trailer in Fleet or Settings first to track tire sets, seasonal swaps,
+          rotations, and tread wear.
         </p>
       </div>
     );
@@ -581,8 +593,8 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
               </h2>
             </div>
             <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
-              Current Odometer {formatNumber(latestOdo)} km · {vehicleTireSets.length}{' '}
-              {vehicleTireSets.length === 1 ? 'tire set' : 'tire sets'}
+              {isTrailerActive ? 'Towed Odo' : 'Current Odometer'} {formatNumber(latestOdo)} km ·{' '}
+              {vehicleTireSets.length} {vehicleTireSets.length === 1 ? 'tire set' : 'tire sets'}
               {mountedSet ? ` · Mounted: ${mountedSet.name}` : ' · None mounted'}
             </p>
           </div>
@@ -660,14 +672,20 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
             </div>
           </div>
 
-          {/* Active Vehicle Scope Readout + Latest Odometer Anchor */}
+          {/* Active Vehicle / Trailer Scope Readout + Latest Odometer Anchor */}
           <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] px-1">
+            <div className="inline-flex flex-wrap items-center gap-2 text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] px-1">
               <span
                 className="w-2.5 h-2.5 rounded-full shrink-0"
                 style={{ backgroundColor: activeVehicle?.color || '#87968D' }}
               />
               <span>{activeVehicle?.name}</span>
+              {isTrailerActive && activeVehicle && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#E3DED4] dark:bg-[#1E211F] text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                  <Caravan className="w-3 h-3 text-[#87968D]" />
+                  {getTrailerTypeLabel(activeVehicle.trailerType)}
+                </span>
+              )}
               <span className="font-normal text-[#555B55] dark:text-[#9FA6A0]">
                 ({activeVehicle?.year} {activeVehicle?.make} {activeVehicle?.model})
               </span>
@@ -676,7 +694,7 @@ export const TiresView: React.FC<TiresViewProps> = ({ vehicleId, embedded = fals
             <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] px-1 shrink-0">
               <span className="inline-flex items-center gap-1.5">
                 <Gauge className="w-3.5 h-3.5 text-[#87968D]" />
-                Latest Odo:{' '}
+                {isTrailerActive ? 'Towed Odo:' : 'Latest Odo:'}{' '}
                 <strong className="text-[#1A1D1A] dark:text-[#F2EFE9]">
                   {formatNumber(latestOdo)} km
                 </strong>

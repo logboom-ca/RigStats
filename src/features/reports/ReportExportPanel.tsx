@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AlertOctagon,
+  Caravan,
   CircleDot,
   ClipboardCheck,
   Download,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   TIRE_SEASON_META,
+  getTrailerTypeLabel,
   type Expense,
   type ExpenseType,
   type TireEvent,
@@ -67,9 +69,17 @@ export const ReportExportPanel: React.FC<ReportExportPanelProps> = ({
             style={{ backgroundColor: selectedVehicle.color }}
           />
           <div className="min-w-0">
-            <p className="text-sm font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
-              {selectedVehicle.name}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-bold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
+                {selectedVehicle.name}
+              </p>
+              {selectedVehicle.vehicleType === 'trailer' && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#E3DED4] dark:bg-[#1E211F] text-[10px] font-medium text-[#555B55] dark:text-[#9FA6A0] shrink-0">
+                  <Caravan className="w-3 h-3 text-[#87968D]" />
+                  {getTrailerTypeLabel(selectedVehicle.trailerType)}
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-[#555B55] dark:text-[#9FA6A0] truncate">
               {selectedVehicle.year} {selectedVehicle.make} {selectedVehicle.model}
               {selectedVehicle.licensePlate ? ` · ${selectedVehicle.licensePlate}` : ''}

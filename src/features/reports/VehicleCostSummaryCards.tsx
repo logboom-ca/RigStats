@@ -2,10 +2,14 @@ import React, { useState } from 'react';
 import { Pencil, X } from 'lucide-react';
 import {
   CURRENCY_CODES,
+  getTrailerTypeLabel,
   type CurrencyCode,
   type Expense,
   type KpiSummary,
   type MaintenancePlanItemStatus,
+  type TireSet,
+  type TireSetStats,
+  type TrailerMileageSummary,
   type Vehicle,
 } from '../../types';
 import {
@@ -38,6 +42,10 @@ interface VehicleCostSummaryCardsProps {
   latestOdometer: number;
   nextOilChange: MaintenancePlanItemStatus | null;
   rotationDisplay: RotationDisplay | null;
+  mountedTireSummary?: { set: TireSet; stats: TireSetStats } | null;
+  trailerSummary?: TrailerMileageSummary | null;
+  openIssuesCount?: number;
+  checklistsDueCount?: number;
   summaryCounts: PlanSummaryCounts;
   lifetimeKpis: KpiSummary | null;
   accessoriesTotal: number;
@@ -55,6 +63,10 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
   latestOdometer,
   nextOilChange,
   rotationDisplay,
+  mountedTireSummary,
+  trailerSummary,
+  openIssuesCount = 0,
+  checklistsDueCount = 0,
   summaryCounts,
   lifetimeKpis,
   accessoriesTotal,
@@ -63,6 +75,7 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
   onEditVehicle,
   onEditExpense,
 }) => {
+  const isTrailer = selectedVehicle.vehicleType === 'trailer';
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [pDate, setPDate] = useState('');
   const [pPrice, setPPrice] = useState('');
@@ -125,7 +138,11 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-[#D4CEC2]/80 dark:border-[#343A35]/80">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#555B55] dark:text-[#9FA6A0]">
-              <span>Vehicle Health &amp; Maintenance Report</span>
+              <span>
+                {isTrailer
+                  ? 'Trailer Health & Maintenance Report'
+                  : 'Vehicle Health & Maintenance Report'}
+              </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">Generated {todayIso}</span>
               {activePresetLabel && (
@@ -147,8 +164,10 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
             <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
               {selectedVehicle.year} {selectedVehicle.make} {selectedVehicle.model}
               <span aria-hidden="true"> · </span>
-              {selectedVehicle.fuelType} Fuel
-              {kmPerDay !== null && (
+              {isTrailer
+                ? getTrailerTypeLabel(selectedVehicle.trailerType)
+                : `${selectedVehicle.fuelType} Fuel`}
+              {!isTrailer && kmPerDay !== null && (
                 <>
                   <span aria-hidden="true"> · </span>
                   <span className="font-mono tabular-nums">
@@ -162,7 +181,7 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
 
           <div className="text-left sm:text-right">
             <span className="block text-xs text-[#555B55] dark:text-[#9FA6A0]">
-              Current Odometer
+              {isTrailer ? 'Cumulative Towed' : 'Current Odometer'}
             </span>
             <span className="font-mono tabular-nums text-2xl sm:text-3xl font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
               {formatNumber(latestOdometer)}{' '}
@@ -172,6 +191,109 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
         </div>
 
         {/* 4-Column Quantitative Next-Service & Operating Strip */}
+        {isTrailer ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
+            {/* 1. Total Towed & Off-Road Distance */}
+            <div className="space-y-1.5 sm:pr-4 xl:border-r border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+              <span className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                Towed &amp; Off-Road Distance
+              </span>
+              <p className="font-mono tabular-nums text-2xl font-bold text-[#C96F43]">
+                {formatNumber(latestOdometer)} km
+              </p>
+              <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                {trailerSummary?.tripCount ?? 0} trips ·{' '}
+                {formatNumber(trailerSummary?.offRoadDistanceKm ?? 0)} km off-road
+              </p>
+            </div>
+
+            {/* 2. Tire Set Mileage & Rotation */}
+            <div className="space-y-1.5 sm:pr-4 xl:border-r border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                  Tire Set Mileage
+                </span>
+                {rotationDisplay && (
+                  <span
+                    className={`text-xs font-semibold ${
+                      rotationDisplay.status === 'overdue'
+                        ? 'text-[#B8432E] dark:text-[#F07E68]'
+                        : rotationDisplay.status === 'due_soon'
+                        ? 'text-[#C96F43]'
+                        : 'text-[#4E5E55] dark:text-[#B5C4BB]'
+                    }`}
+                  >
+                    {rotationDisplay.status === 'overdue'
+                      ? 'Overdue'
+                      : rotationDisplay.status === 'due_soon'
+                      ? 'Due Soon'
+                      : 'On Track'}
+                  </span>
+                )}
+              </div>
+              {mountedTireSummary ? (
+                <>
+                  <p className="font-mono tabular-nums text-2xl font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                    {formatNumber(mountedTireSummary.stats.totalKm)} km
+                  </p>
+                  <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] truncate">
+                    {mountedTireSummary.set.name}
+                    {rotationDisplay
+                      ? ` · ${
+                          rotationDisplay.kmRemaining <= 0
+                            ? `${formatNumber(Math.abs(rotationDisplay.kmRemaining))} km past`
+                            : `${formatNumber(rotationDisplay.kmRemaining)} km to rot.`
+                        }`
+                      : ''}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-mono tabular-nums text-2xl font-bold text-[#555B55] dark:text-[#9FA6A0]">
+                    —
+                  </p>
+                  <p className="text-xs text-[#555B55] dark:text-[#9FA6A0]">
+                    Add a trailer tire set in Tires tab
+                  </p>
+                </>
+              )}
+            </div>
+
+            {/* 3. Schedule, Open Issues & Checklists */}
+            <div className="space-y-1.5 sm:pr-4 xl:border-r border-[#D4CEC2]/70 dark:border-[#343A35]/70">
+              <span className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                Maintenance, Issues &amp; Checks
+              </span>
+              <p className="font-mono tabular-nums text-2xl font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {summaryCounts.total > 0 ? `${summaryCounts.ok} / ${summaryCounts.total}` : '0'}
+                <span className="text-xs font-sans font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1.5">
+                  on track
+                </span>
+              </p>
+              <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                {openIssuesCount} open {openIssuesCount === 1 ? 'issue' : 'issues'} ·{' '}
+                {checklistsDueCount} due {checklistsDueCount === 1 ? 'check' : 'checks'}
+              </p>
+            </div>
+
+            {/* 4. Lifetime Maintenance & Operating Spend */}
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                Lifetime Maint. &amp; Operating
+              </span>
+              <p className="font-mono tabular-nums text-2xl font-bold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                {lifetimeKpis ? formatCurrency(lifetimeKpis.totalSpend) : '$0.00'}
+              </p>
+              <p className="text-xs font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0]">
+                Maint {lifetimeKpis ? formatCurrency(lifetimeKpis.maintenanceSpend) : '$0.00'} ·
+                Ins/Op{' '}
+                {lifetimeKpis
+                  ? formatCurrency(lifetimeKpis.insuranceSpend + lifetimeKpis.operatingSpend)
+                  : '$0.00'}
+              </p>
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
           {/* 1. Distance to Next Oil Change */}
           <div className="space-y-1.5 sm:pr-4 xl:border-r border-[#D4CEC2]/70 dark:border-[#343A35]/70">
@@ -335,6 +457,7 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
             </p>
           </div>
         </div>
+        )}
 
         {/* Acquisition & Ownership Profile Strip */}
         <div className="pt-4 border-t border-[#D4CEC2]/80 dark:border-[#343A35]/80 space-y-2.5">
@@ -423,14 +546,15 @@ export const VehicleCostSummaryCards: React.FC<VehicleCostSummaryCardsProps> = (
             </div>
             <div>
               <span className="block text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                Purchase Odometer
+                {isTrailer ? 'Starting Towed km' : 'Purchase Odometer'}
               </span>
               <span className="font-mono tabular-nums font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                 {formatNumber(selectedVehicle.initialOdometer)} km
               </span>
               {latestOdometer > selectedVehicle.initialOdometer && (
                 <span className="block font-mono tabular-nums text-[10px] text-[#555B55] dark:text-[#9FA6A0]">
-                  +{formatNumber(latestOdometer - selectedVehicle.initialOdometer)} km owned
+                  +{formatNumber(latestOdometer - selectedVehicle.initialOdometer)} km{' '}
+                  {isTrailer ? 'tracked' : 'owned'}
                 </span>
               )}
             </div>

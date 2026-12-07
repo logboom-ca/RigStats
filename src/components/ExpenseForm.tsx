@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -133,7 +134,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
         ) : (
           <div
             className={`grid gap-1.5 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] ${
-              (state.selectedVehicle?.vehicleType === 'trailer'
+              (state.type !== 'fuel' || state.isTrailerAsset
                 ? state.allFleetVehicles
                 : state.vehicles
               ).length <= 2
@@ -141,7 +142,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
                 : 'grid-cols-2 sm:grid-cols-3'
             }`}
           >
-            {(state.selectedVehicle?.vehicleType === 'trailer'
+            {(state.type !== 'fuel' || state.isTrailerAsset
               ? state.allFleetVehicles
               : state.vehicles
             ).map((veh) => {
@@ -179,14 +180,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
         <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]">
           {typeOptions.map(({ id, label, Icon }) => {
             const active = state.type === id;
+            const disabled = id === 'fuel' && state.isTrailerAsset;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => state.handleTypeChange(id)}
+                disabled={disabled}
+                title={
+                  disabled
+                    ? 'Fuel fill-ups are logged on the tow vehicle with Towing enabled'
+                    : undefined
+                }
+                onClick={() => {
+                  if (!disabled) state.handleTypeChange(id);
+                }}
                 className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-md px-1.5 sm:px-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-[#C96F43] text-white'
+                    : disabled
+                    ? 'text-[#555B55]/45 dark:text-[#9FA6A0]/40 cursor-not-allowed'
                     : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
                 }`}
               >
@@ -196,6 +208,25 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
             );
           })}
         </div>
+        {state.isTrailerAsset && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/55 dark:bg-[#181A18]/60 px-3 py-2 text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+            <span>
+              Fuel fill-ups are logged on the tow vehicle with{' '}
+              <strong className="font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">Towing</strong>{' '}
+              enabled.
+            </span>
+            {state.primaryTowVehicle && (
+              <button
+                type="button"
+                onClick={state.handleSwitchToTowVehicleForFuel}
+                className="min-h-[30px] px-2.5 rounded-md border border-[#C96F43]/40 bg-[#C96F43]/10 hover:bg-[#C96F43]/18 text-[#C96F43] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+              >
+                <span>Switch to {state.primaryTowVehicle.name}</span>
+                <ArrowRight className="w-3 h-3 shrink-0" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Auto-Prepopulated Date, Time & Odometer Row */}
@@ -250,13 +281,20 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
               htmlFor="exp-odo"
               className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
             >
-              Odometer (km)
+              {state.isTrailerAsset ? 'Odometer (km, optional)' : 'Odometer (km)'}
             </label>
-            {state.latestOdoHint > 0 && !initialExpense && (
+            {state.isTrailerAsset ? (
+              <span
+                className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+                title="Cumulative towed distance recorded from linked trips and towing fill-ups"
+              >
+                Towed odo: {state.trailerTowedOdometer.toLocaleString()} km
+              </span>
+            ) : state.latestOdoHint > 0 && !initialExpense ? (
               <span className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap">
                 Last {state.latestOdoHint.toLocaleString()} km
               </span>
-            )}
+            ) : null}
           </div>
           <div className="flex items-center gap-1.5">
             <input
@@ -265,39 +303,49 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
               inputMode="numeric"
               min="0"
               step="1"
-              placeholder={state.latestOdoHint > 0 ? String(state.latestOdoHint + 500) : 'e.g. 8450'}
+              placeholder={
+                state.isTrailerAsset
+                  ? 'Optional (0 allowed)'
+                  : state.latestOdoHint > 0
+                  ? String(state.latestOdoHint + 500)
+                  : 'e.g. 8450'
+              }
               value={state.odometer}
               onChange={(e) => state.handleOdometerChange(e.target.value)}
               className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
             />
-            <button
-              type="button"
-              onClick={state.handleEstimateOdometer}
-              title="Estimate missing odometer from surrounding entries and vehicle fuel economy"
-              className={`${compact ? 'h-11' : 'h-12'} px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#1E211F] hover:border-[#C96F43] text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors`}
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
-              <span>Estimate</span>
-            </button>
+            {!state.isTrailerAsset && (
+              <button
+                type="button"
+                onClick={state.handleEstimateOdometer}
+                title="Estimate missing odometer from surrounding entries and vehicle fuel economy"
+                className={`${compact ? 'h-11' : 'h-12'} px-2.5 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#1E211F] hover:border-[#C96F43] text-[#1A1D1A] dark:text-[#F2EFE9] hover:text-[#C96F43] text-[11px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#C96F43] shrink-0" />
+                <span>Estimate</span>
+              </button>
+            )}
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#555B55] dark:text-[#9FA6A0] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={state.odometerEstimated}
-                onChange={(e) => state.setOdometerEstimated(e.target.checked)}
-                className="w-3.5 h-3.5 rounded accent-[#C96F43]"
-              />
-              <span>
-                Estimated reading
-                {state.odometerEstimated && (
-                  <span className="ml-1 px-1 py-0.5 rounded bg-[#C96F43]/15 text-[#C96F43] text-[9px] font-semibold">
-                    Est.
-                  </span>
-                )}
-              </span>
-            </label>
-          </div>
+          {!state.isTrailerAsset && (
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#555B55] dark:text-[#9FA6A0] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={state.odometerEstimated}
+                  onChange={(e) => state.setOdometerEstimated(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded accent-[#C96F43]"
+                />
+                <span>
+                  Estimated reading
+                  {state.odometerEstimated && (
+                    <span className="ml-1 px-1 py-0.5 rounded bg-[#C96F43]/15 text-[#C96F43] text-[9px] font-semibold">
+                      Est.
+                    </span>
+                  )}
+                </span>
+              </label>
+            </div>
+          )}
           {state.odometerEstimateHint && (
             <p className="text-[11px] text-[#C96F43] mt-1">{state.odometerEstimateHint}</p>
           )}
@@ -306,6 +354,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
 
       {/* Inline Non-Blocking Odometer Sanity Warning (shown when not already covered by fuel anomaly banner) */}
       {!initialExpense &&
+        !state.isTrailerAsset &&
         state.odometer.trim() !== '' &&
         state.latestOdoHint > 0 &&
         Number.isFinite(parseFloat(state.odometer)) &&
@@ -973,7 +1022,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
         )}
         <button
           type="submit"
-          disabled={state.submitting || state.vehicles.length === 0}
+          disabled={state.submitting || state.allFleetVehicles.length === 0}
           className="flex-1 min-h-[48px] px-5 rounded-lg bg-[#C96F43] hover:bg-[#B05B32] disabled:opacity-60 text-white text-sm font-semibold transition-colors active:scale-[0.99]"
         >
           {state.submitting

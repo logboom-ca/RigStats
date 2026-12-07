@@ -2,6 +2,7 @@ import type {
   Expense,
   FuelEconomyPoint,
   SuggestedTrip,
+  TireEvent,
   TrailerMileageSummary,
   Trip,
   TripSummaryStats,
@@ -13,6 +14,7 @@ import {
   computeDistanceForVehicle,
   daysBetweenIsoDates,
   formatNumber,
+  getLatestOdometer,
   parseUtcDateMs,
 } from './shared';
 import {
@@ -415,6 +417,28 @@ export function calculateTrailerMileage(
     tripCount: linkedTrips.length,
     standaloneFuelCount: standaloneLogs.length,
   };
+}
+
+/**
+ * Returns the effective current odometer (in km) for either a motorized vehicle or a trailer.
+ * For trailers, combines `initialOdometer` + cumulative towed distance and takes the max against
+ * any manually recorded trailer expense or tire event odometer.
+ */
+export function getEffectiveAssetOdometer(
+  asset: Vehicle | null | undefined,
+  trips: Trip[],
+  allExpenses: Expense[],
+  vehicles: Vehicle[] = [],
+  tireEvents: TireEvent[] = []
+): number {
+  if (!asset) return 0;
+  const loggedOdo = getLatestOdometer(allExpenses, asset.id, asset.initialOdometer || 0, tireEvents);
+  if (asset.vehicleType !== 'trailer') {
+    return loggedOdo;
+  }
+  const trailerSummary = calculateTrailerMileage(asset.id, trips, allExpenses, vehicles, asset);
+  const cumulativeTowed = (asset.initialOdometer || 0) + trailerSummary.totalKm;
+  return Math.max(loggedOdo, cumulativeTowed);
 }
 
 /**

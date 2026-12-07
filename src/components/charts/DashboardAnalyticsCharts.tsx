@@ -28,6 +28,7 @@ interface DashboardAnalyticsChartsProps {
   expenses: Expense[];
   vehicles: Vehicle[];
   activeVehicle: Vehicle | null;
+  isTrailerActive?: boolean;
   onQuickAdd: () => void;
   chartMode: PrimaryChartMode;
   onChartModeChange: (mode: PrimaryChartMode) => void;
@@ -42,6 +43,7 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
   expenses,
   vehicles,
   activeVehicle,
+  isTrailerActive = false,
   onQuickAdd,
   chartMode,
   onChartModeChange,
@@ -51,6 +53,22 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
   amortizeCoverage,
   theme,
 }) => {
+  if (isTrailerActive) {
+    return (
+      <section className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5">
+        <div className="mb-4">
+          <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+            Monthly Operating Costs
+          </h2>
+          <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
+            Stacked CAD breakdown across Maintenance, Insurance, and Operating
+          </p>
+        </div>
+        <MonthlyCostsChart data={monthlyData} amortizeCoverage={amortizeCoverage} />
+      </section>
+    );
+  }
+
   return (
     <>
       {/* Historical Fuel Prices Trend (with Time Period Options) */}

@@ -55,15 +55,21 @@ export const FuelEfficiencyBreakdown: React.FC<FuelEfficiencyBreakdownProps> = (
   vehicleAllExpenses,
   trailerReportRows,
 }) => {
+  const isTrailer = selectedVehicle.vehicleType === 'trailer';
+
   const economyBreakdown = useMemo(() => {
+    if (isTrailer) {
+      const empty = summarizeBucket([]);
+      return { totalIntervals: 0, paved: empty, towing: empty, offRoad: empty };
+    }
     const series = calculateFuelEconomySeries(vehicleAllExpenses, [selectedVehicle]);
     const paved = summarizeBucket(series.filter((p) => !p.towing && !p.isOffRoad));
     const towing = summarizeBucket(series.filter((p) => p.towing));
     const offRoad = summarizeBucket(series.filter((p) => p.isOffRoad));
     return { totalIntervals: series.length, paved, towing, offRoad };
-  }, [vehicleAllExpenses, selectedVehicle]);
+  }, [vehicleAllExpenses, selectedVehicle, isTrailer]);
 
-  const showFuelBreakdown = economyBreakdown.totalIntervals > 0;
+  const showFuelBreakdown = !isTrailer && economyBreakdown.totalIntervals > 0;
   const showTrailerRollup = trailerReportRows.length > 0;
 
   if (!showFuelBreakdown && !showTrailerRollup) return null;
@@ -160,10 +166,12 @@ export const FuelEfficiencyBreakdown: React.FC<FuelEfficiencyBreakdownProps> = (
             <div>
               <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] inline-flex items-center gap-2">
                 <Caravan className="w-4 h-4 text-[#87968D] shrink-0" />
-                Trailers &amp; Towing Rollup
+                {isTrailer ? 'Towing & Mileage Breakdown' : 'Trailers & Towing Rollup'}
               </h2>
               <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                Cumulative towed distance, off-road towing, and linked trips across fleet trailers
+                {isTrailer
+                  ? 'Cumulative towed distance, off-road towing, and linked trips recorded for this trailer'
+                  : 'Cumulative towed distance, off-road towing, and linked trips across fleet trailers'}
               </p>
             </div>
           </div>

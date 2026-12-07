@@ -53,6 +53,7 @@ export {
   findDateRangeCandidateExpenses,
   calculateTripStats,
   calculateTrailerMileage,
+  getEffectiveAssetOdometer,
   calculateVehicleMileageBreakdown,
   detectSuggestedTripsWithMeta,
   detectSuggestedTrips,

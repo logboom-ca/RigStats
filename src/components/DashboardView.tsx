@@ -42,6 +42,8 @@ import {
   calculateFuelEconomySeries,
   calculateKpis,
   calculateMonthlyOperatingCosts,
+  calculateTireSetStats,
+  calculateTrailerMileage,
   calculateUpcomingMaintenanceAlerts,
   calculateVehicleMileageBreakdown,
   filterExpenses,
@@ -50,7 +52,7 @@ import {
   formatPricePerLitre,
   getAvailableYears,
   getDateRangeBounds,
-  getLatestOdometer,
+  getEffectiveAssetOdometer,
   lPer100KmToMpgUs,
 } from '../utils/calculations';
 import { ViewLoadingSkeleton } from './ViewLoadingSkeleton';
@@ -59,6 +61,7 @@ import {
   CATEGORY_META,
   ISSUE_CATEGORY_LABELS,
   ISSUE_SEVERITY_META,
+  getTrailerTypeLabel,
   isUnresolvedIssueStatus,
   type DashboardFilters,
   type DateRangePreset,
@@ -167,7 +170,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
   };
 
-  const effectiveVehicleScope = activeVehicleId || vehicles[0]?.id || 'all';
+  const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
+  const effectiveVehicleScope =
+    activeVehicleId || vehicles[0]?.id || allFleetVehicles[0]?.id || 'all';
 
   const scopedFilters = useMemo<DashboardFilters>(
     () => ({
@@ -201,6 +206,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .filter((issue) => {
         if (!isUnresolvedIssueStatus(issue.status)) return false;
         if (effectiveVehicleScope === 'all') return true;
+        if (isTrailerActive) return issue.vehicleId === effectiveVehicleScope;
         return issue.vehicleId === effectiveVehicleScope || trailerIdSet.has(issue.vehicleId);
       })
       .sort((a, b) => {
@@ -208,13 +214,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         if (sevDiff !== 0) return sevDiff;
         return b.reportedDate.localeCompare(a.reportedDate);
       });
-  }, [vehicleIssues, trailers, effectiveVehicleScope]);
+  }, [vehicleIssues, trailers, effectiveVehicleScope, isTrailerActive]);
 
   const dashboardChecklistAlerts = useMemo(() => {
     const trailerIdSet = new Set(trailers.map((t) => t.id));
     const relevantAssets =
       effectiveVehicleScope === 'all'
         ? allFleetVehicles
+        : isTrailerActive
+        ? allFleetVehicles.filter((v) => v.id === effectiveVehicleScope)
         : allFleetVehicles.filter(
             (v) => v.id === effectiveVehicleScope || trailerIdSet.has(v.id)
           );
@@ -234,13 +242,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     allFleetVehicles,
     trailers,
     effectiveVehicleScope,
+    isTrailerActive,
     expenses,
     tireEvents,
   ]);
 
   const kpis = useMemo(
-    () => calculateKpis(filteredExpenses, expenses, vehicles, scopedFilters),
-    [filteredExpenses, expenses, vehicles, scopedFilters]
+    () => calculateKpis(filteredExpenses, expenses, allFleetVehicles, scopedFilters),
+    [filteredExpenses, expenses, allFleetVehicles, scopedFilters]
   );
 
   const fuelEconomyPoints = useMemo(
@@ -265,25 +274,52 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const activeMileageBreakdown = useMemo(
     () =>
-      activeVehicle
+      activeVehicle && !isTrailerActive
         ? calculateVehicleMileageBreakdown(activeVehicle, trips, expenses)
         : null,
-    [activeVehicle, trips, expenses]
+    [activeVehicle, isTrailerActive, trips, expenses]
+  );
+
+  const activeTrailerSummary = useMemo(
+    () =>
+      activeVehicle && isTrailerActive
+        ? calculateTrailerMileage(activeVehicle.id, trips, expenses, vehicles, activeVehicle)
+        : null,
+    [activeVehicle, isTrailerActive, trips, expenses, vehicles]
   );
 
   const activeLatestOdometer = useMemo(
     () =>
       activeVehicle
-        ? getLatestOdometer(expenses, activeVehicle.id, activeVehicle.initialOdometer, tireEvents)
+        ? getEffectiveAssetOdometer(activeVehicle, trips, expenses, vehicles, tireEvents)
         : 0,
-    [activeVehicle, expenses, tireEvents]
+    [activeVehicle, trips, expenses, vehicles, tireEvents]
   );
+
+  const mountedTrailerTireSummary = useMemo(() => {
+    if (!activeVehicle || !isTrailerActive) return null;
+    const mounted =
+      tireSets.find((t) => t.vehicleId === activeVehicle.id && t.status === 'mounted') || null;
+    if (!mounted) return null;
+    return {
+      set: mounted,
+      stats: calculateTireSetStats(
+        mounted,
+        tireEvents,
+        activeLatestOdometer,
+        expenses,
+        maintenancePlans
+      ),
+    };
+  }, [activeVehicle, isTrailerActive, tireSets, tireEvents, activeLatestOdometer, expenses, maintenancePlans]);
 
   const maintenanceAlerts = useMemo(() => {
     const trailerIdSet = new Set(trailers.map((t) => t.id));
     const alertAssets =
       effectiveVehicleScope === 'all'
         ? allFleetVehicles
+        : isTrailerActive
+        ? allFleetVehicles.filter((v) => v.id === effectiveVehicleScope)
         : allFleetVehicles.filter(
             (v) => v.id === effectiveVehicleScope || trailerIdSet.has(v.id)
           );
@@ -296,7 +332,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       undefined,
       maintenancePlans
     );
-  }, [allFleetVehicles, trailers, expenses, tireSets, tireEvents, effectiveVehicleScope, maintenancePlans]);
+  }, [
+    allFleetVehicles,
+    trailers,
+    expenses,
+    tireSets,
+    tireEvents,
+    effectiveVehicleScope,
+    isTrailerActive,
+    maintenancePlans,
+  ]);
 
   const alertCounts = useMemo(() => {
     let overdue = 0;
@@ -377,11 +422,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] truncate">
                     {activeVehicle.name}
+                    {isTrailerActive && (
+                      <span className="ml-2 text-[11px] font-medium text-[#555B55] dark:text-[#9FA6A0]">
+                        · {getTrailerTypeLabel(activeVehicle.trailerType)}
+                      </span>
+                    )}
                   </p>
                   <p className="text-[11px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] truncate">
                     {activeVehicle.year} {activeVehicle.make} {activeVehicle.model} ·{' '}
-                    {formatNumber(activeLatestOdometer)} km
-                    {activeVehicle.fuelTankCapacityLitres
+                    {formatNumber(activeLatestOdometer)} {isTrailerActive ? 'km towed' : 'km'}
+                    {!isTrailerActive && activeVehicle.fuelTankCapacityLitres
                       ? ` · ${activeVehicle.fuelTankCapacityLitres} L tank`
                       : ''}
                   </p>
@@ -389,7 +439,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </>
             ) : (
               <p className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-                No motorized vehicle selected
+                No fleet asset selected
               </p>
             )}
           </div>
@@ -447,27 +497,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <SlidersHorizontal className="w-3.5 h-3.5" />
               Categories:
             </span>
-            {(['fuel', 'maintenance', 'insurance', 'operating'] as ExpenseType[]).map((cat) => {
-              const active = filters.categories[cat];
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => toggleCategory(cat)}
-                  className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-xs font-medium border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
-                    active
-                      ? 'border-[#87968D] bg-[#87968D]/15 text-[#1A1D1A] dark:text-[#F2EFE9]'
-                      : 'border-[#D4CEC2] dark:border-[#343A35] text-[#555B55]/60 dark:text-[#9FA6A0]/50 line-through'
-                  }`}
-                >
-                  <span
-                    className="w-2 h-2 rounded-[2px]"
-                    style={{ backgroundColor: CATEGORY_META[cat].color, opacity: active ? 1 : 0.35 }}
-                  />
-                  {CATEGORY_META[cat].label}
-                </button>
-              );
-            })}
+            {(['fuel', 'maintenance', 'insurance', 'operating'] as ExpenseType[])
+              .filter((cat) => !(isTrailerActive && cat === 'fuel'))
+              .map((cat) => {
+                const active = filters.categories[cat];
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => toggleCategory(cat)}
+                    className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-xs font-medium border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 ${
+                      active
+                        ? 'border-[#87968D] bg-[#87968D]/15 text-[#1A1D1A] dark:text-[#F2EFE9]'
+                        : 'border-[#D4CEC2] dark:border-[#343A35] text-[#555B55]/60 dark:text-[#9FA6A0]/50 line-through'
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-[2px]"
+                      style={{
+                        backgroundColor: CATEGORY_META[cat].color,
+                        opacity: active ? 1 : 0.35,
+                      }}
+                    />
+                    {CATEGORY_META[cat].label}
+                  </button>
+                );
+              })}
           </div>
 
           <label className="inline-flex items-center gap-2 text-xs text-[#555B55] dark:text-[#9FA6A0] cursor-pointer select-none min-h-[32px]">
@@ -505,99 +560,211 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* 5 KPI Summary Cards — Mobile: 1 hero + 2x2 | Tablet: 3 + 2 | Desktop: 5 across */}
-      <section
-        aria-label="Key operating metrics"
-        className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-3.5"
-      >
-        {/* KPI 1: Total Spend */}
-        <div className="col-span-2 md:col-span-1 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
-          <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-            Total Spend
-          </span>
-          <p className="text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
-            {formatCurrency(kpis.totalSpend)}
-          </p>
-          <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
-            {kpis.entryCount} entries · Fuel {formatCurrency(kpis.fuelSpend)}
-          </p>
-        </div>
-
-        {/* KPI 2: Average Fuel Economy */}
-        <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
-          <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-            Avg Fuel Economy
-          </span>
-          <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#C96F43] mt-1.5 sm:mt-2">
-            {kpis.avgLPer100Km !== null ? `${kpis.avgLPer100Km.toFixed(1)}` : '—'}
-            <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
-              L/100km
+      {/* 5 KPI Summary Cards — Trailer-specific or Motorized Vehicle */}
+      {isTrailerActive ? (
+        <section
+          aria-label="Key trailer operating metrics"
+          className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-3.5"
+        >
+          {/* Trailer KPI 1: Total Towed Distance */}
+          <div className="col-span-2 md:col-span-1 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Total Towed
             </span>
-          </p>
-          <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
-            {kpis.avgMpgUs !== null ? `${kpis.avgMpgUs.toFixed(1)} MPG (US)` : `${kpis.fuelEconomyPointsCount} full-tank spans`}
-            {kpis.towingLPer100Km !== null
-              ? ` · Tow ${kpis.towingLPer100Km.toFixed(1)}`
-              : ''}
-          </p>
-        </div>
+            <p className="text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#C96F43] mt-1.5 sm:mt-2">
+              {formatNumber(activeLatestOdometer)}
+              <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                km
+              </span>
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+              {activeTrailerSummary?.tripCount ?? 0} trips ·{' '}
+              {formatNumber(activeTrailerSummary?.offRoadDistanceKm ?? 0)} km off-road
+            </p>
+          </div>
 
-        {/* KPI 3: Fuel Cost per km */}
-        <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
-          <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-            Fuel Cost / km
-          </span>
-          <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
-            {kpis.fuelCostPerKm !== null ? `$${kpis.fuelCostPerKm.toFixed(2)}` : '—'}
-            <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
-              /km
+          {/* Trailer KPI 2: Maintenance & Operating Spend */}
+          <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Maint. &amp; Operating
             </span>
-          </p>
-          <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
-            {kpis.avgEffectivePricePerLitre !== null
-              ? `Avg ${formatPricePerLitre(kpis.avgEffectivePricePerLitre)}`
-              : kpis.fuelCostPerKm !== null
-              ? `${(kpis.fuelCostPerKm * 100).toFixed(1)}¢ per km`
-              : 'Needs odometer span'}
-          </p>
-        </div>
+            <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
+              {formatCurrency(kpis.totalSpend)}
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+              Maint {formatCurrency(kpis.maintenanceSpend)} · Ins/Op{' '}
+              {formatCurrency(kpis.insuranceSpend + kpis.operatingSpend)}
+            </p>
+          </div>
 
-        {/* KPI 4: Total Operating Cost per km */}
-        <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
-          <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-            Total Operating / km
-          </span>
-          <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
-            {kpis.totalCostPerKm !== null ? `$${kpis.totalCostPerKm.toFixed(2)}` : '—'}
-            <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
-              /km
+          {/* Trailer KPI 3: Tire Set Mileage */}
+          <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Tire Set Mileage
             </span>
-          </p>
-          <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
-            All-in incl. service &amp; ins.
-          </p>
-        </div>
+            <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
+              {mountedTrailerTireSummary ? (
+                <>
+                  {formatNumber(mountedTrailerTireSummary.stats.totalKm)}
+                  <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                    km
+                  </span>
+                </>
+              ) : (
+                '—'
+              )}
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 truncate">
+              {mountedTrailerTireSummary
+                ? mountedTrailerTireSummary.set.name
+                : 'No mounted tire set'}
+            </p>
+          </div>
 
-        {/* KPI 5: Total Distance Driven */}
-        <div className="md:col-span-2 xl:col-span-1 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
-          <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
-            Distance Driven
-          </span>
-          <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
-            {formatNumber(kpis.totalDistanceKm)}
-            <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
-              km
+          {/* Trailer KPI 4: Upcoming Maintenance */}
+          <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Upcoming Maintenance
             </span>
-          </p>
-          <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
-            {kpis.trackedDays > 0
-              ? `${formatNumber(kpis.trackedDays)} days · ${
-                  kpis.kmPerDay !== null ? `${kpis.kmPerDay.toFixed(1)} km/day` : '—'
-                }`
-              : 'Tracked odometer span'}
-          </p>
-        </div>
-      </section>
+            <p
+              className={`text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums mt-1.5 sm:mt-2 ${
+                alertCounts.overdue > 0
+                  ? 'text-[#B8432E] dark:text-[#F07E68]'
+                  : alertCounts.dueSoon > 0
+                  ? 'text-[#C96F43]'
+                  : 'text-[#1A1D1A] dark:text-[#F2EFE9]'
+              }`}
+            >
+              {alertCounts.overdue + alertCounts.dueSoon}
+              <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                due
+              </span>
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+              {alertCounts.overdue} overdue · {alertCounts.dueSoon} soon · {alertCounts.upcoming}{' '}
+              upcoming
+            </p>
+          </div>
+
+          {/* Trailer KPI 5: Open Issues & Due Checklists */}
+          <div className="md:col-span-2 xl:col-span-1 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Issues &amp; Checklists
+            </span>
+            <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
+              {dashboardOpenIssues.length}
+              <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                open
+              </span>
+              <span className="mx-1.5 text-sm font-normal text-[#555B55]/60 dark:text-[#9FA6A0]/60">
+                ·
+              </span>
+              {dashboardChecklistAlerts.length}
+              <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                due
+              </span>
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5">
+              {dashboardOpenIssues.length === 0 && dashboardChecklistAlerts.length === 0
+                ? 'All clear for towing'
+                : 'Active trailer snags & checks'}
+            </p>
+          </div>
+        </section>
+      ) : (
+        <section
+          aria-label="Key operating metrics"
+          className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-3.5"
+        >
+          {/* KPI 1: Total Spend */}
+          <div className="col-span-2 md:col-span-1 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Total Spend
+            </span>
+            <p className="text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
+              {formatCurrency(kpis.totalSpend)}
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+              {kpis.entryCount} entries · Fuel {formatCurrency(kpis.fuelSpend)}
+            </p>
+          </div>
+
+          {/* KPI 2: Average Fuel Economy */}
+          <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Avg Fuel Economy
+            </span>
+            <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#C96F43] mt-1.5 sm:mt-2">
+              {kpis.avgLPer100Km !== null ? `${kpis.avgLPer100Km.toFixed(1)}` : '—'}
+              <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                L/100km
+              </span>
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+              {kpis.avgMpgUs !== null
+                ? `${kpis.avgMpgUs.toFixed(1)} MPG (US)`
+                : `${kpis.fuelEconomyPointsCount} full-tank spans`}
+              {kpis.towingLPer100Km !== null ? ` · Tow ${kpis.towingLPer100Km.toFixed(1)}` : ''}
+            </p>
+          </div>
+
+          {/* KPI 3: Fuel Cost per km */}
+          <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Fuel Cost / km
+            </span>
+            <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
+              {kpis.fuelCostPerKm !== null ? `$${kpis.fuelCostPerKm.toFixed(2)}` : '—'}
+              <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                /km
+              </span>
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+              {kpis.avgEffectivePricePerLitre !== null
+                ? `Avg ${formatPricePerLitre(kpis.avgEffectivePricePerLitre)}`
+                : kpis.fuelCostPerKm !== null
+                ? `${(kpis.fuelCostPerKm * 100).toFixed(1)}¢ per km`
+                : 'Needs odometer span'}
+            </p>
+          </div>
+
+          {/* KPI 4: Total Operating Cost per km */}
+          <div className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Total Operating / km
+            </span>
+            <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
+              {kpis.totalCostPerKm !== null ? `$${kpis.totalCostPerKm.toFixed(2)}` : '—'}
+              <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                /km
+              </span>
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+              All-in incl. service &amp; ins.
+            </p>
+          </div>
+
+          {/* KPI 5: Total Distance Driven */}
+          <div className="md:col-span-2 xl:col-span-1 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-3.5 sm:p-4 flex flex-col justify-between">
+            <span className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">
+              Distance Driven
+            </span>
+            <p className="text-xl sm:text-2xl xl:text-[22px] 2xl:text-2xl font-bold font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] mt-1.5 sm:mt-2">
+              {formatNumber(kpis.totalDistanceKm)}
+              <span className="text-[11px] sm:text-xs font-normal text-[#555B55] dark:text-[#9FA6A0] ml-1">
+                km
+              </span>
+            </p>
+            <p className="text-[11px] sm:text-xs text-[#555B55] dark:text-[#9FA6A0] mt-1.5 font-mono tabular-nums">
+              {kpis.trackedDays > 0
+                ? `${formatNumber(kpis.trackedDays)} days · ${
+                    kpis.kmPerDay !== null ? `${kpis.kmPerDay.toFixed(1)} km/day` : '—'
+                  }`
+                : 'Tracked odometer span'}
+            </p>
+          </div>
+        </section>
+      )}
 
       {/* Open Vehicle & Trailer Issues Alert Panel */}
       {dashboardOpenIssues.length > 0 && (
@@ -610,13 +777,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <AlertOctagon className="w-4 h-4 text-[#C96F43] shrink-0 mt-0.5" />
               <div>
                 <h2 className="text-sm sm:text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                  Open Vehicle &amp; Trailer Issues{' '}
+                  {isTrailerActive ? 'Open Trailer Issues' : 'Open Vehicle & Trailer Issues'}{' '}
                   <span className="font-mono tabular-nums text-xs text-[#C96F43]">
                     ({dashboardOpenIssues.length})
                   </span>
                 </h2>
                 <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                  Unresolved snags for {activeVehicle?.name || 'your active vehicle'} and fleet trailers
+                  {isTrailerActive
+                    ? `Unresolved snags for ${activeVehicle?.name}`
+                    : `Unresolved snags for ${activeVehicle?.name || 'your active vehicle'} and fleet trailers`}
                 </p>
               </div>
             </div>
@@ -730,7 +899,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </span>
                 </h2>
                 <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                  Active runs and due seasonal inspections for {activeVehicle?.name || 'your active vehicle'} and fleet trailers
+                  {isTrailerActive
+                    ? `Active runs and due seasonal inspections for ${activeVehicle?.name}`
+                    : `Active runs and due seasonal inspections for ${activeVehicle?.name || 'your active vehicle'} and fleet trailers`}
                 </p>
               </div>
             </div>
@@ -824,7 +995,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Upcoming Maintenance, Warranties & Tire Rotations Card */}
-      {vehicles.length > 0 && (
+      {allFleetVehicles.length > 0 && (
         <section
           aria-label="Upcoming maintenance and warranties"
           className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-4"
@@ -1147,7 +1318,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Towing vs. Unloaded Economy Range & Trip Pace Summary */}
-      {(kpis.fuelEconomyPointsCount > 0 || kpis.fillUpCount > 0) && (
+      {!isTrailerActive && (kpis.fuelEconomyPointsCount > 0 || kpis.fillUpCount > 0) && (
         <section
           aria-label="Towing economy and trip pace summary"
           className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-5"
@@ -1392,6 +1563,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           expenses={expenses}
           vehicles={vehicles}
           activeVehicle={activeVehicle}
+          isTrailerActive={isTrailerActive}
           onQuickAdd={onQuickAdd}
           chartMode={chartMode}
           onChartModeChange={setChartMode}
@@ -1403,7 +1575,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         />
       </Suspense>
 
-      {/* Secondary Row: Cost Breakdown + Active Vehicle Mileage & Cost Profile */}
+      {/* Secondary Row: Cost Breakdown + Active Vehicle/Trailer Mileage & Cost Profile */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-5 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5">
           <div className="mb-4">
@@ -1419,15 +1591,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </Suspense>
         </div>
 
-        {/* Active Vehicle Lifetime Mileage & Operating Breakdown */}
+        {/* Active Vehicle / Trailer Lifetime Mileage & Operating Breakdown */}
         <div className="xl:col-span-7 rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 flex flex-col justify-between gap-4">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                {activeVehicle ? `${activeVehicle.name} — Operating Profile` : 'Operating Profile'}
+                {activeVehicle
+                  ? `${activeVehicle.name} — ${
+                      isTrailerActive ? 'Towing & Operating Profile' : 'Operating Profile'
+                    }`
+                  : 'Operating Profile'}
               </h2>
               <p className="text-xs text-[#555B55] dark:text-[#9FA6A0] mt-0.5">
-                Cumulative driving condition split and spend efficiency for the active vehicle
+                {isTrailerActive
+                  ? 'Cumulative towed mileage, off-road towing, and operating spend for this trailer'
+                  : 'Cumulative driving condition split and spend efficiency for the active vehicle'}
               </p>
             </div>
             {onOpenReport && activeVehicle && (
@@ -1441,7 +1619,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          {activeMileageBreakdown ? (
+          {isTrailerActive && activeTrailerSummary ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Total Towed
+                </span>
+                <span className="text-base font-bold text-[#C96F43] mt-1 block">
+                  {formatNumber(activeLatestOdometer)} km
+                </span>
+              </div>
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Paved Towed
+                </span>
+                <span className="text-base font-bold text-[#87968D] mt-1 block">
+                  {formatNumber(
+                    Math.max(
+                      0,
+                      activeTrailerSummary.totalKm - activeTrailerSummary.offRoadDistanceKm
+                    )
+                  )}{' '}
+                  km
+                </span>
+              </div>
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Off-Road Towed
+                </span>
+                <span className="text-base font-bold text-[#4B6B7A] mt-1 block">
+                  {formatNumber(activeTrailerSummary.offRoadDistanceKm)} km
+                </span>
+              </div>
+              <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Linked Trips
+                </span>
+                <span className="text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] mt-1 block">
+                  {activeTrailerSummary.tripCount}
+                </span>
+              </div>
+            </div>
+          ) : activeMileageBreakdown ? (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums">
               <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18]/50 p-3">
                 <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
@@ -1478,15 +1697,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 font-mono tabular-nums text-xs">
-            <div>
-              <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
-                Fuel Spend
-              </span>
-              <span className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
-                {formatCurrency(kpis.fuelSpend)}
-              </span>
-            </div>
+          <div
+            className={`grid grid-cols-2 ${
+              isTrailerActive ? 'sm:grid-cols-3' : 'sm:grid-cols-4'
+            } gap-3 pt-3 border-t border-[#D4CEC2]/70 dark:border-[#343A35]/70 font-mono tabular-nums text-xs`}
+          >
+            {!isTrailerActive && (
+              <div>
+                <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
+                  Fuel Spend
+                </span>
+                <span className="text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
+                  {formatCurrency(kpis.fuelSpend)}
+                </span>
+              </div>
+            )}
             <div>
               <span className="block font-sans text-[11px] text-[#555B55] dark:text-[#9FA6A0]">
                 Maintenance

@@ -45,7 +45,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   navigationSeq = 0,
   onOpenIssues,
 }) => {
-  const { vehicles } = useFleet();
+  const { vehicles, activeVehicleId } = useFleet();
   const {
     expenses,
     tireEvents,
@@ -67,11 +67,14 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
 
   const [subTab, setSubTab] = useState<SubTab>('schedule');
   const [assetFilter, setAssetFilter] = useState<AssetFilter>(
-    embedded && initialVehicleId ? initialVehicleId : 'all'
+    embedded && initialVehicleId
+      ? initialVehicleId
+      : initialVehicleId || activeVehicleId || 'all'
   );
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'in_progress' | 'completed'>(
     'all'
   );
+  const prevActiveVehicleIdRef = useRef(activeVehicleId);
 
   // Active inspection runner & print target
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -90,6 +93,17 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
       setAssetFilter(initialVehicleId);
     }
   }, [embedded, initialVehicleId]);
+
+  // Sync standalone filter when global activeVehicleId changes via the switcher
+  useEffect(() => {
+    if (embedded) return;
+    if (prevActiveVehicleIdRef.current !== activeVehicleId) {
+      prevActiveVehicleIdRef.current = activeVehicleId;
+      if (activeVehicleId) {
+        setAssetFilter(activeVehicleId);
+      }
+    }
+  }, [embedded, activeVehicleId]);
 
   const vehicleMap = useMemo(() => new Map(vehicles.map((v) => [v.id, v])), [vehicles]);
   const templateMap = useMemo(

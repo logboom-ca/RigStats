@@ -4,6 +4,7 @@ import { useRecords } from '../../context/RecordsContext';
 import { useSync, useUiPreferences } from '../../context/SyncContext';
 import {
   calculateFuelTriFields,
+  calculateTrailerMileage,
   detectFuelAnomalies,
   estimateMissingOdometer,
   getLatestOdometer,
@@ -79,6 +80,7 @@ export function useExpenseFormState({
     motorizedVehicles: vehicles,
     trailers,
     activeVehicleId,
+    requestVehicleSwitch,
     setHasUnsavedFormChanges,
   } = useFleet();
   const {
@@ -106,9 +108,18 @@ export function useExpenseFormState({
     activeVehicleId ||
     activeVehicles[0]?.id ||
     vehicles[0]?.id ||
+    allFleetVehicles[0]?.id ||
     '';
 
-  const resolvedInitialType: ExpenseType = initialExpense?.type || defaultType || 'fuel';
+  const initialAssetObj = allFleetVehicles.find((v) => v.id === initialVehId);
+  const initialIsTrailer = initialAssetObj?.vehicleType === 'trailer';
+  const resolvedInitialType: ExpenseType =
+    initialExpense?.type ||
+    (initialIsTrailer
+      ? defaultType && defaultType !== 'fuel'
+        ? defaultType
+        : 'maintenance'
+      : defaultType || 'fuel');
   const [vehicleId, setVehicleId] = useState<string>(initialVehId);
   const [type, setType] = useState<ExpenseType>(resolvedInitialType);
   const [date, setDate] = useState<string>(initialExpense?.date || getLocalDateString());
@@ -360,7 +371,11 @@ export function useExpenseFormState({
 
   const applyScannedReceiptToForm = useCallback(
     (extracted: ScannedReceiptData, attachedFile: PreparedReceiptFile | null) => {
-      const nextType: ExpenseType = extracted.type || 'fuel';
+      const currentAsset = allFleetVehicles.find((v) => v.id === vehicleId);
+      const currentIsTrailer = currentAsset?.vehicleType === 'trailer';
+      const rawNextType: ExpenseType = extracted.type || (currentIsTrailer ? 'maintenance' : 'fuel');
+      const nextType: ExpenseType =
+        currentIsTrailer && rawNextType === 'fuel' ? 'maintenance' : rawNextType;
       setType(nextType);
       if (extracted.date) setDate(extracted.date);
       if (extracted.time) setTime(extracted.time);
@@ -382,6 +397,11 @@ export function useExpenseFormState({
       }
 
       const warningsList: string[] = Array.isArray(extracted.warnings) ? [...extracted.warnings] : [];
+      if (currentIsTrailer && rawNextType === 'fuel') {
+        warningsList.push(
+          'Fuel fill-ups are logged on the tow vehicle with Towing enabled — switched category to Maintenance for this trailer.'
+        );
+      }
       let tankOverflow = false;
 
       if (nextType === 'fuel') {
@@ -680,11 +700,16 @@ export function useExpenseFormState({
   // Keep new entries locked to global activeVehicleId
   useEffect(() => {
     if (initialExpense) return;
-    const nextId = defaultVehicleId || activeVehicleId || activeVehicles[0]?.id || '';
+    const nextId =
+      defaultVehicleId ||
+      activeVehicleId ||
+      activeVehicles[0]?.id ||
+      allFleetVehicles[0]?.id ||
+      '';
     if (nextId && nextId !== vehicleId) {
       setVehicleId(nextId);
     }
-  }, [initialExpense, defaultVehicleId, activeVehicleId, activeVehicles, vehicleId]);
+  }, [initialExpense, defaultVehicleId, activeVehicleId, activeVehicles, allFleetVehicles, vehicleId]);
 
   // Report unsaved form edits so the global vehicle-switch modal highlights them
   useEffect(() => {
@@ -722,6 +747,22 @@ export function useExpenseFormState({
     [allFleetVehicles, vehicleId]
   );
 
+  const isTrailerAsset = selectedVehicle?.vehicleType === 'trailer';
+  const primaryTowVehicle = useMemo(
+    () => activeVehicles[0] || vehicles[0] || null,
+    [activeVehicles, vehicles]
+  );
+
+  const trailerMileageSummary = useMemo(() => {
+    if (!isTrailerAsset || !selectedVehicle) return null;
+    return calculateTrailerMileage(selectedVehicle.id, trips, expenses, vehicles);
+  }, [isTrailerAsset, selectedVehicle, trips, expenses, vehicles]);
+
+  const trailerTowedOdometer = useMemo(() => {
+    if (!isTrailerAsset || !selectedVehicle) return 0;
+    return (selectedVehicle.initialOdometer || 0) + (trailerMileageSummary?.totalKm || 0);
+  }, [isTrailerAsset, selectedVehicle, trailerMileageSummary]);
+
   const vehiclePlans = useMemo(
     () =>
       maintenancePlans
@@ -746,8 +787,11 @@ export function useExpenseFormState({
   );
 
   const vehicleTrips = useMemo(
-    () => trips.filter((t) => t.vehicleId === vehicleId),
-    [trips, vehicleId]
+    () =>
+      isTrailerAsset
+        ? trips.filter((t) => t.trailerId === vehicleId)
+        : trips.filter((t) => t.vehicleId === vehicleId),
+    [trips, vehicleId, isTrailerAsset]
   );
 
   const activeTripForVehicle = useMemo(
@@ -982,6 +1026,34 @@ export function useExpenseFormState({
     [type, coverageMonths]
   );
 
+  // Ensure new trailer entries never remain on the 'fuel' category tab
+  useEffect(() => {
+    if (!initialExpense && isTrailerAsset && type === 'fuel') {
+      handleTypeChange('maintenance');
+    }
+  }, [initialExpense, isTrailerAsset, type, handleTypeChange]);
+
+  const handleSwitchToTowVehicleForFuel = useCallback(() => {
+    if (!primaryTowVehicle) return;
+    const currentTrailerId = isTrailerAsset ? vehicleId : '';
+    if (!initialExpense) {
+      requestVehicleSwitch(primaryTowVehicle.id, { immediate: true });
+    }
+    setVehicleId(primaryTowVehicle.id);
+    handleTypeChange('fuel');
+    setTowing(true);
+    if (currentTrailerId) {
+      setTrailerId(currentTrailerId);
+    }
+  }, [
+    primaryTowVehicle,
+    isTrailerAsset,
+    vehicleId,
+    initialExpense,
+    requestVehicleSwitch,
+    handleTypeChange,
+  ]);
+
   const createEmptyLineItemRow = useCallback(
     (defaultSub?: string): LineItemDraftRow => {
       const resolvedSub =
@@ -1089,9 +1161,13 @@ export function useExpenseFormState({
   );
 
   const latestOdoHint = useMemo(() => {
-    const veh = vehicles.find((v) => v.id === vehicleId);
-    return getLatestOdometer(expenses, vehicleId, veh?.initialOdometer || 0, tireEvents);
-  }, [expenses, vehicles, vehicleId, tireEvents]);
+    const veh = allFleetVehicles.find((v) => v.id === vehicleId);
+    const logged = getLatestOdometer(expenses, vehicleId, veh?.initialOdometer || 0, tireEvents);
+    if (veh?.vehicleType === 'trailer') {
+      return Math.max(logged, trailerTowedOdometer);
+    }
+    return logged;
+  }, [expenses, allFleetVehicles, vehicleId, tireEvents, trailerTowedOdometer]);
 
   const handleOdometerChange = useCallback((value: string) => {
     setOdometer(value);
@@ -1329,6 +1405,11 @@ export function useExpenseFormState({
 
     if (!vehicleId) {
       setErrorMsg('Select a vehicle first.');
+      return;
+    }
+
+    if (type === 'fuel' && isTrailerAsset) {
+      setErrorMsg('Fuel fill-ups must be logged on a tow vehicle with Towing enabled.');
       return;
     }
 
@@ -1694,6 +1775,11 @@ export function useExpenseFormState({
     vehicles,
     trailers,
     selectedVehicle,
+    isTrailerAsset,
+    trailerTowedOdometer,
+    trailerMileageSummary,
+    primaryTowVehicle,
+    handleSwitchToTowVehicleForFuel,
     vehicleId,
     setVehicleId,
     type,

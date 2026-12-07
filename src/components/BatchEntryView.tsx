@@ -96,11 +96,29 @@ export const BatchEntryView: React.FC = () => {
     )
   );
 
+  const isTrailerActive = activeVehicle?.vehicleType === 'trailer';
+
   // Sync active vehicle to batch rows whenever activeVehicleId changes
   useEffect(() => {
     if (!activeVehicleId) return;
-    setRows((prev) => prev.map((r) => ({ ...r, vehicleId: activeVehicleId })));
-  }, [activeVehicleId]);
+    setRows((prev) =>
+      prev.map((r) => {
+        const coercedType = isTrailerActive && r.type === 'fuel' ? 'maintenance' : r.type;
+        return {
+          ...r,
+          vehicleId: activeVehicleId,
+          type: coercedType,
+          ...(coercedType !== r.type
+            ? {
+                subCategory: getDefaultSubCategoryForType('maintenance'),
+                volume: '',
+                pumpDiscountPerLitre: '',
+              }
+            : {}),
+        };
+      })
+    );
+  }, [activeVehicleId, isTrailerActive]);
 
   useEffect(() => {
     if (desktopMode === 'batch') {
@@ -164,11 +182,14 @@ export const BatchEntryView: React.FC = () => {
       const discountNum = parseFloat(row.pumpDiscountPerLitre);
       const monthsNum = parseInt(row.coverageMonths, 10);
 
+      const effectiveRowType: ExpenseType =
+        isTrailerActive && row.type === 'fuel' ? 'maintenance' : row.type;
+
       validDrafts.push({
         vehicleId: targetVehicleId,
         date: row.date,
         ...(row.time && /^[0-2][0-9]:[0-5][0-9]$/.test(row.time) ? { time: row.time } : {}),
-        type: row.type,
+        type: effectiveRowType,
         odometer: Math.round(odo),
         totalCost: canonicalCadCost,
         currency: row.currency,
@@ -182,7 +203,7 @@ export const BatchEntryView: React.FC = () => {
         ...(row.brand.trim() ? { brand: row.brand.trim().slice(0, 60) } : {}),
         notes: row.notes.trim(),
         submittedBy: driverDisplayName,
-        ...(row.type === 'fuel'
+        ...(effectiveRowType === 'fuel'
           ? {
               litres: canonicalLitres,
               originalVolume:
@@ -347,7 +368,7 @@ export const BatchEntryView: React.FC = () => {
                         }
                         className={cellInput}
                       >
-                        <option value="fuel">Fuel</option>
+                        {!isTrailerActive && <option value="fuel">Fuel</option>}
                         <option value="maintenance">Maintenance</option>
                         <option value="insurance">Insurance</option>
                         <option value="operating">Operating</option>

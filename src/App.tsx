@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BarChart3,
   BookOpen,
+  Caravan,
   ChevronDown,
   ClipboardCheck,
   History,
@@ -64,6 +65,7 @@ import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { MaintenanceNotificationManager } from './components/MaintenanceNotificationManager';
 import { APP_VERSION } from './data/changelog';
 import {
+  getTrailerTypeLabel,
   isUnresolvedIssueStatus,
   type AppView,
   type Expense,
@@ -205,6 +207,7 @@ export default function App() {
   const {
     vehicles,
     motorizedVehicles,
+    trailers,
     activeVehicle,
     activeVehicleId,
     requestVehicleSwitch,
@@ -376,15 +379,23 @@ export default function App() {
           </span>
         </div>
 
-        {/* Sticky Active Vehicle Switcher (Desktop Sidebar >= 1024px) */}
-        {motorizedVehicles.length > 0 && (
-          <div className="hidden lg:block px-3 pt-3 pb-2 border-b border-[#D4CEC2] dark:border-[#343A35]">
-            <label
-              htmlFor="sidebar-active-vehicle"
-              className="block text-[10px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0] mb-1 px-0.5"
-            >
-              Active Vehicle
-            </label>
+        {/* Sticky Active Vehicle & Trailer Switcher (Desktop Sidebar >= 1024px) */}
+        {vehicles.length > 0 && (
+          <div className="hidden lg:block px-3 pt-3 pb-2.5 border-b border-[#D4CEC2] dark:border-[#343A35]">
+            <div className="flex items-center justify-between gap-2 mb-1 px-0.5">
+              <label
+                htmlFor="sidebar-active-vehicle"
+                className="block text-[10px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]"
+              >
+                {activeVehicle?.vehicleType === 'trailer' ? 'Active Trailer' : 'Active Vehicle'}
+              </label>
+              {activeVehicle?.vehicleType === 'trailer' && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#C96F43] truncate">
+                  <Caravan className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{getTrailerTypeLabel(activeVehicle.trailerType)}</span>
+                </span>
+              )}
+            </div>
             <div className="relative flex items-center">
               <span
                 className="w-2.5 h-2.5 rounded-full absolute left-2.5 pointer-events-none"
@@ -396,11 +407,32 @@ export default function App() {
                 onChange={(e) => requestVehicleSwitch(e.target.value)}
                 className="w-full h-9 pl-7 pr-7 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/70 dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] appearance-none focus:outline-none focus:border-[#C96F43] cursor-pointer truncate"
               >
-                {motorizedVehicles.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
-                  </option>
-                ))}
+                {trailers.length > 0 ? (
+                  <>
+                    {motorizedVehicles.length > 0 && (
+                      <optgroup label="Vehicles">
+                        {motorizedVehicles.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Trailers">
+                      {trailers.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} · {getTrailerTypeLabel(t.trailerType)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </>
+                ) : (
+                  motorizedVehicles.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))
+                )}
               </select>
               <ChevronDown className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute right-2.5 pointer-events-none" />
             </div>
@@ -493,24 +525,45 @@ export default function App() {
               {pageTitle[activeView]}
             </span>
 
-            {/* Global Active Vehicle Picker on Mobile & Tablet Header */}
-            {motorizedVehicles.length > 0 && (
-              <div className="relative flex items-center lg:hidden min-w-0 flex-1 max-w-[140px] sm:max-w-[230px]">
+            {/* Global Active Vehicle & Trailer Picker on Mobile & Tablet Header */}
+            {vehicles.length > 0 && (
+              <div className="relative flex items-center lg:hidden min-w-0 flex-1 max-w-[160px] sm:max-w-[240px]">
                 <span
                   className="w-2.5 h-2.5 rounded-full absolute left-2 pointer-events-none"
                   style={{ backgroundColor: activeVehicle?.color || '#87968D' }}
                 />
                 <select
-                  aria-label="Active vehicle"
+                  aria-label="Active vehicle or trailer"
                   value={activeVehicleId}
                   onChange={(e) => requestVehicleSwitch(e.target.value)}
                   className="w-full min-h-[44px] md:min-h-[38px] pl-6 pr-6 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/80 dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] appearance-none focus:outline-none focus:border-[#C96F43] truncate"
                 >
-                  {motorizedVehicles.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.name}
-                    </option>
-                  ))}
+                  {trailers.length > 0 ? (
+                    <>
+                      {motorizedVehicles.length > 0 && (
+                        <optgroup label="Vehicles">
+                          {motorizedVehicles.map((v) => (
+                            <option key={v.id} value={v.id}>
+                              {v.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="Trailers">
+                        {trailers.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name} · {getTrailerTypeLabel(t.trailerType)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </>
+                  ) : (
+                    motorizedVehicles.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))
+                  )}
                 </select>
                 <ChevronDown className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute right-1.5 pointer-events-none" />
               </div>

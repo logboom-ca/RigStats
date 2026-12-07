@@ -34,7 +34,7 @@ export interface FleetContextValue {
   hasUnsavedFormChanges: boolean;
   setHasUnsavedFormChanges: (dirty: boolean) => void;
   pendingVehicleSwitchId: string | null;
-  requestVehicleSwitch: (vehicleId: string) => void;
+  requestVehicleSwitch: (vehicleId: string, options?: { immediate?: boolean }) => void;
   confirmVehicleSwitch: () => void;
   cancelVehicleSwitch: () => void;
   addVehicle: (draft: VehicleDraft) => Promise<string>;
@@ -163,26 +163,36 @@ export const FleetProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [vehicles.length, activeVehicle, activeVehicleIdState]);
 
   const requestVehicleSwitch = useCallback(
-    (vehicleId: string) => {
+    (vehicleId: string, options?: { immediate?: boolean }) => {
       if (!vehicleId || vehicleId === activeVehicleId) return;
-      const target = motorizedVehicles.find((v) => v.id === vehicleId);
+      const target = vehicles.find((v) => v.id === vehicleId);
       if (!target) return;
+      if (options?.immediate) {
+        setActiveVehicleIdState(target.id);
+        saveStoredActiveVehicleId(target.id);
+        setHasUnsavedFormChanges(false);
+        setPendingVehicleSwitchId(null);
+        const assetWord = target.vehicleType === 'trailer' ? 'trailer' : 'vehicle';
+        pushToast(`Switched active ${assetWord} to ${target.name}.`, 'info');
+        return;
+      }
       setPendingVehicleSwitchId(vehicleId);
     },
-    [activeVehicleId, motorizedVehicles]
+    [activeVehicleId, vehicles, pushToast]
   );
 
   const confirmVehicleSwitch = useCallback(() => {
     if (!pendingVehicleSwitchId) return;
-    const target = motorizedVehicles.find((v) => v.id === pendingVehicleSwitchId);
+    const target = vehicles.find((v) => v.id === pendingVehicleSwitchId);
     if (target) {
       setActiveVehicleIdState(target.id);
       saveStoredActiveVehicleId(target.id);
       setHasUnsavedFormChanges(false);
-      pushToast(`Switched active vehicle to ${target.name}.`, 'info');
+      const assetWord = target.vehicleType === 'trailer' ? 'trailer' : 'vehicle';
+      pushToast(`Switched active ${assetWord} to ${target.name}.`, 'info');
     }
     setPendingVehicleSwitchId(null);
-  }, [pendingVehicleSwitchId, motorizedVehicles, pushToast]);
+  }, [pendingVehicleSwitchId, vehicles, pushToast]);
 
   const cancelVehicleSwitch = useCallback(() => {
     setPendingVehicleSwitchId(null);
