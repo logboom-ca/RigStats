@@ -768,10 +768,10 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
     <>
       <section
         aria-label="Manufacturer maintenance plan schedule"
-        className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-4"
+        className="min-w-0 max-w-full rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-4"
       >
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="space-y-1.5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0 max-w-full">
+          <div className="space-y-1.5 min-w-0 max-w-full">
             <div>
               <h2 className="text-base font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                 {isTrailer
@@ -786,14 +786,14 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
             </div>
 
             {toyotaDutyPair && vehiclePlanItems.length > 0 && !editPlanMode && (
-              <div className="print:hidden flex flex-wrap items-center gap-2 pt-0.5">
+              <div className="print:hidden flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5 sm:gap-2 pt-0.5 min-w-0 max-w-full">
                 <span className="text-[11px] font-semibold uppercase tracking-wide text-[#555B55] dark:text-[#9FA6A0]">
                   Toyota Service Duty:
                 </span>
                 <div
                   role="group"
                   aria-label="Toyota manufacturer schedule duty level"
-                  className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]"
+                  className="grid grid-cols-2 gap-1.5 w-full sm:w-auto sm:inline-flex sm:items-center sm:gap-1 p-1 sm:p-0.5 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F]"
                 >
                   <button
                     type="button"
@@ -805,7 +805,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                         });
                       }
                     }}
-                    className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`min-h-[38px] sm:min-h-[30px] px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-md text-xs leading-tight text-center font-medium transition-colors whitespace-normal sm:whitespace-nowrap ${
                       activePresetId === toyotaDutyPair.standard.id
                         ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs font-semibold'
                         : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
@@ -823,7 +823,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                         });
                       }
                     }}
-                    className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`min-h-[38px] sm:min-h-[30px] px-2 sm:px-2.5 py-1.5 sm:py-1 rounded-md text-xs leading-tight text-center font-medium transition-colors whitespace-normal sm:whitespace-nowrap ${
                       activePresetId === toyotaDutyPair.severe.id
                         ? 'bg-[#C96F43] text-white shadow-xs font-semibold'
                         : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
@@ -837,10 +837,10 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
           </div>
 
           {vehiclePlanItems.length > 0 && (
-            <div className="print:hidden flex flex-wrap items-center gap-2">
+            <div className="print:hidden flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               {!editPlanMode ? (
                 <>
-                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] overflow-x-auto max-w-full">
+                  <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] max-w-full">
                     {(
                       [
                         { id: 'all', label: `All (${summaryCounts.total})` },
@@ -855,7 +855,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                         key={tab.id}
                         type="button"
                         onClick={() => setStatusFilter(tab.id)}
-                        className={`min-h-[36px] sm:min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        className={`min-h-[36px] sm:min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
                           statusFilter === tab.id
                             ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9] shadow-xs font-semibold'
                             : 'text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
@@ -866,7 +866,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
                     ))}
                   </div>
 
-                  <div className="relative flex-1 sm:flex-initial min-w-[160px]">
+                  <div className="relative flex-1 sm:flex-initial min-w-0 w-full sm:w-auto sm:min-w-[160px]">
                     <Search className="w-3.5 h-3.5 text-[#555B55] dark:text-[#9FA6A0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
@@ -1375,7 +1375,7 @@ export const MaintenanceScheduleTable: React.FC<MaintenanceScheduleTableProps> =
             </div>
 
             {/* Tablet & Desktop Schedule Table (>= 768px) */}
-            <div className="hidden md:block overflow-x-auto -mx-2 px-2">
+            <div className="hidden md:block overflow-x-auto max-w-full">
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
                 <thead>
                   <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">

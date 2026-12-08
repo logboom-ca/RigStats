@@ -607,7 +607,7 @@ export const VehicleDossierSections: React.FC<VehicleDossierSectionsProps> = ({
       {/* Complete Chronological Maintenance History Dossier */}
       <section
         aria-label="Vehicle maintenance service history"
-        className="rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3"
+        className="min-w-0 max-w-full rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border border-[#D4CEC2] dark:border-[#343A35] p-4 sm:p-5 space-y-3"
       >
         <div className="flex items-center justify-between gap-2">
           <div>
@@ -629,7 +629,7 @@ export const VehicleDossierSections: React.FC<VehicleDossierSectionsProps> = ({
             No maintenance records logged for this vehicle yet.
           </p>
         ) : (
-          <div className="overflow-x-auto -mx-2 px-2">
+          <div className="overflow-x-auto max-w-full">
             <table className="w-full text-left border-collapse text-xs sm:text-sm">
               <thead>
                 <tr className="border-b border-[#D4CEC2] dark:border-[#343A35] text-xs font-medium text-[#555B55] dark:text-[#9FA6A0]">

@@ -91,6 +91,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
+        injectRegister: null,
         includeAssets: ['icon.svg', 'apple-touch-icon.png'],
         manifest: {
           id: '/',
@@ -166,6 +167,20 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      // Guard vite-plugin-pwa's dev virtual module against Vite 8's HMR transport throwing
+      // `Cannot read properties of undefined (reading 'send')` before/without an active WebSocket.
+      {
+        name: 'guard-pwa-dev-hmr-send',
+        apply: 'serve',
+        enforce: 'post',
+        transform(code: string, id: string) {
+          if (!id.includes('pwa-entry-point-loaded')) return null;
+          return code.replace(
+            /import\.meta\.hot\.send\(\s*['"]vite-pwa-plugin:dev-ready['"]\s*\);?/,
+            "if (import.meta.hot) { import.meta.hot.on('vite:ws:connect', () => { import.meta.hot?.send('vite-pwa-plugin:dev-ready'); }); }"
+          );
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs still resolve in production builds.
       {
         name: 'copy-unbundled-src-assets',

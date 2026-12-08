@@ -114,11 +114,11 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
     <div className="space-y-3 pt-1">
       {/* Row 1: Volume, Price / unit (with Discount toggle), and optional Pump Discount */}
       <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 sm:gap-3">
-        <div className={showPumpDiscount ? 'col-span-1 sm:col-span-4' : 'col-span-1 sm:col-span-6'}>
-          <div className="min-h-[32px] flex items-center justify-between gap-1 mb-1.5">
+        <div className={`min-w-0 ${showPumpDiscount ? 'col-span-1 sm:col-span-4' : 'col-span-1 sm:col-span-6'}`}>
+          <div className="sm:min-h-[32px] flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between mb-1.5">
             <label
               htmlFor="exp-litres"
-              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap leading-none"
             >
               Volume ({volumeUnit})
             </label>
@@ -128,7 +128,7 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
                   key={unit}
                   type="button"
                   onClick={() => setVolumeUnit(unit)}
-                  className={`min-h-[28px] px-1.5 sm:px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
+                  className={`min-h-[28px] px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
                     volumeUnit === unit
                       ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
                       : 'text-[#555B55] dark:text-[#9FA6A0]'
@@ -152,11 +152,11 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
           />
         </div>
 
-        <div className={showPumpDiscount ? 'col-span-1 sm:col-span-4' : 'col-span-1 sm:col-span-6'}>
-          <div className="min-h-[32px] flex items-center justify-between gap-1 mb-1.5">
+        <div className={`min-w-0 ${showPumpDiscount ? 'col-span-1 sm:col-span-4' : 'col-span-1 sm:col-span-6'}`}>
+          <div className="sm:min-h-[32px] flex flex-col items-start gap-1 sm:flex-row sm:items-center sm:justify-between mb-1.5">
             <label
               htmlFor="exp-ppl"
-              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap"
+              className="text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] whitespace-nowrap leading-none"
             >
               Price / {volumeUnit} ($)
             </label>
@@ -176,7 +176,7 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
                   type="button"
                   aria-pressed={showPumpDiscount === opt.enabled}
                   onClick={() => setShowPumpDiscount(opt.enabled)}
-                  className={`min-h-[28px] px-1.5 sm:px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
+                  className={`min-h-[28px] px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors ${
                     showPumpDiscount === opt.enabled
                       ? 'bg-[#F7F5F0] dark:bg-[#242825] text-[#1A1D1A] dark:text-[#F2EFE9]'
                       : 'text-[#555B55] dark:text-[#9FA6A0]'
@@ -201,7 +201,7 @@ export const FuelDetailsSection: React.FC<FuelDetailsSectionProps> = ({
         </div>
 
         {showPumpDiscount && (
-          <div className="col-span-2 sm:col-span-4">
+          <div className="col-span-2 sm:col-span-4 min-w-0">
             <div className="min-h-[32px] flex items-center justify-between gap-1 mb-1.5">
               <label
                 htmlFor="exp-discount"

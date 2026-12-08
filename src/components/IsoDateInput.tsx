@@ -107,13 +107,13 @@ export const IsoDateInput: React.FC<IsoDateInputProps> = ({
         placeholder={placeholder}
         value={value}
         onChange={handleTextChange}
-        className={`${className} min-h-[44px] sm:min-h-0 font-mono tabular-nums ${
-          compact ? 'pr-11 sm:pr-9' : 'pr-12 sm:pr-10'
+        className={`${className} min-h-[44px] sm:min-h-0 font-mono tabular-nums pl-2.5 sm:pl-3 ${
+          compact ? 'pr-9 sm:pr-9' : 'pr-9 sm:pr-10'
         } ${isInvalid ? 'border-[#C96F43]! ring-1 ring-[#C96F43]/40' : ''}`}
       />
 
       <div
-        className={`absolute right-0 top-1/2 -translate-y-1/2 flex items-center justify-center rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#EBE7DF]/70 dark:hover:bg-[#343A35]/70 transition-colors min-w-[44px] min-h-[44px] ${
+        className={`absolute right-0.5 top-1/2 -translate-y-1/2 flex items-center justify-center rounded-md text-[#555B55] dark:text-[#9FA6A0] hover:text-[#C96F43] hover:bg-[#EBE7DF]/70 dark:hover:bg-[#343A35]/70 transition-colors min-w-[36px] min-h-[44px] ${
           compact ? 'sm:min-w-[32px] sm:min-h-[32px] sm:right-1' : 'sm:min-w-[36px] sm:min-h-[36px] sm:right-1'
         }`}
         title="Pick date from calendar"

@@ -387,7 +387,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#EBE7DF] dark:bg-[#181A18] text-[#1A1D1A] dark:text-[#F2EFE9] flex">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#EBE7DF] dark:bg-[#181A18] text-[#1A1D1A] dark:text-[#F2EFE9] flex">
       {/* Adaptive Tablet Rail (768–1023px) & Desktop Persistent Sidebar (>= 1024px) */}
       <aside className="print:hidden hidden md:flex md:w-20 lg:w-64 md:flex-col md:fixed md:inset-y-0 border-r border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] z-30 transition-[width] duration-150">
         {/* Brand Wordmark */}
@@ -532,9 +532,9 @@ export default function App() {
       </aside>
 
       {/* Main Content Shell */}
-      <div className="flex-1 flex flex-col min-w-0 md:pl-20 lg:pl-64 print:pl-0">
+      <div className="flex-1 flex flex-col min-w-0 max-w-full md:pl-20 lg:pl-64 print:pl-0">
         {/* Top Header Bar (Desktop, Tablet & Compact Mobile) */}
-        <header className="print:hidden sticky top-0 z-20 min-h-[56px] md:h-16 px-2.5 sm:px-3.5 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-1.5 sm:gap-2.5">
+        <header className="print:hidden sticky top-0 z-20 w-full min-w-0 max-w-full min-h-[56px] md:h-16 px-2.5 sm:px-3.5 md:px-5 lg:px-8 border-b border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md flex items-center justify-between gap-1.5 sm:gap-2.5">
           {/* Mobile Brand / Tablet & Desktop Page Title */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 lg:flex-initial">
             <div className="md:hidden flex items-center shrink-0">
@@ -546,16 +546,16 @@ export default function App() {
 
             {/* Global Active Vehicle & Trailer Picker on Mobile & Tablet Header */}
             {vehicles.length > 0 && (
-              <div className="relative flex items-center lg:hidden min-w-0 flex-1 max-w-[160px] sm:max-w-[240px]">
+              <div className="relative flex items-center lg:hidden min-w-0 flex-1 sm:max-w-[240px]">
                 <span
-                  className="w-2.5 h-2.5 rounded-full absolute left-2 pointer-events-none"
+                  className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full absolute left-2 pointer-events-none"
                   style={{ backgroundColor: activeVehicle?.color || '#87968D' }}
                 />
                 <select
                   aria-label="Active vehicle or trailer"
                   value={activeVehicleId}
                   onChange={(e) => requestVehicleSwitch(e.target.value)}
-                  className="w-full min-h-[44px] md:min-h-[38px] pl-6 pr-6 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/80 dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] appearance-none focus:outline-none focus:border-[#C96F43] truncate"
+                  className="w-full min-w-0 min-h-[38px] sm:min-h-[40px] md:min-h-[38px] pl-5 pr-5 sm:pl-6 sm:pr-6 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/80 dark:bg-[#181A18] text-xs font-semibold text-[#1A1D1A] dark:text-[#F2EFE9] appearance-none focus:outline-none focus:border-[#C96F43] truncate"
                 >
                   {trailers.length > 0 ? (
                     <>
@@ -590,12 +590,12 @@ export default function App() {
           </div>
 
           {/* Right Utilities: Sync Status + Fleet (mobile) + Settings + Primary Quick Add */}
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <ConflictBadge />
 
             <SyncStatusBadge onClick={() => setActiveView('settings')} />
 
-            <div className="hidden sm:block lg:hidden">
+            <div className="hidden sm:block lg:hidden shrink-0">
               <PWAInstallButton compact />
             </div>
 
@@ -605,13 +605,13 @@ export default function App() {
               onClick={() => setActiveView('parts')}
               aria-label="DIY Parts Shelf"
               title="Parts Shelf"
-              className={`md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border transition-colors ${
+              className={`md:hidden shrink-0 min-h-[38px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-lg border transition-colors ${
                 activeView === 'parts'
                   ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
                   : 'border-transparent text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
               }`}
             >
-              <Package className="w-5 h-5" />
+              <Package className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
             </button>
 
             {/* Dedicated Fleet Shortcut in Top Bar (Mobile & Tablet) */}
@@ -620,13 +620,13 @@ export default function App() {
               onClick={() => setActiveView('fleet')}
               aria-label="Fleet and Trailers"
               title="Fleet & Trailers"
-              className={`md:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border transition-colors ${
+              className={`md:hidden shrink-0 min-h-[38px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-lg border transition-colors ${
                 activeView === 'fleet'
                   ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
                   : 'border-transparent text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
               }`}
             >
-              <Truck className="w-5 h-5" />
+              <Truck className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
             </button>
 
             {/* Upper-Bar Settings Button (All Viewports) */}
@@ -635,13 +635,13 @@ export default function App() {
               onClick={() => setActiveView('settings')}
               aria-label="Settings and Garage"
               title="Settings & Garage"
-              className={`min-h-[44px] min-w-[44px] md:min-h-[38px] md:min-w-[38px] lg:h-9 lg:w-9 flex items-center justify-center rounded-lg border transition-colors ${
+              className={`shrink-0 min-h-[38px] min-w-[34px] sm:min-h-[40px] sm:min-w-[40px] md:min-h-[38px] md:min-w-[38px] lg:h-9 lg:w-9 flex items-center justify-center rounded-lg border transition-colors ${
                 activeView === 'settings'
                   ? 'border-[#C96F43] bg-[#C96F43]/15 text-[#C96F43]'
                   : 'border-transparent md:border-[#D4CEC2] md:dark:border-[#343A35] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:bg-[#EBE7DF]/60 dark:hover:bg-[#181A18]/60'
               }`}
             >
-              <Settings className="w-5 h-5 md:w-4 md:h-4" />
+              <Settings className="w-[18px] h-[18px] sm:w-5 sm:h-5 md:w-4 md:h-4" />
             </button>
 
             {/* Tablet & Desktop Primary Quick Add Action */}
@@ -660,66 +660,68 @@ export default function App() {
         <OfflineBanner />
 
         {/* Active View Viewport */}
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10 print:max-w-none print:p-0">
+        <main className="flex-1 w-full min-w-0 max-w-full lg:max-w-7xl mx-auto px-3.5 sm:px-5 lg:px-8 py-4 sm:py-6 lg:py-7 pb-24 md:pb-10 print:max-w-none print:p-0">
           <ErrorBoundary compact resetKey={activeView}>
-            <Suspense fallback={<ViewLoadingSkeleton variant="page" />}>
-              {activeView === 'dashboard' && (
-                <DashboardView
-                  onQuickAdd={() => openQuickAdd()}
-                  onEditExpense={openEditExpense}
-                  onOpenReport={openVehicleReport}
-                  onOpenIssues={openIssuesView}
-                  onOpenChecklists={openChecklistsView}
-                  onOpenTrip={openTrip}
-                  onLogRepairForIssue={handleLogRepairForIssue}
-                />
-              )}
-              {activeView === 'fleet' && (
-                <FleetView
-                  onOpenVehicleSpecs={(vehicleId) => openVehicleReport(vehicleId, 'specs')}
-                  onOpenTrip={openTrip}
-                  onEditExpense={openEditExpense}
-                />
-              )}
-              {activeView === 'reports' && (
-                <VehicleReportView
-                  initialVehicleId={reportNav.vehicleId || activeVehicleId}
-                  initialTab={reportNav.tab}
-                  navigationSeq={reportNav.seq}
-                  onEditExpense={openEditExpense}
-                  onOpenTrip={openTrip}
-                  onQuickLogExpense={(opts) => openQuickAdd(opts)}
-                  onLogRepairForIssue={handleLogRepairForIssue}
-                />
-              )}
-              {activeView === 'checklists' && (
-                <ChecklistsView
-                  initialVehicleId={checklistsNav.vehicleId}
-                  initialRunId={checklistsNav.runId}
-                  initialTemplateId={checklistsNav.templateId}
-                  navigationSeq={checklistsNav.seq}
-                  onOpenIssues={openIssuesView}
-                />
-              )}
-              {activeView === 'issues' && (
-                <IssuesView
-                  initialVehicleId={issuesTargetVehicleId || activeVehicleId}
-                  onLogRepairForIssue={handleLogRepairForIssue}
-                  onViewExpense={openEditExpense}
-                />
-              )}
-              {activeView === 'parts' && <PartsShelfView />}
-              {activeView === 'entry' && <BatchEntryView />}
-              {activeView === 'trips' && (
-                <TripsView
-                  onEditExpense={openEditExpense}
-                  initialTripId={tripNav.tripId}
-                  navigationSeq={tripNav.seq}
-                />
-              )}
-              {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
-              {activeView === 'settings' && <SettingsView onOpenChangelog={openChangelog} />}
-            </Suspense>
+            <div className="min-w-0 max-w-full">
+              <Suspense fallback={<ViewLoadingSkeleton variant="page" />}>
+                {activeView === 'dashboard' && (
+                  <DashboardView
+                    onQuickAdd={() => openQuickAdd()}
+                    onEditExpense={openEditExpense}
+                    onOpenReport={openVehicleReport}
+                    onOpenIssues={openIssuesView}
+                    onOpenChecklists={openChecklistsView}
+                    onOpenTrip={openTrip}
+                    onLogRepairForIssue={handleLogRepairForIssue}
+                  />
+                )}
+                {activeView === 'fleet' && (
+                  <FleetView
+                    onOpenVehicleSpecs={(vehicleId) => openVehicleReport(vehicleId, 'specs')}
+                    onOpenTrip={openTrip}
+                    onEditExpense={openEditExpense}
+                  />
+                )}
+                {activeView === 'reports' && (
+                  <VehicleReportView
+                    initialVehicleId={reportNav.vehicleId || activeVehicleId}
+                    initialTab={reportNav.tab}
+                    navigationSeq={reportNav.seq}
+                    onEditExpense={openEditExpense}
+                    onOpenTrip={openTrip}
+                    onQuickLogExpense={(opts) => openQuickAdd(opts)}
+                    onLogRepairForIssue={handleLogRepairForIssue}
+                  />
+                )}
+                {activeView === 'checklists' && (
+                  <ChecklistsView
+                    initialVehicleId={checklistsNav.vehicleId}
+                    initialRunId={checklistsNav.runId}
+                    initialTemplateId={checklistsNav.templateId}
+                    navigationSeq={checklistsNav.seq}
+                    onOpenIssues={openIssuesView}
+                  />
+                )}
+                {activeView === 'issues' && (
+                  <IssuesView
+                    initialVehicleId={issuesTargetVehicleId || activeVehicleId}
+                    onLogRepairForIssue={handleLogRepairForIssue}
+                    onViewExpense={openEditExpense}
+                  />
+                )}
+                {activeView === 'parts' && <PartsShelfView />}
+                {activeView === 'entry' && <BatchEntryView />}
+                {activeView === 'trips' && (
+                  <TripsView
+                    onEditExpense={openEditExpense}
+                    initialTripId={tripNav.tripId}
+                    navigationSeq={tripNav.seq}
+                  />
+                )}
+                {activeView === 'ledger' && <LedgerView onEditExpense={openEditExpense} />}
+                {activeView === 'settings' && <SettingsView onOpenChangelog={openChangelog} />}
+              </Suspense>
+            </div>
           </ErrorBoundary>
         </main>
       </div>
@@ -727,9 +729,9 @@ export default function App() {
       {/* Mobile Fixed Bottom Navigation Bar (< 768px) — 5 Core Modules */}
       <nav
         aria-label="Mobile bottom navigation"
-        className="print:hidden md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md pb-safe"
+        className="print:hidden md:hidden fixed bottom-0 inset-x-0 w-full max-w-[100vw] z-30 border-t border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="grid grid-cols-5 h-16">
+        <div className="grid grid-cols-5 w-full h-16">
           {mobileNavItems.map(({ id, label, Icon }) => {
             const active = activeView === id;
             return (
@@ -738,14 +740,14 @@ export default function App() {
                 type="button"
                 aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveView(id)}
-                className={`min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                className={`w-full min-w-0 min-h-[44px] flex flex-col items-center justify-center gap-1 px-1 transition-colors ${
                   active
                     ? 'text-[#C96F43] font-semibold'
                     : 'text-[#555B55] dark:text-[#9FA6A0]'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="text-[11px] leading-none">{label}</span>
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="text-[11px] leading-none truncate max-w-full">{label}</span>
               </button>
             );
           })}

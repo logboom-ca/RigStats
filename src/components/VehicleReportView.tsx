@@ -471,8 +471,8 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
   })();
 
   return (
-    <div className="space-y-6 vehicle-report-root">
-      <div className="dossier-print-hide-when-open space-y-6">
+    <div className="space-y-6 vehicle-report-root min-w-0 max-w-full">
+      <div className="dossier-print-hide-when-open space-y-6 min-w-0 max-w-full">
         <ReportExportPanel
           selectedVehicle={selectedVehicle}
           activeSubTab={activeSubTab}

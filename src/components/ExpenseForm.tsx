@@ -39,6 +39,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
 
   const inputClass =
     'w-full rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-3 sm:px-3.5 text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43] focus:ring-2 focus:ring-[#C96F43]/20 transition-colors';
+  const dateTimeInputClass =
+    'w-full rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#FFFFFF] dark:bg-[#1E211F] px-2.5 sm:px-3.5 text-[#1A1D1A] dark:text-[#F2EFE9] placeholder:text-[#555B55]/60 dark:placeholder:text-[#9FA6A0]/50 focus:outline-none focus:border-[#C96F43] focus:ring-2 focus:ring-[#C96F43]/20 transition-colors';
 
   const typeOptions: { id: ExpenseType; label: string; Icon: React.FC<{ className?: string }> }[] = [
     { id: 'fuel', label: 'Fuel', Icon: Fuel },
@@ -230,8 +232,8 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
       </div>
 
       {/* Auto-Prepopulated Date, Time & Odometer Row */}
-      <div className="grid grid-cols-12 gap-2.5 sm:gap-3">
-        <div className="col-span-7 sm:col-span-4">
+      <div className="grid grid-cols-[1.35fr_1fr] sm:grid-cols-12 gap-2 sm:gap-3">
+        <div className="col-span-1 sm:col-span-4 min-w-0">
           <label
             htmlFor="exp-date"
             className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1.5"
@@ -244,11 +246,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
             ariaLabel="Expense Date (yyyy-mm-dd)"
             value={state.date}
             onChange={state.setDate}
-            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'}`}
+            className={`${dateTimeInputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-sm sm:text-base'}`}
           />
         </div>
 
-        <div className="col-span-5 sm:col-span-3">
+        <div className="col-span-1 sm:col-span-3 min-w-0">
           <div className="flex items-center justify-between gap-1 mb-1.5">
             <label
               htmlFor="exp-time"
@@ -259,7 +261,7 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
             <button
               type="button"
               onClick={state.handleSetNow}
-              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#C96F43] hover:underline whitespace-nowrap"
+              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#C96F43] hover:underline whitespace-nowrap shrink-0"
               title="Refresh to current local date & time"
             >
               <Clock className="w-3 h-3" />
@@ -271,11 +273,11 @@ export const ExpenseForm: React.FC<ExpenseFormProps> = (props) => {
             type="time"
             value={state.time}
             onChange={(e) => state.setTime(e.target.value)}
-            className={`${inputClass} ${compact ? 'h-11 text-base sm:text-sm' : 'h-12 text-base'} font-mono tabular-nums`}
+            className={`${dateTimeInputClass} ${compact ? 'h-11 text-sm' : 'h-12 text-sm sm:text-base'} font-mono tabular-nums`}
           />
         </div>
 
-        <div className="col-span-12 sm:col-span-5">
+        <div className="col-span-2 sm:col-span-5 min-w-0">
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <label
               htmlFor="exp-odo"

@@ -109,20 +109,20 @@ export const PWAUpdateBanner: React.FC = React.memo(() => {
     <div
       role="status"
       aria-live="polite"
-      className="print:hidden fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 rounded-lg bg-[#181A18] dark:bg-[#F7F5F0] text-[#F2EFE9] dark:text-[#1A1D1A] border border-[#343A35] dark:border-[#D4CEC2] shadow-lg px-4 py-2.5 text-xs font-medium max-w-[calc(100vw-2rem)]"
+      className="print:hidden fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] sm:bottom-auto sm:top-4 sm:left-auto sm:right-4 sm:max-w-md z-50 flex items-center gap-2.5 sm:gap-3 rounded-lg bg-[#181A18] dark:bg-[#F7F5F0] text-[#F2EFE9] dark:text-[#1A1D1A] border border-[#343A35] dark:border-[#D4CEC2] shadow-lg px-3.5 py-2.5 text-sm sm:text-xs font-medium"
     >
       <RefreshCw
-        className={`w-3.5 h-3.5 text-[#C96F43] shrink-0 ${applying ? 'animate-spin' : ''}`}
+        className={`w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#C96F43] shrink-0 ${applying ? 'animate-spin' : ''}`}
       />
-      <span className="font-semibold whitespace-nowrap">
+      <span className="min-w-0 flex-1 text-sm sm:text-xs font-semibold leading-snug">
         {applying ? 'Updating RigStats…' : 'New RigStats update available'}
       </span>
       {!applying && (
-        <div className="flex items-center gap-1.5 ml-1">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleApplyUpdate}
-            className="min-h-[44px] sm:min-h-[32px] px-3 sm:px-2.5 rounded-md bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs sm:text-[11px] font-semibold transition-colors whitespace-nowrap"
+            className="min-h-[40px] sm:min-h-[32px] px-3 sm:px-2.5 rounded-md bg-[#C96F43] hover:bg-[#B05B32] text-white text-xs sm:text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0"
           >
             Update now
           </button>
@@ -130,7 +130,7 @@ export const PWAUpdateBanner: React.FC = React.memo(() => {
             type="button"
             onClick={() => setNeedRefresh(false)}
             aria-label="Dismiss update notification"
-            className="min-h-[44px] min-w-[44px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-md opacity-70 hover:opacity-100 transition-opacity"
+            className="min-h-[40px] min-w-[40px] sm:min-h-[32px] sm:min-w-[32px] flex items-center justify-center rounded-md opacity-70 hover:opacity-100 transition-opacity shrink-0"
           >
             <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
           </button>
