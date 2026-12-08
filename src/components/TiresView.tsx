@@ -14,6 +14,7 @@ import {
   Fuel,
   Gauge,
   History,
+  Layers,
   Mountain,
   Plus,
   RefreshCw,
@@ -30,6 +31,7 @@ import { IsoDateInput } from './IsoDateInput';
 import {
   calculateTireAgeStatus,
   calculateTireSetStats,
+  formatBulkPeriodLabel,
   formatCurrency,
   formatNumber,
   getEffectiveAssetOdometer,
@@ -1326,6 +1328,11 @@ export const TiresView: React.FC<TiresViewProps> = ({
                         classes:
                           'text-[#4E5E55] dark:text-[#B5C4BB] bg-[#87968D]/15 border-[#87968D]/35',
                       },
+                      bulk_estimate: {
+                        label: 'Bulk Est.',
+                        classes:
+                          'text-[#8C5A1E] dark:text-[#E5B87B] bg-[#C98A3A]/15 border-[#C98A3A]/35',
+                      },
                       service: {
                         label: 'Service',
                         classes:
@@ -1401,9 +1408,28 @@ export const TiresView: React.FC<TiresViewProps> = ({
                                             ? expenseMap.get(tx.sourceId)
                                             : undefined;
                                         const canOpenTrip =
-                                          tx.kind === 'trip' && Boolean(tx.sourceId && onOpenTrip);
+                                          (tx.kind === 'trip' || tx.kind === 'bulk_estimate') &&
+                                          Boolean(tx.sourceId && onOpenTrip);
                                         const canOpenExpense =
                                           Boolean(linkedExpense && onEditExpense);
+                                        const bulkReconcileText =
+                                          tx.kind === 'bulk_estimate'
+                                            ? (() => {
+                                                const gross = tx.grossEstimateKm ?? tx.deltaKm;
+                                                const deducted = tx.deductedKm ?? 0;
+                                                const period = formatBulkPeriodLabel(
+                                                  tx.windowStartDate,
+                                                  tx.windowEndDate
+                                                );
+                                                if (tx.deltaKm === 0 && deducted > 0) {
+                                                  return `Fully covered by logged trips (${formatNumber(gross)} km est. · ${formatNumber(deducted)} km logged in ${period})`;
+                                                }
+                                                if (deducted > 0) {
+                                                  return `${formatNumber(gross)} km est. − ${formatNumber(deducted)} km logged in ${period}`;
+                                                }
+                                                return `${formatNumber(gross)} km est. in ${period}`;
+                                              })()
+                                            : null;
 
                                         return (
                                           <li
@@ -1422,6 +1448,9 @@ export const TiresView: React.FC<TiresViewProps> = ({
                                                 )}
                                                 {tx.kind === 'fuel' && (
                                                   <Fuel className="w-2.5 h-2.5" />
+                                                )}
+                                                {tx.kind === 'bulk_estimate' && (
+                                                  <Layers className="w-2.5 h-2.5" />
                                                 )}
                                                 {tx.kind === 'service' && (
                                                   <Wrench className="w-2.5 h-2.5" />
@@ -1460,6 +1489,11 @@ export const TiresView: React.FC<TiresViewProps> = ({
                                                     </span>
                                                   )}
                                                 </div>
+                                                {bulkReconcileText && (
+                                                  <p className="text-[10px] font-mono tabular-nums text-[#8C5A1E] dark:text-[#E5B87B]">
+                                                    {bulkReconcileText}
+                                                  </p>
+                                                )}
                                                 {tx.detail && (
                                                   <p className="text-[10px] font-mono tabular-nums text-[#555B55] dark:text-[#9FA6A0] truncate">
                                                     {tx.detail}
@@ -1476,7 +1510,7 @@ export const TiresView: React.FC<TiresViewProps> = ({
                                                     : 'text-[#555B55] dark:text-[#9FA6A0]'
                                                 }
                                               >
-                                                {tx.deltaKm > 0
+                                                {tx.deltaKm > 0 || tx.kind === 'bulk_estimate'
                                                   ? `+${formatNumber(tx.deltaKm)} km`
                                                   : '—'}
                                               </span>

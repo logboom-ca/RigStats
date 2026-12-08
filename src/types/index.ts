@@ -898,7 +898,12 @@ export interface VehicleComparisonRow {
 export interface TripSummaryStats {
   tripId: string;
   distanceKm: number;
-  distanceSource: 'odometer_bounds' | 'fillups_with_anchor' | 'fillups_span' | 'none';
+  distanceSource:
+    | 'odometer_bounds'
+    | 'fillups_with_anchor'
+    | 'fillups_span'
+    | 'manual_estimate'
+    | 'none';
   anchorOdometer: number | null;
   endOdometerUsed: number | null;
   fuelSpend: number;
@@ -958,9 +963,11 @@ export interface TrailerMileageSummary {
   totalKm: number;
   tripKm: number;
   standaloneFuelKm: number;
+  bulkEstimateKm?: number;
   offRoadDistanceKm: number;
   tripCount: number;
   standaloneFuelCount: number;
+  bulkEstimateCount?: number;
 }
 
 export interface VehicleMileageBreakdown {

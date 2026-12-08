@@ -9,6 +9,7 @@ import {
   type Vehicle,
 } from '../types';
 import {
+  BULK_MILEAGE_ESTIMATE_REF,
   applyExpenseBulkEditPatch,
   applyExpenseRowPatch,
   buildTrailerMileageTimeline,
@@ -29,9 +30,13 @@ import {
   getExpenseReviewFlags,
   getServiceRotationEventId,
   getTireSetMileageBreakdown,
+  getTrailerDistanceBetweenDates,
+  getTrailerOdometerAtDate,
   getUnlinkedServiceRotationsForVehicle,
+  isBulkMileageEstimateTrip,
   isTireRotationExpense,
   lPer100KmToMpgUs,
+  previewTrailerBulkWindow,
 } from './calculations';
 import { getMaintenancePresetsForVehicle } from '../data/maintenancePresets';
 
@@ -330,8 +335,9 @@ describe('Non-duplicated trailer mileage & off-road attribution', () => {
     ];
 
     const trailerSummary = calculateTrailerMileage(trailer.id, [trip], expenses, [truck, trailer]);
-    expect(trailerSummary.tripKm).toBe(600);
-    expect(trailerSummary.standaloneFuelKm).toBe(250);
+    // Towing-Fuel-First: trip-linked towing fuel legs e1 (+400) & e2 (+200) + standalone e3 (+250) = 850 km
+    expect(trailerSummary.tripKm).toBe(0);
+    expect(trailerSummary.standaloneFuelKm).toBe(850);
     expect(trailerSummary.totalKm).toBe(850);
     expect(trailerSummary.offRoadDistanceKm).toBe(850);
 
@@ -1656,6 +1662,434 @@ describe('Trailer mode presets, mileage audit timeline, tire breakdown & tire ag
     expect(vehAge?.status).toBe('low');
   });
 });
+
+describe('Trailer Mileage: Towing-Fuel-First, Trip Fallback & Bulk Period Deduction', () => {
+  const truck = makeVehicle({
+    id: 'veh-tundra-hist',
+    name: '2018 Tundra',
+    year: 2018,
+    initialOdometer: 1000,
+    initialOdometerDate: '2018-01-01',
+  });
+
+  const trailer = makeVehicle({
+    id: 'trl-escape',
+    vehicleType: 'trailer',
+    trailerType: 'travel',
+    name: 'Escape 19',
+    year: 2018,
+    initialOdometer: 0,
+  });
+
+  const makeTripRecord = (overrides: Partial<Trip> = {}): Trip => ({
+    id: 'trip-1',
+    householdId: 'hh-1',
+    vehicleId: truck.id,
+    trailerId: trailer.id,
+    name: 'Summer Trip',
+    category: 'towing',
+    status: 'completed',
+    startDate: '2018-07-01',
+    endDate: '2018-07-10',
+    towing: true,
+    isOffRoad: false,
+    notes: '',
+    version: 1,
+    createdAt: BASE_TS,
+    updatedAt: BASE_TS,
+    syncStatus: 'synced',
+    ...overrides,
+  });
+
+  it('1. Mixed-towing trip (Yukon + unhitched Dempster): counts only towing fuel legs and excludes unhitched legs', () => {
+    const yukonTrip = makeTripRecord({
+      id: 'trip-yukon',
+      name: 'Yukon & Dempster Expedition',
+      startDate: '2025-07-01',
+      endDate: '2025-07-20',
+      startOdometer: 50_000,
+      endOdometer: 53_100, // 3,100 km total truck driving (includes 1,500 km unhitched Dempster)
+    });
+
+    const expenses: Expense[] = [
+      // Pre-trip anchor
+      makeExpense({
+        id: 'y0',
+        vehicleId: truck.id,
+        date: '2025-07-01',
+        odometer: 50_000,
+        towing: false,
+      }),
+      // Towing north to Dawson City (+600 km)
+      makeExpense({
+        id: 'y1',
+        vehicleId: truck.id,
+        tripId: yukonTrip.id,
+        trailerId: trailer.id,
+        date: '2025-07-04',
+        odometer: 50_600,
+        towing: true,
+        isOffRoad: false,
+        vendor: 'Whitehorse Petro',
+      }),
+      // Towing to Dawson camp (+400 km)
+      makeExpense({
+        id: 'y2',
+        vehicleId: truck.id,
+        tripId: yukonTrip.id,
+        trailerId: trailer.id,
+        date: '2025-07-06',
+        odometer: 51_000,
+        towing: true,
+        isOffRoad: false,
+        vendor: 'Dawson Esso',
+      }),
+      // Unhitched Dempster Highway leg 1 (+750 km, towing: false -> EXCLUDED)
+      makeExpense({
+        id: 'y3-dempster-up',
+        vehicleId: truck.id,
+        tripId: yukonTrip.id,
+        date: '2025-07-10',
+        odometer: 51_750,
+        towing: false,
+        isOffRoad: true,
+        vendor: 'Eagle Plains',
+      }),
+      // Unhitched Dempster Highway leg 2 (+750 km, towing: false -> EXCLUDED)
+      makeExpense({
+        id: 'y4-dempster-back',
+        vehicleId: truck.id,
+        tripId: yukonTrip.id,
+        date: '2025-07-14',
+        odometer: 52_500,
+        towing: false,
+        isOffRoad: true,
+        vendor: 'Dawson Return',
+      }),
+      // Draft towing stop -> MUST be ignored
+      makeExpense({
+        id: 'y5-draft',
+        vehicleId: truck.id,
+        tripId: yukonTrip.id,
+        trailerId: trailer.id,
+        date: '2025-07-17',
+        odometer: 52_800,
+        towing: true,
+        isDraft: true,
+      }),
+      // Re-hitched return leg (+600 km, towing: true, off-road gravel)
+      makeExpense({
+        id: 'y6-home',
+        vehicleId: truck.id,
+        tripId: yukonTrip.id,
+        trailerId: trailer.id,
+        date: '2025-07-20',
+        odometer: 53_100,
+        towing: true,
+        isOffRoad: true,
+        vendor: 'Watson Lake',
+      }),
+    ];
+
+    const timeline = buildTrailerMileageTimeline(trailer, [yukonTrip], expenses, [truck]);
+    // Only the 3 non-draft towing fuel legs count (600 + 400 + 600 = 1,600 km); blanket 3,100 km trip is NOT added
+    expect(timeline.map((l) => l.sourceType)).toEqual(['fuel', 'fuel', 'fuel']);
+    expect(timeline.map((l) => l.sourceId)).toEqual(['y1', 'y2', 'y6-home']);
+    expect(timeline.map((l) => l.distanceKm)).toEqual([600, 400, 600]);
+    expect(timeline.map((l) => l.cumulativeOdometer)).toEqual([600, 1000, 1600]);
+
+    const summary = calculateTrailerMileage(trailer.id, [yukonTrip], expenses, [truck], trailer);
+    expect(summary.totalKm).toBe(1600);
+    expect(summary.tripKm).toBe(0);
+    expect(summary.standaloneFuelKm).toBe(1600);
+    expect(summary.offRoadDistanceKm).toBe(600);
+  });
+
+  it('2. Untagged older trip fallback: uses trip distance when zero tagged towing fuel stops exist', () => {
+    const olderTripOdo = makeTripRecord({
+      id: 'trip-2019-odo',
+      name: 'Okanagan Loop',
+      startDate: '2019-06-01',
+      endDate: '2019-06-08',
+      startOdometer: 22_000,
+      endOdometer: 23_450, // 1,450 km
+      isOffRoad: false,
+    });
+    const olderTripManual = makeTripRecord({
+      id: 'trip-2019-est',
+      name: 'Kootenays Estimate',
+      startDate: '2019-08-10',
+      endDate: '2019-08-15',
+      distanceKm: 850,
+      isOffRoad: true,
+    });
+
+    const timeline = buildTrailerMileageTimeline(
+      trailer,
+      [olderTripOdo, olderTripManual],
+      [],
+      [truck]
+    );
+    expect(timeline.map((l) => l.sourceType)).toEqual(['trip', 'trip']);
+    expect(timeline.map((l) => l.distanceKm)).toEqual([1450, 850]);
+    expect(timeline.map((l) => l.cumulativeOdometer)).toEqual([1450, 2300]);
+
+    const summary = calculateTrailerMileage(
+      trailer.id,
+      [olderTripOdo, olderTripManual],
+      [],
+      [truck],
+      trailer
+    );
+    expect(summary.totalKm).toBe(2300);
+    expect(summary.tripKm).toBe(2300);
+    expect(summary.offRoadDistanceKm).toBe(850);
+  });
+
+  it('3. Bulk period deduction: subtracts overlapping logged trips and towing fuel legs without double-counting and uses net km for offRoad rollups', () => {
+    const bulk2018 = makeTripRecord({
+      id: 'bulk-2018',
+      name: '2018 Annual Estimate',
+      startDate: '2018-01-01',
+      endDate: '2018-12-31',
+      distanceKm: 15_000,
+      isOffRoad: true, // Verify offRoadDistanceKm uses net (11,300), not gross (15,000)
+      externalRef: BULK_MILEAGE_ESTIMATE_REF,
+    });
+    expect(isBulkMileageEstimateTrip(bulk2018)).toBe(true);
+
+    const julyTrip = makeTripRecord({
+      id: 'trip-july-2018',
+      name: 'July Rockies Trip',
+      startDate: '2018-07-05',
+      endDate: '2018-07-18',
+      distanceKm: 3_200,
+      isOffRoad: false,
+    });
+
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'aug-prev',
+        vehicleId: truck.id,
+        date: '2018-08-10',
+        odometer: 15_000,
+        towing: false,
+      }),
+      makeExpense({
+        id: 'aug-tow-fuel',
+        vehicleId: truck.id,
+        trailerId: trailer.id,
+        date: '2018-08-12',
+        odometer: 15_500, // +500 km towing fuel leg
+        towing: true,
+        isOffRoad: false,
+        vendor: 'Petro-Canada Revelstoke',
+      }),
+    ];
+
+    const preview = previewTrailerBulkWindow(
+      trailer,
+      '2018-01-01',
+      '2018-12-31',
+      [bulk2018, julyTrip],
+      expenses,
+      [truck]
+    );
+    expect(preview.loggedInWindowKm).toBe(3700);
+    expect(preview.loggedLegCount).toBe(2);
+    expect(preview.overlappingBulkTrips.map((t) => t.id)).toEqual(['bulk-2018']);
+
+    const timeline = buildTrailerMileageTimeline(trailer, [bulk2018, julyTrip], expenses, [truck]);
+    expect(timeline.map((l) => l.sourceType)).toEqual(['trip', 'fuel', 'bulk_estimate']);
+    expect(timeline.map((l) => l.distanceKm)).toEqual([3200, 500, 11300]);
+    expect(timeline.map((l) => l.cumulativeOdometer)).toEqual([3200, 3700, 15000]);
+
+    const bulkLeg = timeline[2];
+    expect(bulkLeg).toMatchObject({
+      sourceId: 'bulk-2018',
+      sourceType: 'bulk_estimate',
+      distanceKm: 11300,
+      grossEstimateKm: 15000,
+      deductedKm: 3700,
+      windowStartDate: '2018-01-01',
+      windowEndDate: '2018-12-31',
+    });
+
+    const summary = calculateTrailerMileage(
+      trailer.id,
+      [bulk2018, julyTrip],
+      expenses,
+      [truck],
+      trailer
+    );
+    expect(summary.totalKm).toBe(15000);
+    expect(summary.tripKm).toBe(3200);
+    expect(summary.standaloneFuelKm).toBe(500);
+    expect(summary.bulkEstimateKm).toBe(11300);
+    // Off-road rollup uses deducted netDistanceKm (11,300), never gross 15,000
+    expect(summary.offRoadDistanceKm).toBe(11300);
+
+    // Motorized tow vehicle breakdown includes 3,200 km trip + 500 km towing fuel (3,700 km) and excludes 15,000 km trailer bulk estimate
+    const truckBreakdown = calculateVehicleMileageBreakdown(truck, [bulk2018, julyTrip], expenses);
+    expect(truckBreakdown.towingKm).toBe(3700);
+  });
+
+  it('4. Bulk period fully absorbed: clamps bulk row to 0 km and keeps lifetime total at logged 16,500 km', () => {
+    const bulk2018 = makeTripRecord({
+      id: 'bulk-2018-full',
+      name: '2018 Annual Estimate',
+      startDate: '2018-01-01',
+      endDate: '2018-12-31',
+      distanceKm: 15_000,
+      isOffRoad: true,
+      externalRef: BULK_MILEAGE_ESTIMATE_REF,
+    });
+    const bigTrip1 = makeTripRecord({
+      id: 'trip-2018-a',
+      name: 'Cross-Canada West',
+      startDate: '2018-05-01',
+      endDate: '2018-06-15',
+      distanceKm: 9_500,
+    });
+    const bigTrip2 = makeTripRecord({
+      id: 'trip-2018-b',
+      name: 'Alaska Highway',
+      startDate: '2018-08-01',
+      endDate: '2018-09-10',
+      distanceKm: 7_000,
+    });
+
+    const timeline = buildTrailerMileageTimeline(
+      trailer,
+      [bulk2018, bigTrip1, bigTrip2],
+      [],
+      [truck]
+    );
+    expect(timeline.map((l) => l.sourceType)).toEqual(['trip', 'trip', 'bulk_estimate']);
+    expect(timeline.map((l) => l.distanceKm)).toEqual([9500, 7000, 0]);
+    expect(timeline.map((l) => l.cumulativeOdometer)).toEqual([9500, 16500, 16500]);
+    expect(timeline[2]).toMatchObject({
+      distanceKm: 0,
+      grossEstimateKm: 15000,
+      deductedKm: 16500,
+    });
+
+    const summary = calculateTrailerMileage(
+      trailer.id,
+      [bulk2018, bigTrip1, bigTrip2],
+      [],
+      [truck],
+      trailer
+    );
+    expect(summary.totalKm).toBe(16500);
+    expect(summary.bulkEstimateKm).toBe(0);
+    expect(summary.offRoadDistanceKm).toBe(0);
+  });
+
+  it('5. Date-scoped trailer tire mileage reflects reconciled net bulk timeline without double-counting', () => {
+    const bulk2018 = makeTripRecord({
+      id: 'bulk-2018-tire',
+      name: '2018 Annual Estimate',
+      startDate: '2018-01-01',
+      endDate: '2018-12-31',
+      distanceKm: 15_000,
+      externalRef: BULK_MILEAGE_ESTIMATE_REF,
+    });
+    const julyTrip = makeTripRecord({
+      id: 'trip-july-tire',
+      name: 'July Trip',
+      startDate: '2018-07-05',
+      endDate: '2018-07-18',
+      distanceKm: 3_200,
+    });
+    const expenses: Expense[] = [
+      makeExpense({
+        id: 'aug-prev-t',
+        vehicleId: truck.id,
+        date: '2018-08-10',
+        odometer: 15_000,
+        towing: false,
+      }),
+      makeExpense({
+        id: 'aug-tow-t',
+        vehicleId: truck.id,
+        trailerId: trailer.id,
+        date: '2018-08-12',
+        odometer: 15_500,
+        towing: true,
+      }),
+    ];
+
+    const trailerTires: TireSet = {
+      id: 'ts-2018',
+      householdId: 'hh-1',
+      vehicleId: trailer.id,
+      name: 'Goodyear Endurance 2018',
+      season: 'all_season',
+      brand: 'Goodyear',
+      model: 'Endurance',
+      size: 'ST205/75R14',
+      rotationIntervalKm: 10000,
+      installedDate: '2018-01-01',
+      status: 'mounted',
+      notes: '',
+      version: 1,
+      createdAt: BASE_TS,
+      updatedAt: BASE_TS,
+      syncStatus: 'synced',
+    };
+
+    const stats = calculateTireSetStats(trailerTires, [], 0, expenses, [], {
+      trailer,
+      trips: [bulk2018, julyTrip],
+      vehicles: [truck],
+    });
+    expect(stats.totalKm).toBe(15000);
+    expect(stats.currentStintKm).toBe(15000);
+
+    expect(
+      getTrailerOdometerAtDate(trailer, '2018-12-31', [bulk2018, julyTrip], expenses, undefined, [
+        truck,
+      ])
+    ).toBe(15000);
+    expect(
+      getTrailerDistanceBetweenDates(
+        trailer,
+        '2018-01-01',
+        '2018-12-31',
+        [bulk2018, julyTrip],
+        expenses,
+        [truck]
+      )
+    ).toBe(15000);
+
+    const breakdown = getTireSetMileageBreakdown(
+      trailerTires,
+      [],
+      trailer,
+      [bulk2018, julyTrip],
+      expenses,
+      [truck]
+    );
+    expect(breakdown.isTrailer).toBe(true);
+    expect(breakdown.totalKm).toBe(15000);
+    expect(breakdown.stints).toHaveLength(1);
+    expect(breakdown.stints[0].transactions.map((tx) => tx.kind)).toEqual([
+      'mount',
+      'trip',
+      'fuel',
+      'bulk_estimate',
+    ]);
+    expect(breakdown.stints[0].transactions[3]).toMatchObject({
+      kind: 'bulk_estimate',
+      deltaKm: 11300,
+      grossEstimateKm: 15000,
+      deductedKm: 3700,
+      stintCumulativeKm: 15000,
+    });
+  });
+});
+
 
 
 

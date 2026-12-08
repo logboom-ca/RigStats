@@ -11,7 +11,7 @@ import {
   type TripWaypoint,
   type Vehicle,
 } from '../../types';
-import { getLatestOdometer } from '../../utils/calculations';
+import { getLatestOdometer, isBulkMileageEstimateTrip } from '../../utils/calculations';
 import { getLocalDateString } from '../../utils/telemetry';
 import { IsoDateInput } from '../../components/IsoDateInput';
 import { AccessibleModal } from '../../components/ui/AccessibleModal';
@@ -65,6 +65,7 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
   const [tEndDate, setTEndDate] = useState<string>('');
   const [tStartOdo, setTStartOdo] = useState<string>('');
   const [tEndOdo, setTEndOdo] = useState<string>('');
+  const [tDistanceKm, setTDistanceKm] = useState<string>('');
   const [tTowing, setTTowing] = useState(false);
   const [tTrailerId, setTTrailerId] = useState('');
   const [tIsOffRoad, setTIsOffRoad] = useState(false);
@@ -72,6 +73,8 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
   const [tNotes, setTNotes] = useState<string>('');
   const [savingTrip, setSavingTrip] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const isEditingBulkEstimate = isBulkMileageEstimateTrip(editingTrip || initialDraft);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -84,6 +87,7 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
       setTEndDate(editingTrip.endDate || '');
       setTStartOdo(editingTrip.startOdometer !== undefined ? String(editingTrip.startOdometer) : '');
       setTEndOdo(editingTrip.endOdometer !== undefined ? String(editingTrip.endOdometer) : '');
+      setTDistanceKm(editingTrip.distanceKm !== undefined ? String(editingTrip.distanceKm) : '');
       setTTowing(Boolean(editingTrip.towing || editingTrip.trailerId || editingTrip.category === 'towing'));
       setTTrailerId(editingTrip.trailerId || '');
       setTIsOffRoad(Boolean(editingTrip.isOffRoad));
@@ -100,6 +104,9 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
         initialDraft.startOdometer !== undefined ? String(initialDraft.startOdometer) : ''
       );
       setTEndOdo(initialDraft.endOdometer !== undefined ? String(initialDraft.endOdometer) : '');
+      setTDistanceKm(
+        initialDraft.distanceKm !== undefined ? String(initialDraft.distanceKm) : ''
+      );
       setTTowing(Boolean(initialDraft.towing || initialDraft.trailerId || initialDraft.category === 'towing'));
       setTTrailerId(initialDraft.trailerId || '');
       setTIsOffRoad(Boolean(initialDraft.isOffRoad));
@@ -114,6 +121,7 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
       setTEndDate('');
       setTStartOdo('');
       setTEndOdo('');
+      setTDistanceKm('');
       setTTowing(false);
       setTTrailerId('');
       setTIsOffRoad(false);
@@ -150,6 +158,7 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
 
     const parsedStartOdo = tStartOdo.trim() ? parseFloat(tStartOdo) : undefined;
     const parsedEndOdo = tEndOdo.trim() ? parseFloat(tEndOdo) : undefined;
+    const parsedDistanceKm = tDistanceKm.trim() ? parseFloat(tDistanceKm) : undefined;
 
     if (
       parsedStartOdo !== undefined &&
@@ -173,8 +182,16 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
       setFormError('End odometer must be greater than or equal to start odometer.');
       return;
     }
+    if (
+      parsedDistanceKm !== undefined &&
+      (!Number.isFinite(parsedDistanceKm) || parsedDistanceKm < 0 || parsedDistanceKm > 1_000_000)
+    ) {
+      setFormError('Enter a valid estimated distance in km (0 – 1,000,000).');
+      return;
+    }
 
     const effectiveTowing = tTowing || Boolean(tTrailerId) || tCategory === 'towing';
+    const preservedExternalRef = editingTrip?.externalRef ?? initialDraft?.externalRef;
     const draft: TripDraft = {
       vehicleId: chosenVehicle,
       trailerId: effectiveTowing && tTrailerId ? tTrailerId : undefined,
@@ -185,9 +202,11 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
       endDate: tEndDate.trim() || undefined,
       startOdometer: parsedStartOdo !== undefined ? Math.round(parsedStartOdo) : undefined,
       endOdometer: parsedEndOdo !== undefined ? Math.round(parsedEndOdo) : undefined,
+      distanceKm: parsedDistanceKm !== undefined ? Math.round(parsedDistanceKm) : undefined,
       towing: effectiveTowing,
       isOffRoad: tIsOffRoad,
       waypointsJson: tWaypoints.length > 0 ? JSON.stringify(tWaypoints) : undefined,
+      ...(preservedExternalRef ? { externalRef: preservedExternalRef } : {}),
       notes: tNotes.trim().slice(0, 500),
     };
 
@@ -410,7 +429,30 @@ export const TripEditorModal: React.FC<TripEditorModalProps> = ({
             />
           </div>
 
-          <div className="sm:col-span-2 lg:col-span-1">
+          <div>
+            <label
+              htmlFor="trip-distance-km"
+              className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"
+            >
+              {isEditingBulkEstimate
+                ? 'Estimated Period Distance (km)'
+                : 'Estimated / Manual Distance (km)'}
+            </label>
+            <input
+              id="trip-distance-km"
+              type="number"
+              inputMode="numeric"
+              min="0"
+              max="1000000"
+              step="1"
+              placeholder="Optional manual km"
+              value={tDistanceKm}
+              onChange={(e) => setTDistanceKm(e.target.value)}
+              className={`${inputClass} font-mono tabular-nums`}
+            />
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-2">
             <label
               htmlFor="trip-notes"
               className="block text-xs font-medium text-[#555B55] dark:text-[#9FA6A0] mb-1"

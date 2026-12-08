@@ -8,7 +8,11 @@ import type {
   Vehicle,
 } from '../types';
 import { compareExpensesAsc, compareTireEventsAsc, getLatestOdometer } from './shared';
-import { buildTrailerMileageTimeline, getTrailerDistanceBetweenDates } from './trips';
+import {
+  buildTrailerMileageTimeline,
+  getTrailerDistanceBetweenDates,
+  isBulkMileageEstimateTrip,
+} from './trips';
 import {
   calculateAgeExpectancyStatus,
   calculateWearProjection,
@@ -644,6 +648,7 @@ export type TireMileageTransactionKind =
   | 'inspect'
   | 'trip'
   | 'fuel'
+  | 'bulk_estimate'
   | 'service'
   | 'current';
 
@@ -660,6 +665,10 @@ export interface TireMileageTransaction {
   deltaKm: number;
   stintCumulativeKm: number;
   isOffRoad?: boolean;
+  grossEstimateKm?: number;
+  deductedKm?: number;
+  windowStartDate?: string;
+  windowEndDate?: string;
 }
 
 export interface TireMileageStintBreakdown {
@@ -867,11 +876,17 @@ export function getTireSetMileageBreakdown(
         const detailParts: string[] = [];
         if (leg.towVehicleName) detailParts.push(leg.towVehicleName);
         if (leg.isOffRoad) detailParts.push('Off-Road');
+        const txKind: TireMileageTransactionKind =
+          leg.sourceType === 'bulk_estimate'
+            ? 'bulk_estimate'
+            : leg.sourceType === 'trip'
+            ? 'trip'
+            : 'fuel';
         transactions.push({
           id: `stint-${idx}-${leg.id}`,
           date: leg.date,
           ...(leg.time ? { time: leg.time } : {}),
-          kind: leg.sourceType === 'trip' ? 'trip' : 'fuel',
+          kind: txKind,
           label: leg.label,
           ...(detailParts.length > 0 ? { detail: detailParts.join(' · ') } : {}),
           sourceId: leg.sourceId,
@@ -880,6 +895,10 @@ export function getTireSetMileageBreakdown(
           deltaKm: leg.distanceKm,
           stintCumulativeKm: Math.round(runningStintKm),
           isOffRoad: leg.isOffRoad,
+          ...(leg.grossEstimateKm !== undefined ? { grossEstimateKm: leg.grossEstimateKm } : {}),
+          ...(leg.deductedKm !== undefined ? { deductedKm: leg.deductedKm } : {}),
+          ...(leg.windowStartDate ? { windowStartDate: leg.windowStartDate } : {}),
+          ...(leg.windowEndDate ? { windowEndDate: leg.windowEndDate } : {}),
         });
       }
 
@@ -994,6 +1013,7 @@ export function getTireSetMileageBreakdown(
     const stintTrips = trips.filter(
       (t) =>
         !t.deletedAt &&
+        !isBulkMileageEstimateTrip(t) &&
         t.vehicleId === tireSet.vehicleId &&
         typeof t.endOdometer === 'number' &&
         t.endOdometer > mountOdo &&

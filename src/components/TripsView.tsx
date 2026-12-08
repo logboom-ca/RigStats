@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Layers,
   Mountain,
   Plus,
   RotateCcw,
@@ -24,6 +25,7 @@ import {
   findDateRangeCandidateExpenses,
   formatCurrency,
   formatNumber,
+  isBulkMileageEstimateTrip,
   triggerFileDownload,
 } from '../utils/calculations';
 import { getLocalDateString } from '../utils/telemetry';
@@ -98,6 +100,7 @@ export const TripsView: React.FC<TripsViewProps> = ({
   const prevActiveVehicleIdRef = useRef(activeVehicleId);
   const [categoryFilter, setCategoryFilter] = useState<TripCategory | 'all'>('all');
   const [statusFilter, setStatusFilter] = useState<TripStatus | 'all'>('all');
+  const [showMotorizedBulkEstimates, setShowMotorizedBulkEstimates] = useState(false);
 
   // Detected road trip suggestions state
   const [suggestionsExpanded, setSuggestionsExpanded] = useState(true);
@@ -199,13 +202,35 @@ export const TripsView: React.FC<TripsViewProps> = ({
     [trips, activeVehicleId, isTrailerActive]
   );
 
+  // When viewing a motorized vehicle, hide historical trailer bulk period estimates by default
+  // so they don't clutter the tow vehicle's road-trip log.
+  const hiddenMotorizedBulkCount = useMemo(() => {
+    if (!activeVehicleId || isTrailerActive) return 0;
+    return activeVehicleTrips.filter((t) => isBulkMileageEstimateTrip(t)).length;
+  }, [activeVehicleId, isTrailerActive, activeVehicleTrips]);
+
   const filteredTrips = useMemo(() => {
     return activeVehicleTrips.filter((t) => {
+      if (
+        activeVehicleId &&
+        !isTrailerActive &&
+        !showMotorizedBulkEstimates &&
+        isBulkMileageEstimateTrip(t)
+      ) {
+        return false;
+      }
       if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
       if (statusFilter !== 'all' && t.status !== statusFilter) return false;
       return true;
     });
-  }, [activeVehicleTrips, categoryFilter, statusFilter]);
+  }, [
+    activeVehicleTrips,
+    activeVehicleId,
+    isTrailerActive,
+    showMotorizedBulkEstimates,
+    categoryFilter,
+    statusFilter,
+  ]);
 
   const selectedTrip = useMemo(
     () => (selectedTripId ? trips.find((t) => t.id === selectedTripId) || null : null),
@@ -797,8 +822,8 @@ export const TripsView: React.FC<TripsViewProps> = ({
           </select>
         </div>
 
-        <div className="lg:col-span-7">
-          <div className="grid grid-cols-4 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] h-11">
+        <div className="lg:col-span-7 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="grid grid-cols-4 p-1 rounded-lg bg-[#E3DED4] dark:bg-[#1E211F] h-11 flex-1">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -821,6 +846,24 @@ export const TripsView: React.FC<TripsViewProps> = ({
               </button>
             ))}
           </div>
+
+          {hiddenMotorizedBulkCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowMotorizedBulkEstimates((prev) => !prev)}
+              className={`h-11 px-3 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors shrink-0 ${
+                showMotorizedBulkEstimates
+                  ? 'border-[#C98A3A]/55 bg-[#C98A3A]/15 text-[#8C5A1E] dark:text-[#E5B87B]'
+                  : 'border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {showMotorizedBulkEstimates ? 'Hide' : 'Show'} Trailer Bulk Est. (
+                {hiddenMotorizedBulkCount})
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -853,12 +896,15 @@ export const TripsView: React.FC<TripsViewProps> = ({
             const veh = vehicleMap.get(trip.vehicleId);
             const catMeta = TRIP_CATEGORY_META[trip.category];
             const isActive = trip.status === 'active';
+            const isBulkEstimate = isBulkMileageEstimateTrip(trip);
 
             return (
               <article
                 key={trip.id}
                 className={`rounded-xl bg-[#F7F5F0] dark:bg-[#242825] border transition-colors flex flex-col justify-between ${
-                  isActive
+                  isBulkEstimate
+                    ? 'border-dashed border-[#C98A3A]/60 dark:border-[#C98A3A]/50 bg-[#F7F5F0]/85 dark:bg-[#242825]/85'
+                    : isActive
                     ? 'border-[#C96F43]/70'
                     : 'border-[#D4CEC2] dark:border-[#343A35] hover:border-[#87968D]'
                 }`}
@@ -874,9 +920,17 @@ export const TripsView: React.FC<TripsViewProps> = ({
                 >
                   <div className="space-y-1">
                     <div className="flex items-start justify-between gap-2">
-                      <h2 className="text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] leading-snug">
-                        {trip.name}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <h2 className="text-base font-bold text-[#1A1D1A] dark:text-[#F2EFE9] leading-snug">
+                          {trip.name}
+                        </h2>
+                        {isBulkEstimate && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold text-[#8C5A1E] dark:text-[#E5B87B] bg-[#C98A3A]/15 border-[#C98A3A]/35 shrink-0">
+                            <Layers className="w-2.5 h-2.5" />
+                            Bulk Est.
+                          </span>
+                        )}
+                      </div>
                       {isActive ? (
                         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#C96F43] shrink-0 mt-0.5">
                           <span className="w-2 h-2 rounded-full bg-[#C96F43]" />

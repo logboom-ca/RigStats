@@ -96,6 +96,10 @@ export {
 } from '../domain/parts';
 
 export {
+  BULK_MILEAGE_ESTIMATE_REF,
+  isBulkMileageEstimateTrip,
+  formatBulkPeriodLabel,
+  previewTrailerBulkWindow,
   findDateRangeCandidateExpenses,
   calculateTripStats,
   buildTrailerMileageTimeline,
@@ -116,9 +120,11 @@ export {
   buildUnifiedTripTimeline,
   applyWaypointDateTimeEdit,
   reorderWaypointInTimeline,
+  type TrailerMileageSourceType,
   type TrailerMileageLeg,
   type TrailerBaselineRef,
   type BuildTrailerMileageTimelineOptions,
+  type BulkWindowPreviewResult,
   type DetectSuggestedTripsOptions,
   type SuggestedTripsDetectionResult,
   type RouteCoord,

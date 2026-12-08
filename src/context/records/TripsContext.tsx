@@ -104,8 +104,12 @@ export const TripsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if ('endOdometer' in draft && draft.endOdometer === undefined) {
           delete merged.endOdometer;
         }
+        if ('distanceKm' in draft && draft.distanceKm === undefined) {
+          delete merged.distanceKm;
+        }
         if ('trailerId' in draft && !draft.trailerId) delete merged.trailerId;
         if ('waypointsJson' in draft && !draft.waypointsJson) delete merged.waypointsJson;
+        if ('externalRef' in draft && !draft.externalRef) delete merged.externalRef;
         return merged;
       };
 

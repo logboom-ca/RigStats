@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Compass,
   Download,
@@ -83,7 +83,8 @@ interface CachedRoadRouteEntry {
   cachedAt: number;
 }
 
-const TILE_SIZE = 256;
+export const TILE_SIZE = 256;
+export const MIN_ZOOM = 2;
 const INLINE_VIEW_W = 720;
 const INLINE_VIEW_H = 360;
 const MODAL_VIEW_W = 1040;
@@ -91,8 +92,17 @@ const MODAL_VIEW_H = 580;
 const MAX_OSRM_COORDS = 60;
 const ROAD_ROUTE_CACHE_KEY = 'rigstats_trip_road_route_cache_v1';
 const MAX_CACHED_ROUTES = 20;
+const TILE_OVERSCAN = 1;
 
-function latLngToWorldPixel(lat: number, lng: number, zoom: number): { x: number; y: number } {
+export interface GestureTransform {
+  tx: number;
+  ty: number;
+  scale: number;
+}
+
+const IDENTITY_TRANSFORM: GestureTransform = { tx: 0, ty: 0, scale: 1 };
+
+export function latLngToWorldPixel(lat: number, lng: number, zoom: number): { x: number; y: number } {
   const clampedLat = Math.max(-85.0511, Math.min(85.0511, lat));
   const sinLat = Math.sin((clampedLat * Math.PI) / 180);
   const scale = TILE_SIZE * Math.pow(2, zoom);
@@ -101,7 +111,7 @@ function latLngToWorldPixel(lat: number, lng: number, zoom: number): { x: number
   return { x, y };
 }
 
-function worldPixelToLatLng(x: number, y: number, zoom: number): { lat: number; lng: number } {
+export function worldPixelToLatLng(x: number, y: number, zoom: number): { lat: number; lng: number } {
   const scale = TILE_SIZE * Math.pow(2, zoom);
   const lng = (x / scale) * 360 - 180;
   const n = Math.PI - (2 * Math.PI * y) / scale;
@@ -112,7 +122,7 @@ function worldPixelToLatLng(x: number, y: number, zoom: number): { lat: number; 
   };
 }
 
-function chooseFitZoom(
+export function chooseFitZoom(
   minLat: number,
   maxLat: number,
   minLng: number,
@@ -120,7 +130,7 @@ function chooseFitZoom(
   viewW: number,
   viewH: number
 ): number {
-  for (let z = 14; z >= 2; z -= 1) {
+  for (let z = 14; z >= MIN_ZOOM; z -= 1) {
     const nw = latLngToWorldPixel(maxLat, minLng, z);
     const se = latLngToWorldPixel(minLat, maxLng, z);
     const dx = Math.abs(se.x - nw.x);
@@ -129,7 +139,200 @@ function chooseFitZoom(
       return z;
     }
   }
-  return 2;
+  return MIN_ZOOM;
+}
+
+export interface SynchronizedTileItem {
+  key: string;
+  url: string;
+  left: number;
+  top: number;
+  drawSize: number;
+}
+
+export interface ProjectedMapPin extends MapPinItem {
+  x: number;
+  y: number;
+}
+
+export interface SynchronizedMapGeometry {
+  viewW: number;
+  viewH: number;
+  baseZoom: number;
+  zoom: number;
+  tileZoom: number;
+  maxZoom: number;
+  centerPx: { x: number; y: number };
+  topLeftX: number;
+  topLeftY: number;
+  tiles: SynchronizedTileItem[];
+  projectedPins: ProjectedMapPin[];
+  straightLinePoints: string;
+  roadLinePoints: string;
+  boundsLabel: string;
+}
+
+export function computePinchTransform(params: {
+  anchorStagePoint: { x: number; y: number };
+  currentMidpoint: { x: number; y: number };
+  baseScale: number;
+  distanceRatio: number;
+  startZoom: number;
+  minZoom: number;
+  maxZoom: number;
+}): GestureTransform {
+  const minScale = Math.pow(2, params.minZoom - params.startZoom);
+  const maxScale = Math.pow(2, params.maxZoom - params.startZoom);
+  const rawScale = params.baseScale * params.distanceRatio;
+  const scale = Math.max(minScale, Math.min(maxScale, rawScale));
+  const tx = params.currentMidpoint.x - params.anchorStagePoint.x * scale;
+  const ty = params.currentMidpoint.y - params.anchorStagePoint.y * scale;
+  return { tx, ty, scale };
+}
+
+export function applyTransformToViewportCamera(params: {
+  startCenterPx: { x: number; y: number };
+  startZoom: number;
+  viewW: number;
+  viewH: number;
+  tx: number;
+  ty: number;
+  scale: number;
+  minZoom: number;
+  maxZoom: number;
+}): { center: { lat: number; lng: number }; zoom: number } {
+  const safeScale = params.scale > 0 && Number.isFinite(params.scale) ? params.scale : 1;
+  const nextZoom = Math.max(
+    params.minZoom,
+    Math.min(params.maxZoom, params.startZoom + Math.log2(safeScale))
+  );
+  const effectiveScale = Math.pow(2, nextZoom - params.startZoom);
+  const topLeftX = params.startCenterPx.x - params.viewW / 2;
+  const topLeftY = params.startCenterPx.y - params.viewH / 2;
+  const nextCenterXAtStartZoom = topLeftX + (params.viewW / 2 - params.tx) / effectiveScale;
+  const nextCenterYAtStartZoom = topLeftY + (params.viewH / 2 - params.ty) / effectiveScale;
+  const worldSizeAtStartZoom = TILE_SIZE * Math.pow(2, params.startZoom);
+  const clampedY = Math.max(0, Math.min(worldSizeAtStartZoom, nextCenterYAtStartZoom));
+  const center = worldPixelToLatLng(nextCenterXAtStartZoom, clampedY, params.startZoom);
+  return { center, zoom: nextZoom };
+}
+
+export function computeSynchronizedMapGeometry(params: {
+  bounds: {
+    minLat: number;
+    maxLat: number;
+    minLng: number;
+    maxLng: number;
+    centerLat: number;
+    centerLng: number;
+    singlePoint: boolean;
+    boundsLabel: string;
+  };
+  viewW: number;
+  viewH: number;
+  basemap: BasemapMode;
+  zoomOffset: number;
+  panCenter: { lat: number; lng: number } | null;
+  visiblePins: MapPinItem[];
+  routeStops: MapPinItem[];
+  activeRoadRoute: RoadRouteResult | null;
+  overscanTiles?: number;
+}): SynchronizedMapGeometry {
+  const {
+    bounds,
+    viewW,
+    viewH,
+    basemap,
+    zoomOffset,
+    panCenter,
+    visiblePins,
+    routeStops,
+    activeRoadRoute,
+    overscanTiles = TILE_OVERSCAN,
+  } = params;
+
+  const baseZoom = bounds.singlePoint
+    ? 10
+    : chooseFitZoom(bounds.minLat, bounds.maxLat, bounds.minLng, bounds.maxLng, viewW, viewH);
+  const maxZoom = basemap === 'topo' ? 15 : 16;
+  const zoom = Math.max(MIN_ZOOM, Math.min(maxZoom, baseZoom + zoomOffset));
+  const tileZoom = Math.max(MIN_ZOOM, Math.min(maxZoom, Math.round(zoom)));
+  const tileScale = Math.pow(2, zoom - tileZoom);
+  const tileDrawSize = TILE_SIZE * tileScale;
+  // Add a 0.5px bleed only during fractional zoom to eliminate subpixel seams between adjacent tiles
+  const renderedTileSize = Math.abs(tileScale - 1) > 1e-4 ? tileDrawSize + 0.5 : tileDrawSize;
+
+  const centerLat = panCenter ? panCenter.lat : bounds.centerLat;
+  const centerLng = panCenter ? panCenter.lng : bounds.centerLng;
+  const centerPx = latLngToWorldPixel(centerLat, centerLng, zoom);
+  const topLeftX = centerPx.x - viewW / 2;
+  const topLeftY = centerPx.y - viewH / 2;
+
+  const tileCount = Math.pow(2, tileZoom);
+  const startTileX = Math.floor(topLeftX / tileDrawSize) - overscanTiles;
+  const endTileX = Math.floor((topLeftX + viewW) / tileDrawSize) + overscanTiles;
+  const startTileY = Math.max(0, Math.floor(topLeftY / tileDrawSize) - overscanTiles);
+  const endTileY = Math.min(tileCount - 1, Math.floor((topLeftY + viewH) / tileDrawSize) + overscanTiles);
+
+  const tiles: SynchronizedTileItem[] = [];
+  for (let tx = startTileX; tx <= endTileX; tx += 1) {
+    const wrappedX = ((tx % tileCount) + tileCount) % tileCount;
+    for (let ty = startTileY; ty <= endTileY; ty += 1) {
+      tiles.push({
+        key: `${basemap}-${tileZoom}-${tx}-${ty}`,
+        url: buildTileUrl(basemap, tileZoom, wrappedX, ty),
+        left: tx * tileDrawSize - topLeftX,
+        top: ty * tileDrawSize - topLeftY,
+        drawSize: renderedTileSize,
+      });
+    }
+  }
+
+  const projectPoint = (lat: number, lng: number) => {
+    const px = latLngToWorldPixel(lat, lng, zoom);
+    return { x: px.x - topLeftX, y: px.y - topLeftY };
+  };
+
+  const projectedPins: ProjectedMapPin[] = visiblePins.map((p) => {
+    const pt = projectPoint(p.lat, p.lng);
+    return { ...p, x: pt.x, y: pt.y };
+  });
+
+  const straightLinePoints =
+    routeStops.length >= 2
+      ? routeStops
+          .map((p) => {
+            const pt = projectPoint(p.lat, p.lng);
+            return `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`;
+          })
+          .join(' ')
+      : '';
+
+  const roadLinePoints = activeRoadRoute
+    ? activeRoadRoute.geometry
+        .map(([lat, lng]) => {
+          const pt = projectPoint(lat, lng);
+          return `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`;
+        })
+        .join(' ')
+    : '';
+
+  return {
+    viewW,
+    viewH,
+    baseZoom,
+    zoom,
+    tileZoom,
+    maxZoom,
+    centerPx,
+    topLeftX,
+    topLeftY,
+    tiles,
+    projectedPins,
+    straightLinePoints,
+    roadLinePoints,
+    boundsLabel: bounds.boundsLabel,
+  };
 }
 
 function loadCachedRoadRoute(cacheKey: string): RoadRouteResult | null {
@@ -276,40 +479,6 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
   const [roadRouteLoading, setRoadRouteLoading] = useState(false);
   const [roadRouteData, setRoadRouteData] = useState<RoadRouteResult | null>(null);
   const [roadRouteNotice, setRoadRouteNotice] = useState<string | null>(null);
-
-  // Pointer drag state refs
-  const dragStateRef = useRef<{
-    active: boolean;
-    moved: boolean;
-    pointerId: number;
-    startClientX: number;
-    startClientY: number;
-    startCenterPx: { x: number; y: number };
-    zoom: number;
-    scaleX: number;
-    scaleY: number;
-  } | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const modalViewportRef = useRef<HTMLDivElement | null>(null);
-
-  // Enable scroll-wheel zoom ONLY when expanded inside the modal (non-passive so preventDefault is clean)
-  useEffect(() => {
-    if (!isExpanded) return;
-    const el = modalViewportRef.current;
-    if (!el) return;
-    const handleWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      if (e.deltaY < 0) {
-        setZoomOffset((z) => Math.min(6, z + 1));
-      } else if (e.deltaY > 0) {
-        setZoomOffset((z) => Math.max(-5, z - 1));
-      }
-    };
-    el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => {
-      el.removeEventListener('wheel', handleWheel);
-    };
-  }, [isExpanded]);
 
   // Reset tile failure flags when coming back online
   useEffect(() => {
@@ -760,92 +929,21 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
   ]);
 
   const computeGeometry = useCallback(
-    (viewW: number, viewH: number) => {
+    (viewW: number, viewH: number): SynchronizedMapGeometry | null => {
       if (!bounds) return null;
-
-      const baseZoom = bounds.singlePoint
-        ? 10
-        : chooseFitZoom(bounds.minLat, bounds.maxLat, bounds.minLng, bounds.maxLng, viewW, viewH);
-      const maxZoomForBasemap = basemap === 'topo' ? 15 : 16;
-      const zoom = Math.max(2, Math.min(maxZoomForBasemap, baseZoom + zoomOffset));
-
-      const centerLat = panCenter ? panCenter.lat : bounds.centerLat;
-      const centerLng = panCenter ? panCenter.lng : bounds.centerLng;
-      const centerPx = latLngToWorldPixel(centerLat, centerLng, zoom);
-      const topLeftX = centerPx.x - viewW / 2;
-      const topLeftY = centerPx.y - viewH / 2;
-
-      const maxTileIdx = Math.pow(2, zoom) - 1;
-      const startTileX = Math.floor(topLeftX / TILE_SIZE);
-      const endTileX = Math.floor((topLeftX + viewW) / TILE_SIZE);
-      const startTileY = Math.max(0, Math.floor(topLeftY / TILE_SIZE));
-      const endTileY = Math.min(maxTileIdx, Math.floor((topLeftY + viewH) / TILE_SIZE));
-
-      const tiles: Array<{ key: string; url: string; left: number; top: number }> = [];
-      for (let tx = startTileX; tx <= endTileX; tx += 1) {
-        const wrappedX = ((tx % (maxTileIdx + 1)) + (maxTileIdx + 1)) % (maxTileIdx + 1);
-        for (let ty = startTileY; ty <= endTileY; ty += 1) {
-          tiles.push({
-            key: `${basemap}-${zoom}-${tx}-${ty}`,
-            url: buildTileUrl(basemap, zoom, wrappedX, ty),
-            left: tx * TILE_SIZE - topLeftX,
-            top: ty * TILE_SIZE - topLeftY,
-          });
-        }
-      }
-
-      const projectPoint = (lat: number, lng: number) => {
-        const px = latLngToWorldPixel(lat, lng, zoom);
-        return { x: px.x - topLeftX, y: px.y - topLeftY };
-      };
-
-      const projectedPins = visiblePins.map((p) => {
-        const pt = projectPoint(p.lat, p.lng);
-        return { ...p, x: pt.x, y: pt.y };
-      });
-
-      const straightLinePoints =
-        routeStops.length >= 2
-          ? routeStops
-              .map((p) => {
-                const pt = projectPoint(p.lat, p.lng);
-                return `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
-              })
-              .join(' ')
-          : '';
-
-      const roadLinePoints = activeRoadRoute
-        ? activeRoadRoute.geometry
-            .map(([lat, lng]) => {
-              const pt = projectPoint(lat, lng);
-              return `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
-            })
-            .join(' ')
-        : '';
-
-      return {
+      return computeSynchronizedMapGeometry({
+        bounds,
         viewW,
         viewH,
-        zoom,
-        centerPx,
-        tiles,
-        projectedPins,
-        straightLinePoints,
-        roadLinePoints,
-        boundsLabel: bounds.boundsLabel,
-      };
+        basemap,
+        zoomOffset,
+        panCenter,
+        visiblePins,
+        routeStops,
+        activeRoadRoute,
+      });
     },
     [bounds, basemap, zoomOffset, panCenter, visiblePins, routeStops, activeRoadRoute]
-  );
-
-  const inlineGeometry = useMemo(
-    () => computeGeometry(INLINE_VIEW_W, INLINE_VIEW_H),
-    [computeGeometry]
-  );
-
-  const modalGeometry = useMemo(
-    () => (isExpanded ? computeGeometry(MODAL_VIEW_W, MODAL_VIEW_H) : null),
-    [isExpanded, computeGeometry]
   );
 
   const handleFitRoute = useCallback(() => {
@@ -854,13 +952,31 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
     setPanCenter(null);
   }, [cancelPanAnimation]);
 
-  const handleZoomIn = useCallback(() => {
-    setZoomOffset((z) => Math.min(6, z + 1));
-  }, []);
+  const handleZoomStep = useCallback(
+    (delta: number, currentBaseZoom: number, currentMaxZoom: number) => {
+      cancelPanAnimation();
+      setZoomOffset((prev) => {
+        const nextZoom = Math.max(
+          MIN_ZOOM,
+          Math.min(currentMaxZoom, currentBaseZoom + prev + delta)
+        );
+        return nextZoom - currentBaseZoom;
+      });
+    },
+    [cancelPanAnimation]
+  );
 
-  const handleZoomOut = useCallback(() => {
-    setZoomOffset((z) => Math.max(-5, z - 1));
-  }, []);
+  const handleCommitCamera = useCallback(
+    (nextCenter: { lat: number; lng: number }, nextZoomOffset: number) => {
+      setPanCenter(nextCenter);
+      setZoomOffset(nextZoomOffset);
+    },
+    []
+  );
+
+  const handleTileError = useCallback(() => {
+    setFailedBasemaps((prev) => (prev[basemap] ? prev : { ...prev, [basemap]: true }));
+  }, [basemap]);
 
   const handleExportGpx = useCallback(() => {
     if (allPins.length === 0) return;
@@ -904,7 +1020,7 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
     );
   }, [allPins, routeStops, tripName, tripDescription, activeRoadRoute]);
 
-  if (!inlineGeometry) {
+  if (!bounds) {
     return (
       <div className="rounded-lg border border-dashed border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/40 dark:bg-[#181A18]/40 px-4 py-6 text-center">
         <MapPin className="w-5 h-5 text-[#87968D] mx-auto mb-1.5" />
@@ -1095,344 +1211,25 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
     </div>
   );
 
-  const renderMapViewport = (
-    geom: NonNullable<typeof inlineGeometry>,
-    expanded: boolean
-  ) => {
-    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-      // Do not start pan drag from buttons or controls inside overlay
-      if ((e.target as HTMLElement).closest('button')) return;
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      const rect = e.currentTarget.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-
-      cancelPanAnimation();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      dragStateRef.current = {
-        active: true,
-        moved: false,
-        pointerId: e.pointerId,
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        startCenterPx: { ...geom.centerPx },
-        zoom: geom.zoom,
-        scaleX: geom.viewW / rect.width,
-        scaleY: geom.viewH / rect.height,
-      };
-      setIsDragging(true);
-    };
-
-    const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-      const drag = dragStateRef.current;
-      if (!drag || !drag.active || drag.pointerId !== e.pointerId) return;
-      const rawDx = e.clientX - drag.startClientX;
-      const rawDy = e.clientY - drag.startClientY;
-      if (!drag.moved && Math.hypot(rawDx, rawDy) > 4) {
-        drag.moved = true;
-      }
-      if (!drag.moved) return;
-
-      const nextCenterX = drag.startCenterPx.x - rawDx * drag.scaleX;
-      const nextCenterY = drag.startCenterPx.y - rawDy * drag.scaleY;
-      setPanCenter(worldPixelToLatLng(nextCenterX, nextCenterY, drag.zoom));
-    };
-
-    const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-      const drag = dragStateRef.current;
-      if (!drag || drag.pointerId !== e.pointerId) return;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      dragStateRef.current = null;
-      setIsDragging(false);
-    };
-
-    return (
-      <div
-        ref={expanded ? modalViewportRef : undefined}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerEnd}
-        onPointerCancel={handlePointerEnd}
-        className={`relative w-full bg-[#EBE7DF] dark:bg-[#181A18] overflow-hidden select-none ${
-          expanded ? 'flex-1 min-h-[380px] sm:min-h-[480px] touch-none' : 'aspect-[2/1] touch-pan-y'
-        } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
-      >
-        {/* Online Slippy Tiles or Offline SVG Topo Grid Fallback */}
-        {useOnlineTiles ? (
-          <div className="absolute inset-0 pointer-events-none">
-            {geom.tiles.map((t) => (
-              <img
-                key={t.key}
-                src={t.url}
-                alt=""
-                loading="lazy"
-                draggable={false}
-                onError={() =>
-                  setFailedBasemaps((prev) =>
-                    prev[basemap] ? prev : { ...prev, [basemap]: true }
-                  )
-                }
-                className={`absolute max-w-none opacity-85 ${
-                  basemap === 'topo'
-                    ? 'dark:opacity-80 dark:brightness-90 dark:contrast-110'
-                    : 'dark:opacity-75 dark:invert dark:hue-rotate-180 dark:contrast-90'
-                }`}
-                style={{
-                  left: `${(t.left / geom.viewW) * 100}%`,
-                  top: `${(t.top / geom.viewH) * 100}%`,
-                  width: `${(TILE_SIZE / geom.viewW) * 100}%`,
-                  height: `${(TILE_SIZE / geom.viewH) * 100}%`,
-                }}
-              />
-            ))}
-          </div>
-        ) : (
-          <svg
-            viewBox={`0 0 ${geom.viewW} ${geom.viewH}`}
-            preserveAspectRatio="xMidYMid slice"
-            className="absolute inset-0 w-full h-full pointer-events-none"
-            aria-hidden="true"
-          >
-            <defs>
-              <pattern
-                id={`rigstats-grid-${expanded ? 'modal' : 'inline'}`}
-                width="40"
-                height="40"
-                patternUnits="userSpaceOnUse"
-              >
-                <path
-                  d="M 40 0 L 0 0 0 40"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeOpacity="0.14"
-                  strokeWidth="1"
-                />
-              </pattern>
-            </defs>
-            <rect
-              width={geom.viewW}
-              height={geom.viewH}
-              fill={`url(#rigstats-grid-${expanded ? 'modal' : 'inline'})`}
-              className="text-[#87968D]"
-            />
-            <text
-              x={14}
-              y={22}
-              className="fill-[#555B55] dark:fill-[#9FA6A0] text-[10px] font-mono"
-            >
-              N ↑ · {geom.boundsLabel}
-            </text>
-          </svg>
-        )}
-
-        {/* Interactive SVG Polyline, Pins & Optional Label Badges */}
-        <svg
-          viewBox={`0 0 ${geom.viewW} ${geom.viewH}`}
-          preserveAspectRatio="xMidYMid slice"
-          className="absolute inset-0 w-full h-full"
-          role="img"
-          aria-label="Trip waypoints and fuel stops route map"
-        >
-          {/* Route Polyline: Road Route (solid) or Straight-Line Haversine (dashed) */}
-          {geom.roadLinePoints ? (
-            <>
-              <polyline
-                points={geom.roadLinePoints}
-                fill="none"
-                stroke="#181A18"
-                strokeOpacity="0.45"
-                strokeWidth="6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <polyline
-                points={geom.roadLinePoints}
-                fill="none"
-                stroke="#C96F43"
-                strokeWidth="3.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </>
-          ) : geom.straightLinePoints ? (
-            <>
-              <polyline
-                points={geom.straightLinePoints}
-                fill="none"
-                stroke="#181A18"
-                strokeOpacity="0.35"
-                strokeWidth="5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <polyline
-                points={geom.straightLinePoints}
-                fill="none"
-                stroke="#C96F43"
-                strokeWidth="2.8"
-                strokeDasharray="6 4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </>
-          ) : null}
-
-          {/* Pins */}
-          {geom.projectedPins.map((pin) => {
-            const isSelected = selectedPin?.id === pin.id;
-            const isWaypoint = pin.kind === 'waypoint';
-            const badgeText = isWaypoint
-              ? `${pin.orderIndex}. ${truncateLabel(pin.label, 16)}`
-              : truncateLabel(pin.label, 16);
-            const approxBadgeW = Math.min(138, Math.max(46, badgeText.length * 6.1 + 12));
-
-            return (
-              <g
-                key={pin.id}
-                transform={`translate(${pin.x}, ${pin.y})`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (dragStateRef.current?.moved) return;
-                  selectPinFromMap(pin.id);
-                }}
-                className="cursor-pointer"
-              >
-                {isSelected && (
-                  <circle
-                    r={isWaypoint ? 17 : 15}
-                    fill={isWaypoint ? '#C96F43' : '#87968D'}
-                    fillOpacity="0.3"
-                  />
-                )}
-                <circle
-                  r={isWaypoint ? 10 : 8}
-                  fill={isWaypoint ? '#C96F43' : '#181A18'}
-                  stroke="#F7F5F0"
-                  strokeWidth="2"
-                />
-                {isWaypoint ? (
-                  <text
-                    textAnchor="middle"
-                    dy="3.5"
-                    fill="#FFFFFF"
-                    fontSize="10"
-                    fontWeight="700"
-                    fontFamily="IBM Plex Mono, monospace"
-                  >
-                    {pin.orderIndex}
-                  </text>
-                ) : (
-                  <circle r="3" fill="#87968D" />
-                )}
-
-                {showLabels && (
-                  <g transform="translate(0, -16)" className="pointer-events-none">
-                    <rect
-                      x={-approxBadgeW / 2}
-                      y={-15}
-                      width={approxBadgeW}
-                      height={16}
-                      rx={4}
-                      fill={isSelected ? '#C96F43' : '#181A18'}
-                      fillOpacity={isSelected ? '0.96' : '0.84'}
-                      stroke="#F7F5F0"
-                      strokeOpacity="0.7"
-                      strokeWidth="0.8"
-                    />
-                    <text
-                      textAnchor="middle"
-                      y={-4}
-                      fill="#F7F5F0"
-                      fontSize="9.5"
-                      fontWeight="600"
-                      fontFamily="Inter, system-ui, sans-serif"
-                    >
-                      {badgeText}
-                    </text>
-                  </g>
-                )}
-              </g>
-            );
-          })}
-        </svg>
-
-        {/* Empty Layer Filter Overlay */}
-        {visiblePins.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="rounded-lg bg-[#F7F5F0]/92 dark:bg-[#242825]/92 border border-[#D4CEC2] dark:border-[#343A35] px-3.5 py-2 text-xs text-[#555B55] dark:text-[#9FA6A0] flex items-center gap-2 shadow-sm">
-              <Layers className="w-3.5 h-3.5 text-[#C96F43]" />
-              Enable Waypoints or Fuel Stops above to view pins
-            </div>
-          </div>
-        )}
-
-        {/* Compact Floating Map Control Bar (Sandstone / Charcoal Theme) */}
-        <div
-          className="absolute top-2.5 right-2.5 z-10 flex flex-col rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 shadow-md overflow-hidden backdrop-blur-xs"
-          role="toolbar"
-          aria-label="Map navigation controls"
-        >
-          <button
-            type="button"
-            onClick={handleZoomIn}
-            aria-label="Zoom in map"
-            title="Zoom in"
-            className="w-8 h-8 flex items-center justify-center text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#1E211F] transition-colors border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleZoomOut}
-            aria-label="Zoom out map"
-            title="Zoom out"
-            className="w-8 h-8 flex items-center justify-center text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#1E211F] transition-colors border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70"
-          >
-            <Minus className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={handleFitRoute}
-            aria-label="Fit route to view"
-            title="Fit Route (Reset zoom & pan)"
-            className={`w-8 h-8 flex items-center justify-center transition-colors border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 ${
-              isPannedOrZoomed
-                ? 'text-[#C96F43] hover:bg-[#C96F43]/15'
-                : 'text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#1E211F]'
-            }`}
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsExpanded((prev) => !prev)}
-            aria-label={expanded ? 'Collapse map view' : 'Expand map view'}
-            title={expanded ? 'Collapse map' : 'Expand map'}
-            className="w-8 h-8 flex items-center justify-center text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#1E211F] transition-colors"
-          >
-            {expanded ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-
-        {/* Zoom / Hint Chip Bottom-Left */}
-        <div className="absolute bottom-1.5 left-2 px-2 py-0.5 rounded bg-[#F7F5F0]/88 dark:bg-[#181A18]/88 text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0] pointer-events-none">
-          z{geom.zoom} · {expanded ? 'Drag to pan · Scroll to zoom' : 'Drag to pan'}
-        </div>
-
-        {/* Tile Attribution Bottom-Right */}
-        {useOnlineTiles && (
-          <div className="absolute bottom-1.5 right-2 px-1.5 py-0.5 rounded bg-[#F7F5F0]/88 dark:bg-[#181A18]/88 text-[9px] text-[#555B55] dark:text-[#9FA6A0] pointer-events-none">
-            {basemap === 'topo' ? '© OpenTopoMap (CC-BY-SA)' : '© OpenStreetMap'}
-          </div>
-        )}
-      </div>
-    );
-  };
+  const renderViewport = (expanded: boolean) => (
+    <InteractiveMapViewport
+      expanded={expanded}
+      basemap={basemap}
+      useOnlineTiles={useOnlineTiles}
+      showLabels={showLabels}
+      selectedPinId={selectedPin?.id ?? null}
+      visiblePinCount={visiblePins.length}
+      isPannedOrZoomed={isPannedOrZoomed}
+      computeGeometry={computeGeometry}
+      cancelPanAnimation={cancelPanAnimation}
+      onCommitCamera={handleCommitCamera}
+      onZoomStep={handleZoomStep}
+      onFitRoute={handleFitRoute}
+      onToggleExpanded={() => setIsExpanded((prev) => !prev)}
+      onSelectPin={selectPinFromMap}
+      onTileError={handleTileError}
+    />
+  );
 
   const renderNoticeAndDetailCard = () => (
     <>
@@ -1519,7 +1316,7 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
     <>
       <div className="rounded-xl border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] overflow-hidden">
         {renderHeaderAndToggles(false)}
-        {renderMapViewport(inlineGeometry, false)}
+        {renderViewport(false)}
         {renderNoticeAndDetailCard()}
       </div>
 
@@ -1531,9 +1328,718 @@ export const TripRouteMaplet: React.FC<TripRouteMapletProps> = ({
         panelClassName="w-full max-w-6xl h-[88vh] max-h-[820px] rounded-xl border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] shadow-2xl overflow-hidden flex flex-col"
       >
         {renderHeaderAndToggles(true)}
-        {modalGeometry && renderMapViewport(modalGeometry, true)}
+        {isExpanded && renderViewport(true)}
         {renderNoticeAndDetailCard()}
       </AccessibleModal>
     </>
+  );
+};
+
+interface InteractiveMapViewportProps {
+  expanded: boolean;
+  basemap: BasemapMode;
+  useOnlineTiles: boolean;
+  showLabels: boolean;
+  selectedPinId: string | null;
+  visiblePinCount: number;
+  isPannedOrZoomed: boolean;
+  computeGeometry: (viewW: number, viewH: number) => SynchronizedMapGeometry | null;
+  cancelPanAnimation: () => void;
+  onCommitCamera: (nextCenter: { lat: number; lng: number }, nextZoomOffset: number) => void;
+  onZoomStep: (delta: number, baseZoom: number, maxZoom: number) => void;
+  onFitRoute: () => void;
+  onToggleExpanded: () => void;
+  onSelectPin: (pinId: string | null) => void;
+  onTileError: () => void;
+}
+
+interface GestureSession {
+  startCenterPx: { x: number; y: number };
+  startZoom: number;
+  baseZoom: number;
+  maxZoom: number;
+  viewW: number;
+  viewH: number;
+  tx: number;
+  ty: number;
+  scale: number;
+  moved: boolean;
+  mode: 'pan' | 'pinch';
+  panStartClient: { x: number; y: number };
+  panAnchorStage: { x: number; y: number };
+  pinchAnchorStage: { x: number; y: number };
+  pinchStartDist: number;
+  pinchBaseScale: number;
+}
+
+const InteractiveMapViewport: React.FC<InteractiveMapViewportProps> = ({
+  expanded,
+  basemap,
+  useOnlineTiles,
+  showLabels,
+  selectedPinId,
+  visiblePinCount,
+  isPannedOrZoomed,
+  computeGeometry,
+  cancelPanAnimation,
+  onCommitCamera,
+  onZoomStep,
+  onFitRoute,
+  onToggleExpanded,
+  onSelectPin,
+  onTileError,
+}) => {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null);
+  const [gestureTransform, setGestureTransform] = useState<GestureTransform>(IDENTITY_TRANSFORM);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const sessionRef = useRef<GestureSession | null>(null);
+  const suppressClickUntilRef = useRef<number>(0);
+
+  // Measure actual rendered CSS pixel dimensions via ResizeObserver so tiles, polylines,
+  // and marker pins always share the exact same 1:1 Web Mercator pixel coordinate space.
+  useLayoutEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const updateSize = (width: number, height: number) => {
+      if (width <= 0 || height <= 0) return;
+      setMeasuredSize((prev) => {
+        if (prev && Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5) {
+          return prev;
+        }
+        return { width, height };
+      });
+    };
+
+    const rect = el.getBoundingClientRect();
+    updateSize(rect.width, rect.height);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        updateSize(width, height);
+      }
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const viewW =
+    measuredSize && measuredSize.width > 0
+      ? measuredSize.width
+      : expanded
+      ? MODAL_VIEW_W
+      : INLINE_VIEW_W;
+  const viewH =
+    measuredSize && measuredSize.height > 0
+      ? measuredSize.height
+      : expanded
+      ? MODAL_VIEW_H
+      : INLINE_VIEW_H;
+
+  const geom = useMemo(() => computeGeometry(viewW, viewH), [computeGeometry, viewW, viewH]);
+
+  // Keep latest geometry accessible to wheel listener without re-binding on every frame
+  const geomRef = useRef<SynchronizedMapGeometry | null>(geom);
+  geomRef.current = geom;
+
+  // Prevent iOS Safari proprietary page-pinch gesture events from hijacking two-finger map pinches
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const preventSafariGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    el.addEventListener('gesturestart', preventSafariGesture, { passive: false });
+    el.addEventListener('gesturechange', preventSafariGesture, { passive: false });
+    return () => {
+      el.removeEventListener('gesturestart', preventSafariGesture);
+      el.removeEventListener('gesturechange', preventSafariGesture);
+    };
+  }, []);
+
+  // Enable cursor-anchored scroll-wheel zoom ONLY when expanded inside the modal
+  useEffect(() => {
+    if (!expanded) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      const currentGeom = geomRef.current;
+      if (!currentGeom) return;
+      e.preventDefault();
+      cancelPanAnimation();
+      const rect = el.getBoundingClientRect();
+      const pointerX = e.clientX - rect.left;
+      const pointerY = e.clientY - rect.top;
+      const step = e.deltaY < 0 ? 1 : e.deltaY > 0 ? -1 : 0;
+      if (step === 0) return;
+
+      const nextZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(currentGeom.maxZoom, currentGeom.zoom + step)
+      );
+      if (Math.abs(nextZoom - currentGeom.zoom) < 1e-4) return;
+
+      const scale = Math.pow(2, nextZoom - currentGeom.zoom);
+      const tx = pointerX - pointerX * scale;
+      const ty = pointerY - pointerY * scale;
+      const committed = applyTransformToViewportCamera({
+        startCenterPx: currentGeom.centerPx,
+        startZoom: currentGeom.zoom,
+        viewW: currentGeom.viewW,
+        viewH: currentGeom.viewH,
+        tx,
+        ty,
+        scale,
+        minZoom: MIN_ZOOM,
+        maxZoom: currentGeom.maxZoom,
+      });
+      onCommitCamera(committed.center, committed.zoom - currentGeom.baseZoom);
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+    };
+  }, [expanded, cancelPanAnimation, onCommitCamera]);
+
+  if (!geom) return null;
+
+  const reanchorSessionForPointers = (
+    session: GestureSession,
+    pointers: Map<number, { x: number; y: number }>
+  ) => {
+    const entries = Array.from(pointers.values());
+    if (entries.length >= 2) {
+      const [p1, p2] = entries;
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      session.mode = 'pinch';
+      session.moved = true;
+      session.pinchAnchorStage = {
+        x: (midX - session.tx) / session.scale,
+        y: (midY - session.ty) / session.scale,
+      };
+      session.pinchStartDist = dist;
+      session.pinchBaseScale = session.scale;
+    } else if (entries.length === 1) {
+      const p1 = entries[0];
+      session.mode = 'pan';
+      session.panAnchorStage = {
+        x: (p1.x - session.tx) / session.scale,
+        y: (p1.y - session.ty) / session.scale,
+      };
+    }
+  };
+
+  const commitSessionTransform = (session: GestureSession, keepActive: boolean) => {
+    const committed = applyTransformToViewportCamera({
+      startCenterPx: session.startCenterPx,
+      startZoom: session.startZoom,
+      viewW: session.viewW,
+      viewH: session.viewH,
+      tx: session.tx,
+      ty: session.ty,
+      scale: session.scale,
+      minZoom: MIN_ZOOM,
+      maxZoom: session.maxZoom,
+    });
+    const nextZoomOffset = committed.zoom - session.baseZoom;
+    onCommitCamera(committed.center, nextZoomOffset);
+
+    if (keepActive) {
+      session.startCenterPx = latLngToWorldPixel(
+        committed.center.lat,
+        committed.center.lng,
+        committed.zoom
+      );
+      session.startZoom = committed.zoom;
+      session.tx = 0;
+      session.ty = 0;
+      session.scale = 1;
+      reanchorSessionForPointers(session, activePointersRef.current);
+    }
+    setGestureTransform(IDENTITY_TRANSFORM);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    cancelPanAnimation();
+    const localPt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    activePointersRef.current.set(e.pointerId, localPt);
+
+    // Defer pointer capture when pressing directly on a marker pin until drag threshold is crossed
+    // so mobile/desktop taps dispatch cleanly to the pin's click handler.
+    const startedOnPin = Boolean((e.target as Element | null)?.closest('[data-map-pin-id]'));
+    if (!startedOnPin || activePointersRef.current.size >= 2) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable in synthetic test environments
+      }
+    }
+
+    if (!sessionRef.current) {
+      sessionRef.current = {
+        startCenterPx: { ...geom.centerPx },
+        startZoom: geom.zoom,
+        baseZoom: geom.baseZoom,
+        maxZoom: geom.maxZoom,
+        viewW: geom.viewW,
+        viewH: geom.viewH,
+        tx: 0,
+        ty: 0,
+        scale: 1,
+        moved: false,
+        mode: 'pan',
+        panStartClient: { x: e.clientX, y: e.clientY },
+        panAnchorStage: { ...localPt },
+        pinchAnchorStage: { ...localPt },
+        pinchStartDist: 1,
+        pinchBaseScale: 1,
+      };
+    }
+
+    reanchorSessionForPointers(sessionRef.current, activePointersRef.current);
+    setIsDragging(true);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activePointersRef.current.has(e.pointerId)) return;
+    const session = sessionRef.current;
+    if (!session) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const localPt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    activePointersRef.current.set(e.pointerId, localPt);
+
+    if (session.mode === 'pan') {
+      if (!session.moved) {
+        const travel = Math.hypot(
+          e.clientX - session.panStartClient.x,
+          e.clientY - session.panStartClient.y
+        );
+        if (travel <= 4) return;
+        session.moved = true;
+        try {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore if pointer capture is unavailable
+        }
+      }
+      session.tx = localPt.x - session.panAnchorStage.x * session.scale;
+      session.ty = localPt.y - session.panAnchorStage.y * session.scale;
+    } else {
+      const entries = Array.from(activePointersRef.current.values());
+      if (entries.length < 2) return;
+      const [p1, p2] = entries;
+      const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+      const dist = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const next = computePinchTransform({
+        anchorStagePoint: session.pinchAnchorStage,
+        currentMidpoint: mid,
+        baseScale: session.pinchBaseScale,
+        distanceRatio: dist / session.pinchStartDist,
+        startZoom: session.startZoom,
+        minZoom: MIN_ZOOM,
+        maxZoom: session.maxZoom,
+      });
+      session.tx = next.tx;
+      session.ty = next.ty;
+      session.scale = next.scale;
+    }
+
+    // Seamlessly commit mid-gesture if user pans past the tile overscan buffer or zooms far,
+    // so new slippy tiles load continuously without ever detaching from pins/polylines.
+    if (
+      Math.hypot(session.tx, session.ty) > TILE_SIZE * 0.85 ||
+      session.scale > 1.85 ||
+      session.scale < 0.55
+    ) {
+      commitSessionTransform(session, true);
+      return;
+    }
+
+    setGestureTransform({ tx: session.tx, ty: session.ty, scale: session.scale });
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore if pointer capture is unavailable
+    }
+
+    activePointersRef.current.delete(e.pointerId);
+    const session = sessionRef.current;
+    if (!session) return;
+
+    if (activePointersRef.current.size > 0) {
+      reanchorSessionForPointers(session, activePointersRef.current);
+      return;
+    }
+
+    const hadMovement = session.moved;
+    const hasTransform =
+      Math.abs(session.tx) > 0.01 ||
+      Math.abs(session.ty) > 0.01 ||
+      Math.abs(session.scale - 1) > 0.0005;
+
+    if (hadMovement) {
+      suppressClickUntilRef.current = Date.now() + 300;
+    }
+
+    if (hadMovement && hasTransform) {
+      commitSessionTransform(session, false);
+    } else {
+      setGestureTransform(IDENTITY_TRANSFORM);
+    }
+
+    sessionRef.current = null;
+    setIsDragging(false);
+  };
+
+  const hasLiveTransform =
+    gestureTransform.tx !== 0 || gestureTransform.ty !== 0 || gestureTransform.scale !== 1;
+  const invPinScale = gestureTransform.scale > 0 ? 1 / gestureTransform.scale : 1;
+  const displayZoom = Math.max(
+    MIN_ZOOM,
+    Math.min(geom.maxZoom, geom.zoom + Math.log2(gestureTransform.scale || 1))
+  );
+  const zoomChipText = Number.isInteger(displayZoom)
+    ? `${displayZoom}`
+    : displayZoom.toFixed(1);
+
+  const gridOffsetX = ((-geom.topLeftX % 40) + 40) % 40;
+  const gridOffsetY = ((-geom.topLeftY % 40) + 40) % 40;
+
+  return (
+    <div
+      ref={viewportRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      className={`relative w-full bg-[#EBE7DF] dark:bg-[#181A18] overflow-hidden select-none touch-none overscroll-contain ${
+        expanded
+          ? 'flex-1 min-h-[260px] sm:min-h-[420px]'
+          : 'aspect-[2/1] min-h-[220px] sm:min-h-[280px]'
+      } ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+    >
+      {/* Single Shared Synchronized Stage Layer (Tiles + Polylines + Marker Pins) */}
+      <div
+        className="absolute inset-0 origin-top-left transition-none will-change-transform touch-none"
+        style={
+          hasLiveTransform
+            ? {
+                transform: `translate3d(${gestureTransform.tx}px, ${gestureTransform.ty}px, 0) scale(${gestureTransform.scale})`,
+              }
+            : undefined
+        }
+      >
+        {/* Online Slippy Tiles or Offline SVG Topo Grid Fallback */}
+        {useOnlineTiles ? (
+          <div className="absolute inset-0 pointer-events-none transition-none">
+            {geom.tiles.map((t) => (
+              <img
+                key={t.key}
+                src={t.url}
+                alt=""
+                decoding="async"
+                draggable={false}
+                onError={onTileError}
+                className={`absolute max-w-none transition-none opacity-85 ${
+                  basemap === 'topo'
+                    ? 'dark:opacity-80 dark:brightness-90 dark:contrast-110'
+                    : 'dark:opacity-75 dark:invert dark:hue-rotate-180 dark:contrast-90'
+                }`}
+                style={{
+                  left: `${t.left}px`,
+                  top: `${t.top}px`,
+                  width: `${t.drawSize}px`,
+                  height: `${t.drawSize}px`,
+                }}
+              />
+            ))}
+          </div>
+        ) : (
+          <svg
+            width={geom.viewW}
+            height={geom.viewH}
+            viewBox={`0 0 ${geom.viewW} ${geom.viewH}`}
+            className="absolute inset-0 block pointer-events-none overflow-visible"
+            aria-hidden="true"
+          >
+            <defs>
+              <pattern
+                id={`rigstats-grid-${expanded ? 'modal' : 'inline'}`}
+                width="40"
+                height="40"
+                patternUnits="userSpaceOnUse"
+                patternTransform={`translate(${gridOffsetX}, ${gridOffsetY})`}
+              >
+                <path
+                  d="M 40 0 L 0 0 0 40"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeOpacity="0.14"
+                  strokeWidth="1"
+                />
+              </pattern>
+            </defs>
+            <rect
+              x={-TILE_SIZE}
+              y={-TILE_SIZE}
+              width={geom.viewW + TILE_SIZE * 2}
+              height={geom.viewH + TILE_SIZE * 2}
+              fill={`url(#rigstats-grid-${expanded ? 'modal' : 'inline'})`}
+              className="text-[#87968D]"
+            />
+          </svg>
+        )}
+
+        {/* Interactive SVG Polyline, Pins & Optional Label Badges (1:1 CSS Pixels) */}
+        <svg
+          width={geom.viewW}
+          height={geom.viewH}
+          viewBox={`0 0 ${geom.viewW} ${geom.viewH}`}
+          className="absolute inset-0 block overflow-visible touch-none"
+          role="img"
+          aria-label="Trip waypoints and fuel stops route map"
+        >
+          {/* Route Polyline: Road Route (solid) or Straight-Line Haversine (dashed) */}
+          {geom.roadLinePoints ? (
+            <>
+              <polyline
+                points={geom.roadLinePoints}
+                fill="none"
+                stroke="#181A18"
+                strokeOpacity="0.45"
+                strokeWidth={6 * invPinScale}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <polyline
+                points={geom.roadLinePoints}
+                fill="none"
+                stroke="#C96F43"
+                strokeWidth={3.2 * invPinScale}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </>
+          ) : geom.straightLinePoints ? (
+            <>
+              <polyline
+                points={geom.straightLinePoints}
+                fill="none"
+                stroke="#181A18"
+                strokeOpacity="0.35"
+                strokeWidth={5 * invPinScale}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <polyline
+                points={geom.straightLinePoints}
+                fill="none"
+                stroke="#C96F43"
+                strokeWidth={2.8 * invPinScale}
+                strokeDasharray={`${6 * invPinScale} ${4 * invPinScale}`}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </>
+          ) : null}
+
+          {/* Pins (anchored strictly at Web Mercator pixel (pin.x, pin.y), counter-scaled around 0,0 during pinch) */}
+          {geom.projectedPins.map((pin) => {
+            const isSelected = selectedPinId === pin.id;
+            const isWaypoint = pin.kind === 'waypoint';
+            const badgeText = isWaypoint
+              ? `${pin.orderIndex}. ${truncateLabel(pin.label, 16)}`
+              : truncateLabel(pin.label, 16);
+            const approxBadgeW = Math.min(138, Math.max(46, badgeText.length * 6.1 + 12));
+
+            return (
+              <g
+                key={pin.id}
+                data-map-pin-id={pin.id}
+                transform={`translate(${pin.x}, ${pin.y})`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (Date.now() < suppressClickUntilRef.current) return;
+                  onSelectPin(pin.id);
+                }}
+                className="cursor-pointer"
+              >
+                <g
+                  style={
+                    invPinScale !== 1
+                      ? {
+                          transform: `scale(${invPinScale})`,
+                          transformOrigin: '0px 0px',
+                        }
+                      : undefined
+                  }
+                >
+                  {/* Generous 44px touch target centered on the exact geographic anchor */}
+                  <circle r={22} fill="transparent" />
+                  {isSelected && (
+                    <circle
+                      r={isWaypoint ? 18 : 16}
+                      fill={isWaypoint ? '#C96F43' : '#87968D'}
+                      fillOpacity="0.3"
+                    />
+                  )}
+                  <circle
+                    r={isWaypoint ? 11 : 9}
+                    fill={isWaypoint ? '#C96F43' : '#181A18'}
+                    stroke="#F7F5F0"
+                    strokeWidth="2"
+                  />
+                  {isWaypoint ? (
+                    <text
+                      textAnchor="middle"
+                      dy="3.5"
+                      fill="#FFFFFF"
+                      fontSize="10"
+                      fontWeight="700"
+                      fontFamily="IBM Plex Mono, monospace"
+                    >
+                      {pin.orderIndex}
+                    </text>
+                  ) : (
+                    <circle r="3.2" fill="#87968D" />
+                  )}
+
+                  {showLabels && (
+                    <g transform="translate(0, -17)" className="pointer-events-none">
+                      <rect
+                        x={-approxBadgeW / 2}
+                        y={-15}
+                        width={approxBadgeW}
+                        height={16}
+                        rx={4}
+                        fill={isSelected ? '#C96F43' : '#181A18'}
+                        fillOpacity={isSelected ? '0.96' : '0.84'}
+                        stroke="#F7F5F0"
+                        strokeOpacity="0.7"
+                        strokeWidth="0.8"
+                      />
+                      <text
+                        textAnchor="middle"
+                        y={-4}
+                        fill="#F7F5F0"
+                        fontSize="9.5"
+                        fontWeight="600"
+                        fontFamily="Inter, system-ui, sans-serif"
+                      >
+                        {badgeText}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Static Offline Compass / Bounds Badge */}
+      {!useOnlineTiles && (
+        <div className="absolute top-2.5 left-2.5 z-10 px-2 py-0.5 rounded bg-[#F7F5F0]/88 dark:bg-[#181A18]/88 text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0] pointer-events-none">
+          N ↑ · {geom.boundsLabel}
+        </div>
+      )}
+
+      {/* Empty Layer Filter Overlay */}
+      {visiblePinCount === 0 && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div className="rounded-lg bg-[#F7F5F0]/92 dark:bg-[#242825]/92 border border-[#D4CEC2] dark:border-[#343A35] px-3.5 py-2 text-xs text-[#555B55] dark:text-[#9FA6A0] flex items-center gap-2 shadow-sm">
+            <Layers className="w-3.5 h-3.5 text-[#C96F43]" />
+            Enable Waypoints or Fuel Stops above to view pins
+          </div>
+        </div>
+      )}
+
+      {/* Compact Floating Map Control Bar (Sandstone / Charcoal Theme) */}
+      <div
+        className="absolute top-2.5 right-2.5 z-10 flex flex-col rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0]/95 dark:bg-[#242825]/95 shadow-md overflow-hidden backdrop-blur-xs"
+        role="toolbar"
+        aria-label="Map navigation controls"
+      >
+        <button
+          type="button"
+          onClick={() => onZoomStep(1, geom.baseZoom, geom.maxZoom)}
+          aria-label="Zoom in map"
+          title="Zoom in"
+          className="w-8 h-8 flex items-center justify-center text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#1E211F] transition-colors border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70"
+        >
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onZoomStep(-1, geom.baseZoom, geom.maxZoom)}
+          aria-label="Zoom out map"
+          title="Zoom out"
+          className="w-8 h-8 flex items-center justify-center text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#1E211F] transition-colors border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70"
+        >
+          <Minus className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onFitRoute}
+          aria-label="Fit route to view"
+          title="Fit Route (Reset zoom & pan)"
+          className={`w-8 h-8 flex items-center justify-center transition-colors border-b border-[#D4CEC2]/70 dark:border-[#343A35]/70 ${
+            isPannedOrZoomed
+              ? 'text-[#C96F43] hover:bg-[#C96F43]/15'
+              : 'text-[#555B55] dark:text-[#9FA6A0] hover:bg-[#EBE7DF] dark:hover:bg-[#1E211F]'
+          }`}
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onToggleExpanded}
+          aria-label={expanded ? 'Collapse map view' : 'Expand map view'}
+          title={expanded ? 'Collapse map' : 'Expand map'}
+          className="w-8 h-8 flex items-center justify-center text-[#1A1D1A] dark:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#1E211F] transition-colors"
+        >
+          {expanded ? (
+            <Minimize2 className="w-3.5 h-3.5" />
+          ) : (
+            <Maximize2 className="w-3.5 h-3.5" />
+          )}
+        </button>
+      </div>
+
+      {/* Zoom / Hint Chip Bottom-Left */}
+      <div className="absolute bottom-1.5 left-2 px-2 py-0.5 rounded bg-[#F7F5F0]/88 dark:bg-[#181A18]/88 text-[10px] font-mono text-[#555B55] dark:text-[#9FA6A0] pointer-events-none">
+        z{zoomChipText} · {expanded ? 'Drag · Pinch/Scroll to zoom' : 'Drag · Pinch to zoom'}
+      </div>
+
+      {/* Tile Attribution Bottom-Right */}
+      {useOnlineTiles && (
+        <div className="absolute bottom-1.5 right-2 px-1.5 py-0.5 rounded bg-[#F7F5F0]/88 dark:bg-[#181A18]/88 text-[9px] text-[#555B55] dark:text-[#9FA6A0] pointer-events-none">
+          {basemap === 'topo' ? '© OpenTopoMap (CC-BY-SA)' : '© OpenStreetMap'}
+        </div>
+      )}
+    </div>
   );
 };

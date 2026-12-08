@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Download,
   Edit3,
+  Layers,
   Mountain,
   RotateCcw,
   Trash2,
@@ -21,6 +22,7 @@ import {
 import {
   formatCurrency,
   formatNumber,
+  isBulkMileageEstimateTrip,
   type UnifiedTripTimelineEntry,
 } from '../../utils/calculations';
 import { TripRouteMaplet, type IncomingLegInfo } from '../../components/TripRouteMaplet';
@@ -69,6 +71,7 @@ export const TripSummaryHeader: React.FC<TripSummaryHeaderProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const catMeta = TRIP_CATEGORY_META[trip.category];
+  const isBulkEstimate = isBulkMileageEstimateTrip(trip);
   const distanceCaption =
     stats.distanceSource === 'odometer_bounds' &&
     stats.anchorOdometer !== null &&
@@ -80,6 +83,10 @@ export const TripSummaryHeader: React.FC<TripSummaryHeaderProps> = ({
       ? `Anchored ${formatNumber(stats.anchorOdometer)} → ${formatNumber(stats.endOdometerUsed)} km`
       : stats.distanceSource === 'fillups_span'
       ? 'Calculated across assigned fill-ups'
+      : stats.distanceSource === 'manual_estimate'
+      ? isBulkEstimate
+        ? 'Bulk period estimate (auto-deducted on trailer)'
+        : 'Manual / estimated trip distance'
       : 'Add fill-ups or start/end odometer';
 
   return (
@@ -101,6 +108,12 @@ export const TripSummaryHeader: React.FC<TripSummaryHeaderProps> = ({
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1A1D1A] dark:text-[#F2EFE9]">
                 {trip.name}
               </h1>
+              {isBulkEstimate && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs font-semibold text-[#8C5A1E] dark:text-[#E5B87B] bg-[#C98A3A]/15 border-[#C98A3A]/35">
+                  <Layers className="w-3 h-3" />
+                  Bulk Est.
+                </span>
+              )}
               {trip.status === 'active' && (
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#C96F43]">
                   <span className="w-2 h-2 rounded-full bg-[#C96F43]" />

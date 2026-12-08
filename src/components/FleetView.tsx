@@ -1160,7 +1160,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     </div>
                     <div>
                       <p className="text-[10px] uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
-                        Standalone Tow
+                        Towing Fuel
                       </p>
                       <p className="font-mono tabular-nums text-sm font-semibold text-[#1A1D1A] dark:text-[#F2EFE9]">
                         {formatNumber(summary?.standaloneFuelKm || 0)} km
