@@ -1314,7 +1314,7 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
         deltas: {
           vehicles: { records: [pulledVehicle], deletedIds: [] },
           trips: { records: [], deletedIds: [] },
-          expenses: { records: [], deletedIds: [] },
+          expenses: { records: [syncedExp], deletedIds: [] },
           tireSets: { records: [], deletedIds: [] },
           tireEvents: { records: [], deletedIds: [] },
           maintenancePlans: { records: [], deletedIds: [] },
