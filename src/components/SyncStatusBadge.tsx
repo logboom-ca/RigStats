@@ -12,7 +12,7 @@ export interface DeriveSyncBadgeInput {
   pendingCount: number;
   syncError: string | null;
   syncAuthRequired: boolean;
-  householdName?: string;
+  householdName?: string | null;
 }
 
 export interface SyncBadgeViewModel {

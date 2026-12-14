@@ -587,6 +587,7 @@ describe('Age-Based Life Expectancy (Tires & Batteries)', () => {
       lastDoneOdometer: 1000,
       sortOrder: 1,
       isEnabled: true,
+      notes: '',
       syncStatus: 'synced',
       createdAt: nowIso,
       updatedAt: nowIso,
