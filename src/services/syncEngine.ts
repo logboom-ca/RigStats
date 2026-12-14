@@ -17,6 +17,7 @@ import {
   fetchTripsRemote,
   fetchVehicleIssuesRemote,
   fetchVehiclesRemote,
+  formatApiErrorMessage,
   syncBatchRemote,
   uploadAttachmentRemote,
   uploadReceiptRemote,
@@ -84,6 +85,8 @@ import {
   putMaintenancePlansBulkLocal,
   putPartInventoryLocal,
   putPartsInventoryBulkLocal,
+  putPendingAttachmentBlobLocal,
+  putReceiptBlobLocal,
   putTireEventLocal,
   putTireEventsBulkLocal,
   putTireSetLocal,
@@ -227,8 +230,10 @@ export interface SyncLocalDeps {
   putAttachmentsBulkLocal: typeof putAttachmentsBulkLocal;
   deleteAttachmentLocal: typeof deleteAttachmentLocal;
   getAllReceiptBlobsLocal: typeof getAllReceiptBlobsLocal;
+  putReceiptBlobLocal?: typeof putReceiptBlobLocal;
   deleteReceiptBlobLocal: typeof deleteReceiptBlobLocal;
   getAllPendingAttachmentBlobsLocal: typeof getAllPendingAttachmentBlobsLocal;
+  putPendingAttachmentBlobLocal?: typeof putPendingAttachmentBlobLocal;
   deletePendingAttachmentBlobLocal: typeof deletePendingAttachmentBlobLocal;
   getAllPendingDeletesLocal: typeof getAllPendingDeletesLocal;
   removePendingDeleteLocal: typeof removePendingDeleteLocal;
@@ -334,8 +339,10 @@ const DEFAULT_LOCAL_DEPS: SyncLocalDeps = {
   putAttachmentsBulkLocal,
   deleteAttachmentLocal,
   getAllReceiptBlobsLocal,
+  putReceiptBlobLocal,
   deleteReceiptBlobLocal,
   getAllPendingAttachmentBlobsLocal,
+  putPendingAttachmentBlobLocal,
   deletePendingAttachmentBlobLocal,
   getAllPendingDeletesLocal,
   removePendingDeleteLocal,
@@ -491,10 +498,19 @@ export async function loadHydratedLocalSnapshot(
   ]);
 
   const blobExpenseIds = new Set(localBlobs.map((b) => b.expenseId));
-  const pendingAttIds = new Set(localPendingAttBlobs.map((b) => b.attachmentId));
+  const activeLegacyBlobs = localBlobs.filter((b) => !b.quarantinedAt);
+  const pendingAttBlobById = new Map(localPendingAttBlobs.map((b) => [b.attachmentId, b]));
+  const activePendingAttBlobs = localPendingAttBlobs.filter((b) => !b.quarantinedAt);
 
   const hydratedAttachments = [...localAttachments]
-    .map((a) => ({ ...a, hasLocalBlob: pendingAttIds.has(a.id) }))
+    .map((a) => {
+      const pendingBlob = pendingAttBlobById.get(a.id);
+      const uploadError = pendingBlob?.uploadError ?? a.uploadError;
+      if (uploadError) {
+        return { ...a, hasLocalBlob: Boolean(pendingBlob), uploadError };
+      }
+      return { ...a, hasLocalBlob: Boolean(pendingBlob) };
+    })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const expenseAttCounts = new Set(
@@ -528,7 +544,7 @@ export async function loadHydratedLocalSnapshot(
   const pendingExpIds = new Set(
     hydratedExpenses.filter((e) => e.syncStatus === 'pending').map((e) => e.id)
   );
-  const extraBlobCount = localBlobs.filter((b) => !pendingExpIds.has(b.expenseId)).length;
+  const extraBlobCount = activeLegacyBlobs.filter((b) => !pendingExpIds.has(b.expenseId)).length;
   const pendingCount =
     pendingVehCount +
     pendingTripCount +
@@ -542,7 +558,7 @@ export async function loadHydratedLocalSnapshot(
     pendingPartCount +
     pendingExpIds.size +
     extraBlobCount +
-    localPendingAttBlobs.length +
+    activePendingAttBlobs.length +
     localDeletes.length;
 
   return {
@@ -567,14 +583,28 @@ export interface SyncCycleParams {
   forceFull?: boolean;
 }
 
+export interface RejectedAttachmentUpload {
+  attachmentId?: string;
+  entityType: Attachment['entityType'];
+  entityId: string;
+  fileName: string;
+  status: number;
+  reason: string;
+}
+
 export interface SyncCycleResult {
   verified: VerifiedHouseholdInfo;
   conflicts: SyncConflict[];
+  rejectedAttachments: RejectedAttachmentUpload[];
   isFullSync: boolean;
   hadLocalChanges: boolean;
   lastSyncedAt: string;
   nextWatermark: string;
   snapshot?: HydratedLocalSnapshot;
+}
+
+function isPermanentUploadRejection(err: unknown): err is ApiError {
+  return err instanceof ApiError && (err.status === 400 || err.status === 413 || err.status === 415);
 }
 
 /**
@@ -1200,8 +1230,12 @@ export async function executeSyncCycle(
 
   // Upload pending polymorphic attachment blobs (parents now exist on server)
   const uploadedAttachmentsThisCycle: Attachment[] = [];
+  const rejectedAttachments: RejectedAttachmentUpload[] = [];
   const pendingAttBlobs = await local.getAllPendingAttachmentBlobsLocal();
   for (const rec of pendingAttBlobs) {
+    if (rec.quarantinedAt) {
+      continue;
+    }
     try {
       const uploaded = await api.uploadAttachmentRemote(
         pin,
@@ -1225,6 +1259,33 @@ export async function executeSyncCycle(
       if (err instanceof ApiError && err.status === 404) {
         await local.deleteAttachmentLocal(rec.attachmentId);
         hadLocalChanges = true;
+      } else if (isPermanentUploadRejection(err)) {
+        const reason = formatApiErrorMessage(err, `Upload rejected (HTTP ${err.status}).`);
+        const quarantinedAt = now();
+        await local.putPendingAttachmentBlobLocal?.({
+          ...rec,
+          uploadError: reason,
+          uploadErrorStatus: err.status,
+          quarantinedAt,
+        });
+        const existingAttachments = await local.getAllAttachmentsLocal();
+        const existingAtt = existingAttachments.find((a) => a.id === rec.attachmentId);
+        if (existingAtt) {
+          await local.putAttachmentLocal({
+            ...existingAtt,
+            hasLocalBlob: true,
+            uploadError: reason,
+          });
+        }
+        rejectedAttachments.push({
+          attachmentId: rec.attachmentId,
+          entityType: rec.entityType,
+          entityId: rec.entityId,
+          fileName: rec.fileName,
+          status: err.status,
+          reason,
+        });
+        hadLocalChanges = true;
       } else {
         throw err;
       }
@@ -1237,6 +1298,9 @@ export async function executeSyncCycle(
     const currentExpenses = await local.getAllExpensesLocal();
     const expById = new Map(currentExpenses.map((e) => [e.id, e]));
     for (const rec of legacyBlobs) {
+      if (rec.quarantinedAt) {
+        continue;
+      }
       const linkedExp = expById.get(rec.expenseId);
       if (!linkedExp) {
         await local.deleteReceiptBlobLocal(rec.expenseId);
@@ -1265,6 +1329,22 @@ export async function executeSyncCycle(
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {
           await local.deleteReceiptBlobLocal(rec.expenseId);
+          hadLocalChanges = true;
+        } else if (isPermanentUploadRejection(err)) {
+          const reason = formatApiErrorMessage(err, `Upload rejected (HTTP ${err.status}).`);
+          await local.putReceiptBlobLocal?.({
+            ...rec,
+            uploadError: reason,
+            uploadErrorStatus: err.status,
+            quarantinedAt: now(),
+          });
+          rejectedAttachments.push({
+            entityType: 'expense',
+            entityId: rec.expenseId,
+            fileName: rec.fileName,
+            status: err.status,
+            reason,
+          });
           hadLocalChanges = true;
         } else {
           throw err;
@@ -1774,6 +1854,7 @@ export async function executeSyncCycle(
   return {
     verified,
     conflicts: detectedConflicts,
+    rejectedAttachments,
     isFullSync,
     hadLocalChanges,
     lastSyncedAt: completedAt,

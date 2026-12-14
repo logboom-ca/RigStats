@@ -115,46 +115,9 @@ export const onRequestGet = withApiErrorHandling(
     const dbCheck = requireDbBinding(context.env, ENDPOINT);
     if ('response' in dbCheck) return dbCheck.response;
 
-    const clientIp = getClientIp(context.request);
-    const hasPinHeader = Boolean(context.request.headers.get('X-Household-Pin')?.trim());
-    if (hasPinHeader) {
-      const rateCheck = authRateLimiter.check(clientIp);
-      if (rateCheck.blocked) {
-        return jsonResponse(
-          {
-            error: `Too many invalid PIN attempts. Please wait ${rateCheck.retryAfterSec} seconds and try again.`,
-            code: 'RATE_LIMITED',
-            retryAfter: rateCheck.retryAfterSec,
-            endpoint: ENDPOINT,
-          },
-          429,
-          { 'Retry-After': String(rateCheck.retryAfterSec) }
-        );
-      }
-    }
-
     const auth = await requireHouseholdAuth(context.request, context.env);
     if ('response' in auth) {
-      if (hasPinHeader) {
-        const failure = authRateLimiter.recordFailure(clientIp);
-        if (failure.blocked) {
-          return jsonResponse(
-            {
-              error: `Too many invalid PIN attempts. Please wait ${failure.retryAfterSec} seconds and try again.`,
-              code: 'RATE_LIMITED',
-              retryAfter: failure.retryAfterSec,
-              endpoint: ENDPOINT,
-            },
-            429,
-            { 'Retry-After': String(failure.retryAfterSec) }
-          );
-        }
-      }
       return auth.response;
-    }
-
-    if (hasPinHeader) {
-      authRateLimiter.recordSuccess(clientIp);
     }
 
     const extraHeaders: Record<string, string> = {};

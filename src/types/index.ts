@@ -221,6 +221,7 @@ export interface Attachment {
   createdAt: string;
   syncStatus?: SyncStatus;
   hasLocalBlob?: boolean;
+  uploadError?: string;
 }
 
 export interface ExpenseLineItem {
@@ -324,6 +325,9 @@ export interface PendingReceiptBlob {
   fileName: string;
   year: string;
   createdAt: string;
+  uploadError?: string;
+  uploadErrorStatus?: number;
+  quarantinedAt?: string;
 }
 
 export interface PendingAttachmentBlob {
@@ -335,6 +339,9 @@ export interface PendingAttachmentBlob {
   fileName: string;
   date?: string;
   createdAt: string;
+  uploadError?: string;
+  uploadErrorStatus?: number;
+  quarantinedAt?: string;
 }
 
 export interface PendingDelete {
@@ -1095,7 +1102,14 @@ export function isVideoAttachment(mimeType?: string, fileName?: string): boolean
   return /\.(mp4|mov|webm)$/i.test(fileName || '');
 }
 
-export function validateIssueMediaFile(file: File): string | null {
+export function validateAttachmentFile(
+  file: File,
+  entityType: AttachmentEntityType = 'expense'
+): string | null {
+  if (!file || file.size === 0) {
+    return `"${file?.name || 'Selected file'}" is empty.`;
+  }
+  const allowVideo = entityType === 'issue';
   const mime = (file.type || '').toLowerCase();
   const name = (file.name || '').toLowerCase();
   const isVideoByMime = ALLOWED_ISSUE_VIDEO_MIME_TYPES.has(mime);
@@ -1104,6 +1118,9 @@ export function validateIssueMediaFile(file: File): string | null {
   const isPhotoPdfByExt = /\.(jpe?g|png|webp|heic|heif|pdf)$/i.test(name);
 
   if (isVideoByMime || (!mime && isVideoByExt)) {
+    if (!allowVideo) {
+      return `"${file.name}" is a video file. Videos are only supported on Vehicle Issues; attach a JPEG, PNG, WebP, HEIC, or PDF (max 15 MB).`;
+    }
     if (file.size > MAX_ISSUE_VIDEO_BYTES) {
       return `"${file.name}" exceeds the 25 MB maximum size for video clips.`;
     }
@@ -1117,7 +1134,13 @@ export function validateIssueMediaFile(file: File): string | null {
     return null;
   }
 
-  return `"${file.name}" is not a supported file type. Upload JPEG, PNG, WebP, HEIC, PDF (max 15 MB) or MP4, MOV, WebM video (max 25 MB).`;
+  return allowVideo
+    ? `"${file.name}" is not a supported file type. Upload JPEG, PNG, WebP, HEIC, PDF (max 15 MB) or MP4, MOV, WebM video (max 25 MB).`
+    : `"${file.name}" is not a supported file type. Upload JPEG, PNG, WebP, HEIC, or PDF (max 15 MB).`;
+}
+
+export function validateIssueMediaFile(file: File): string | null {
+  return validateAttachmentFile(file, 'issue');
 }
 
 // --- Inspection Checklists & Recurring Seasonal Reports ---

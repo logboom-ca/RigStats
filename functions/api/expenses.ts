@@ -78,12 +78,135 @@ function parsePlanIdsJson(raw: string | null): string[] | undefined {
   }
 }
 
+const WHEEL_POSITIONS = ['FL', 'FR', 'RL', 'RR'] as const;
+type WheelPosition = (typeof WHEEL_POSITIONS)[number];
+const WHEEL_POSITION_SET = new Set<string>(WHEEL_POSITIONS);
+const MAX_EXPENSE_SUBCATEGORY_LEN = 60;
+
+function sanitizeWheelPositions(raw: unknown): WheelPosition[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const set = new Set<WheelPosition>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const norm = item.trim().toUpperCase();
+    if (WHEEL_POSITION_SET.has(norm)) {
+      set.add(norm as WheelPosition);
+    }
+  }
+  if (set.size === 0) return undefined;
+  return WHEEL_POSITIONS.filter((p) => set.has(p));
+}
+
+function extractPositionsFromSubCategory(raw?: string | null): {
+  baseText: string;
+  positions: WheelPosition[];
+} {
+  const text = (raw || '').trim();
+  if (!text) return { baseText: '', positions: [] };
+  const trailingParen = text.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (!trailingParen) return { baseText: text, positions: [] };
+
+  const baseCandidate = trailingParen[1].trim();
+  const inside = trailingParen[2].trim();
+
+  if (/^left$/i.test(inside)) return { baseText: baseCandidate, positions: ['FL'] };
+  if (/^right$/i.test(inside)) return { baseText: baseCandidate, positions: ['FR'] };
+  if (/^both$/i.test(inside)) return { baseText: baseCandidate, positions: ['FL', 'FR'] };
+  if (/^all\s*4$/i.test(inside)) {
+    return { baseText: baseCandidate, positions: [...WHEEL_POSITIONS] };
+  }
+  if (/^front(?:\s*axle)?$/i.test(inside)) {
+    return { baseText: baseCandidate, positions: ['FL', 'FR'] };
+  }
+  if (/^rear(?:\s*axle)?$/i.test(inside)) {
+    return { baseText: baseCandidate, positions: ['RL', 'RR'] };
+  }
+
+  const stripped = inside.replace(/^(?:front|rear)\s*:\s*/i, '');
+  const tokens = stripped
+    .split(/[\s,/]+/)
+    .map((t) => t.trim().toUpperCase())
+    .filter(Boolean);
+  if (tokens.length > 0 && tokens.every((t) => WHEEL_POSITION_SET.has(t))) {
+    const unique = new Set(tokens as WheelPosition[]);
+    return {
+      baseText: baseCandidate,
+      positions: WHEEL_POSITIONS.filter((p) => unique.has(p)),
+    };
+  }
+
+  return { baseText: text, positions: [] };
+}
+
+function formatPositionTagForStorage(positions: readonly WheelPosition[], compact = false): string {
+  if (positions.length === 4) return 'All 4';
+  if (!compact) {
+    if (positions.length === 2 && positions[0] === 'FL' && positions[1] === 'FR') {
+      return 'Front: FL, FR';
+    }
+    if (positions.length === 2 && positions[0] === 'RL' && positions[1] === 'RR') {
+      return 'Rear: RL, RR';
+    }
+    return positions.join(', ');
+  }
+  return positions.join(',');
+}
+
+function mergeSubCategoryWithPositions(
+  rawSubCategory: unknown,
+  type: string,
+  positions?: WheelPosition[]
+): string | null {
+  const trimmed =
+    type !== 'fuel' && typeof rawSubCategory === 'string' ? rawSubCategory.trim() : '';
+  if (type !== 'maintenance' || !positions || positions.length === 0) {
+    return trimmed ? trimmed.slice(0, MAX_EXPENSE_SUBCATEGORY_LEN) : null;
+  }
+
+  if (trimmed) {
+    const parsed = extractPositionsFromSubCategory(trimmed);
+    const samePositions =
+      parsed.positions.length === positions.length &&
+      parsed.positions.every((p, idx) => p === positions[idx]);
+    if (samePositions && trimmed.length <= MAX_EXPENSE_SUBCATEGORY_LEN) {
+      return trimmed;
+    }
+    const base = parsed.positions.length > 0 ? parsed.baseText : trimmed;
+    if (!base) {
+      const fullOnly = `(${formatPositionTagForStorage(positions, false)})`;
+      return fullOnly.length <= MAX_EXPENSE_SUBCATEGORY_LEN
+        ? fullOnly
+        : `(${formatPositionTagForStorage(positions, true)})`.slice(
+            0,
+            MAX_EXPENSE_SUBCATEGORY_LEN
+          );
+    }
+    const normalCandidate = `${base} (${formatPositionTagForStorage(positions, false)})`;
+    if (normalCandidate.length <= MAX_EXPENSE_SUBCATEGORY_LEN) {
+      return normalCandidate;
+    }
+    const tightSuffix = ` (${formatPositionTagForStorage(positions, true)})`;
+    const compactCandidate = `${base}${tightSuffix}`;
+    if (compactCandidate.length <= MAX_EXPENSE_SUBCATEGORY_LEN) {
+      return compactCandidate;
+    }
+    const maxBaseLen = Math.max(1, MAX_EXPENSE_SUBCATEGORY_LEN - tightSuffix.length);
+    return `${base.slice(0, maxBaseLen).trim()}${tightSuffix}`;
+  }
+
+  const standalone = `(${formatPositionTagForStorage(positions, false)})`;
+  return standalone.length <= MAX_EXPENSE_SUBCATEGORY_LEN
+    ? standalone
+    : `(${formatPositionTagForStorage(positions, true)})`.slice(0, MAX_EXPENSE_SUBCATEGORY_LEN);
+}
+
 interface SanitizedLineItem {
   id: string;
   label: string;
   subCategory?: string;
   amount: number;
   maintenancePlanId?: string;
+  positions?: WheelPosition[];
   notes?: string;
 }
 
@@ -125,6 +248,7 @@ function sanitizeLineItems(raw: unknown, type: string): SanitizedLineItem[] | un
       type === 'maintenance' && isValidId(obj.maintenancePlanId)
         ? obj.maintenancePlanId
         : undefined;
+    const positions = type === 'maintenance' ? sanitizeWheelPositions(obj.positions) : undefined;
     const notes =
       typeof obj.notes === 'string' && obj.notes.trim()
         ? obj.notes.trim().slice(0, 250)
@@ -136,6 +260,7 @@ function sanitizeLineItems(raw: unknown, type: string): SanitizedLineItem[] | un
       amount,
       ...(subCategory ? { subCategory } : {}),
       ...(maintenancePlanId ? { maintenancePlanId } : {}),
+      ...(positions ? { positions } : {}),
       ...(notes ? { notes } : {}),
     });
   }
@@ -146,6 +271,10 @@ function mapExpenseRow(row: ExpenseJoinRow) {
   const type = VALID_TYPES.has(row.type) ? row.type : 'operating';
   const planIds = parsePlanIdsJson(row.maintenance_plan_ids_json);
   const lineItems = sanitizeLineItems(row.line_items_json ?? null, type);
+  const positions =
+    type === 'maintenance' && row.sub_category
+      ? extractPositionsFromSubCategory(row.sub_category).positions
+      : [];
   return {
     id: row.id,
     householdId: row.household_id,
@@ -209,6 +338,7 @@ function mapExpenseRow(row: ExpenseJoinRow) {
         }
       : {
           ...(row.sub_category ? { subCategory: row.sub_category } : {}),
+          ...(type === 'maintenance' && positions.length > 0 ? { positions } : {}),
           ...(row.coverage_months !== null && row.coverage_months !== undefined
             ? { coverageMonths: Number(row.coverage_months) }
             : {}),
@@ -480,10 +610,11 @@ export const onRequestPost = withApiErrorHandling(
       const submittedBy =
         String(e.submittedBy || defaultDriver).trim().slice(0, 80) || defaultDriver;
 
-      const subCategory =
-        type !== 'fuel' && typeof e.subCategory === 'string' && e.subCategory.trim()
-          ? e.subCategory.trim().slice(0, 60)
-          : null;
+      const subCategory = mergeSubCategoryWithPositions(
+        e.subCategory,
+        type,
+        sanitizeWheelPositions(e.positions)
+      );
       const coverageMonths =
         (type === 'insurance' || type === 'operating') &&
         e.coverageMonths !== undefined &&

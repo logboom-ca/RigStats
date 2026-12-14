@@ -1,15 +1,8 @@
-export const MAX_RECEIPT_FILE_BYTES = 15 * 1024 * 1024; // 15 MB
+import { ALLOWED_PHOTO_PDF_MIME_TYPES, MAX_PHOTO_PDF_BYTES } from '../types';
+
+export const MAX_RECEIPT_FILE_BYTES = MAX_PHOTO_PDF_BYTES; // 15 MB
 const MAX_IMAGE_WIDTH = 1600;
 const JPEG_QUALITY = 0.84;
-
-const ALLOWED_IMAGE_TYPES = new Set([
-  'image/jpeg',
-  'image/jpg',
-  'image/png',
-  'image/webp',
-  'image/heic',
-  'image/heif',
-]);
 
 export interface PreparedReceiptFile {
   file: File;
@@ -85,10 +78,13 @@ export async function prepareReceiptFile(rawFile: File): Promise<PreparedReceipt
   }
 
   const rawType = (rawFile.type || '').toLowerCase();
-  const isPdf = rawType === 'application/pdf' || rawFile.name.toLowerCase().endsWith('.pdf');
-  const isImage = ALLOWED_IMAGE_TYPES.has(rawType) || rawType.startsWith('image/');
+  const lowerName = (rawFile.name || '').toLowerCase();
+  const isPdf = rawType === 'application/pdf' || (!rawType && lowerName.endsWith('.pdf'));
+  const isAllowedImage =
+    (ALLOWED_PHOTO_PDF_MIME_TYPES.has(rawType) && rawType !== 'application/pdf') ||
+    (!rawType && /\.(jpe?g|png|webp|heic|heif)$/i.test(lowerName));
 
-  if (!isPdf && !isImage) {
+  if (!isPdf && !isAllowedImage) {
     throw new Error('Unsupported file type. Select a photo (JPG, PNG, WebP, HEIC) or PDF.');
   }
 

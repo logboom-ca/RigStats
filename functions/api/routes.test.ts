@@ -7,6 +7,7 @@ import {
   normalizeBindValue,
 } from './_errors';
 import { onRequest as apiMiddleware } from './_middleware';
+import { authRateLimiter } from './_auth';
 import {
   onRequestDelete as checklistsDelete,
   onRequestGet as checklistsGet,
@@ -17,13 +18,17 @@ import {
   onRequestGet as expensesGet,
   onRequestPost as expensesPost,
 } from './expenses';
+import {
+  onRequestGet as tripsGet,
+  onRequestPost as tripsPost,
+} from './trips';
 import { onRequestGet as receiptsGet } from './receipts';
 import { onRequestPost as scanReceiptPost } from './scan-receipt';
 import {
   onRequestGet as authVerifyGet,
   onRequestPost as authVerifyPost,
 } from './auth/verify';
-import { sha256Hex } from './_security';
+import { MAX_RECEIPT_BYTES, sha256Hex } from './_security';
 
 interface MockD1Config {
   pinHash?: string;
@@ -42,6 +47,7 @@ function createMockD1(config: MockD1Config = {}): D1Database {
   const vehicleIds = new Set(config.vehicleIds ?? ['veh-1']);
   const templates = [...(config.templates ?? [])];
   const runs = [...(config.runs ?? [])];
+  const trips: Record<string, unknown>[] = [];
   const expenses: Record<string, unknown>[] = [];
   const fuelEntries = new Map<string, Record<string, unknown>>();
   const boundCalls = config.boundCalls ?? [];
@@ -156,6 +162,12 @@ function createMockD1(config: MockD1Config = {}): D1Database {
         if (sql.includes('FROM checklist_runs')) {
           return {
             results: runs.filter((r) => r.household_id === householdId) as T[],
+            success: true,
+          };
+        }
+        if (sql.includes('FROM trips')) {
+          return {
+            results: trips.filter((t) => t.household_id === householdId) as T[],
             success: true,
           };
         }
@@ -289,6 +301,33 @@ function createMockD1(config: MockD1Config = {}): D1Database {
           });
         } else if (sql.includes('DELETE FROM fuel_entries')) {
           fuelEntries.delete(String(boundArgs[0]));
+        } else if (sql.includes('INSERT INTO trips')) {
+          const rec: Record<string, unknown> = {
+            id: boundArgs[0],
+            household_id: boundArgs[1],
+            vehicle_id: boundArgs[2],
+            trailer_id: boundArgs[3],
+            name: boundArgs[4],
+            category: boundArgs[5],
+            status: boundArgs[6],
+            start_date: boundArgs[7],
+            end_date: boundArgs[8],
+            start_odometer: boundArgs[9],
+            end_odometer: boundArgs[10],
+            distance_km: boundArgs[11],
+            towing: boundArgs[12],
+            is_off_road: boundArgs[13],
+            waypoints_json: boundArgs[14],
+            external_ref: boundArgs[15],
+            notes: boundArgs[16],
+            version: boundArgs[17],
+            deleted_at: null,
+            created_at: boundArgs[18],
+            updated_at: boundArgs[19],
+          };
+          const idx = trips.findIndex((t) => t.id === rec.id);
+          if (idx >= 0) trips[idx] = rec;
+          else trips.push(rec);
         }
         return { success: true };
       },
@@ -888,5 +927,333 @@ describe('Cross-route missing bindings & malformed payload hardening', () => {
     };
     expect(verifyBody.householdId).toBe('hh-test-1');
     expect(verifyBody.driverName).toBe('Sarah');
+  });
+
+  it('preserves TripWaypoint time/anchors in /api/trips and Expense/lineItem positions in /api/expenses', async () => {
+    const pinHash = await sha256Hex('RoutePosPin2026');
+    const db = createMockD1({ pinHash, vehicleIds: ['veh-1', 'trl-1'] });
+
+    const tripSaveRes = await tripsPost(
+      makeCtx(
+        new Request('https://rigstats.pages.dev/api/trips', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Household-Pin': 'RoutePosPin2026',
+          },
+          body: JSON.stringify({
+            records: [
+              {
+                id: 'trip-r1',
+                vehicleId: 'veh-1',
+                trailerId: 'trl-1',
+                name: 'Icefields Parkway',
+                category: 'towing',
+                status: 'completed',
+                startDate: '2026-07-10',
+                towing: true,
+                waypointsJson: JSON.stringify([
+                  {
+                    id: 'wp-a',
+                    name: 'Saskatchewan River Crossing',
+                    date: '2026-07-10',
+                    time: '11:20',
+                    anchorExpenseId: 'exp-fuel-9',
+                    anchorPosition: 'before',
+                  },
+                  {
+                    id: 'wp-b',
+                    name: 'Bad Fields',
+                    time: '25:99',
+                    anchorExpenseId: 'x',
+                    anchorPosition: 'sideways',
+                  },
+                ]),
+              },
+            ],
+          }),
+        }),
+        { DB: db }
+      )
+    );
+    expect(tripSaveRes.status).toBe(200);
+
+    const tripGetRes = await tripsGet(
+      makeCtx(
+        new Request('https://rigstats.pages.dev/api/trips', {
+          method: 'GET',
+          headers: { 'X-Household-Pin': 'RoutePosPin2026' },
+        }),
+        { DB: db }
+      )
+    );
+    expect(tripGetRes.status).toBe(200);
+    const tripList = (await tripGetRes.json()) as {
+      records: Array<{ id: string; waypointsJson?: string }>;
+    };
+    const savedTrip = tripList.records.find((t) => t.id === 'trip-r1');
+    const wps = JSON.parse(savedTrip!.waypointsJson!) as Array<Record<string, unknown>>;
+    expect(wps[0]).toMatchObject({
+      id: 'wp-a',
+      time: '11:20',
+      anchorExpenseId: 'exp-fuel-9',
+      anchorPosition: 'before',
+    });
+    expect(wps[1].time).toBeUndefined();
+    expect(wps[1].anchorExpenseId).toBeUndefined();
+
+    const expSaveRes = await expensesPost(
+      makeCtx(
+        new Request('https://rigstats.pages.dev/api/expenses', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Household-Pin': 'RoutePosPin2026',
+          },
+          body: JSON.stringify({
+            records: [
+              {
+                id: 'exp-route-pos',
+                vehicleId: 'veh-1',
+                date: '2026-07-11',
+                type: 'maintenance',
+                subCategory: 'Brakes · Brake Pads',
+                positions: ['FR', 'FL'],
+                odometer: 15000,
+                totalCost: 350,
+                currency: 'CAD',
+                vendor: 'OK Tire',
+                lineItems: [
+                  {
+                    id: 'li-r1',
+                    label: 'Front Brake Pads',
+                    amount: 220,
+                    positions: ['FR', 'FL', 'INVALID'],
+                  },
+                ],
+              },
+              {
+                id: 'exp-route-trl',
+                vehicleId: 'trl-1',
+                date: '2026-07-12',
+                type: 'maintenance',
+                subCategory: 'Tires & Wheels · Tires (Both)',
+                positions: ['FL', 'FR'],
+                odometer: 2000,
+                totalCost: 280,
+                currency: 'CAD',
+                vendor: 'Trailer World',
+              },
+            ],
+          }),
+        }),
+        { DB: db }
+      )
+    );
+    expect(expSaveRes.status).toBe(200);
+
+    const expGetRes = await expensesGet(
+      makeCtx(
+        new Request('https://rigstats.pages.dev/api/expenses', {
+          method: 'GET',
+          headers: { 'X-Household-Pin': 'RoutePosPin2026' },
+        }),
+        { DB: db }
+      )
+    );
+    expect(expGetRes.status).toBe(200);
+    const expList = (await expGetRes.json()) as {
+      records: Array<{
+        id: string;
+        subCategory?: string;
+        positions?: string[];
+        lineItems?: Array<{ id: string; positions?: string[] }>;
+      }>;
+    };
+    const posExp = expList.records.find((e) => e.id === 'exp-route-pos');
+    expect(posExp?.subCategory).toBe('Brakes · Brake Pads (Front: FL, FR)');
+    expect(posExp?.positions).toEqual(['FL', 'FR']);
+    expect(posExp?.lineItems?.[0].positions).toEqual(['FL', 'FR']);
+
+    const trlExp = expList.records.find((e) => e.id === 'exp-route-trl');
+    expect(trlExp?.subCategory).toBe('Tires & Wheels · Tires (Both)');
+    expect(trlExp?.positions).toEqual(['FL', 'FR']);
+  });
+
+  it('aligns MAX_RECEIPT_BYTES to 15 MB, rate-limits X-Household-Pin, and bypasses rate limits for valid session cookies', async () => {
+    expect(MAX_RECEIPT_BYTES).toBe(15 * 1024 * 1024);
+
+    const pinHash = await sha256Hex('RateLimitPin2026');
+    const db = createMockD1({ pinHash });
+    const env: Env = { DB: db, SESSION_SECRET: 'rate-limit-test-secret-0123456789' };
+    const rateLimitIp = '203.0.113.77';
+
+    try {
+      authRateLimiter.recordSuccess(rateLimitIp);
+
+      const loginRes = await authVerifyPost(
+        makeCtx(
+          new Request('https://rigstats.pages.dev/api/auth/verify', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'CF-Connecting-IP': '198.51.100.10',
+            },
+            body: JSON.stringify({ pin: 'RateLimitPin2026' }),
+          }),
+          env
+        )
+      );
+      expect(loginRes.status).toBe(200);
+      const cookiePair = (loginRes.headers.get('Set-Cookie') || '').split(';')[0];
+
+      // 4 invalid PIN header attempts return 401, 5th hits 429 lockout
+      for (let i = 1; i <= 4; i += 1) {
+        const res = await expensesGet(
+          makeCtx(
+            new Request('https://rigstats.pages.dev/api/expenses', {
+              method: 'GET',
+              headers: {
+                'CF-Connecting-IP': rateLimitIp,
+                'X-Household-Pin': `WrongPin-${i}`,
+              },
+            }),
+            env
+          )
+        );
+        expect(res.status).toBe(401);
+      }
+
+      const fifthRes = await expensesGet(
+        makeCtx(
+          new Request('https://rigstats.pages.dev/api/expenses', {
+            method: 'GET',
+            headers: {
+              'CF-Connecting-IP': rateLimitIp,
+              'X-Household-Pin': 'WrongPin-5',
+            },
+          }),
+          env
+        )
+      );
+      expect(fifthRes.status).toBe(429);
+      expect(fifthRes.headers.get('Retry-After')).toBeTruthy();
+      expect(((await fifthRes.json()) as { code: string }).code).toBe('RATE_LIMITED');
+
+      // Subsequent PIN header attempt from the same IP is immediately blocked even with the right PIN
+      const blockedRes = await expensesGet(
+        makeCtx(
+          new Request('https://rigstats.pages.dev/api/expenses', {
+            method: 'GET',
+            headers: {
+              'CF-Connecting-IP': rateLimitIp,
+              'X-Household-Pin': 'RateLimitPin2026',
+            },
+          }),
+          env
+        )
+      );
+      expect(blockedRes.status).toBe(429);
+
+      // Valid session cookie from the locked-out IP bypasses PIN rate limiting
+      const cookieRes = await expensesGet(
+        makeCtx(
+          new Request('https://rigstats.pages.dev/api/expenses', {
+            method: 'GET',
+            headers: {
+              'CF-Connecting-IP': rateLimitIp,
+              Cookie: cookiePair,
+            },
+          }),
+          env
+        )
+      );
+      expect(cookieRes.status).toBe(200);
+    } finally {
+      authRateLimiter.recordSuccess(rateLimitIp);
+      authRateLimiter.recordSuccess('198.51.100.10');
+    }
+  });
+
+  it('defaults /api/scan-receipt to gemini-2.5-flash, honors GEMINI_MODEL override, omits aistudio-build header, and returns 504 on timeout', async () => {
+    const pinHash = await sha256Hex('ScanPin2026');
+    const db = createMockD1({ pinHash });
+    const origFetch = globalThis.fetch;
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+    const makeScanRequest = () => {
+      const form = new FormData();
+      form.set('file', new File([jpegBytes], 'receipt.jpg', { type: 'image/jpeg' }));
+      return new Request('https://rigstats.pages.dev/api/scan-receipt', {
+        method: 'POST',
+        headers: { 'X-Household-Pin': 'ScanPin2026' },
+        body: form,
+      });
+    };
+
+    try {
+      const capturedCalls: Array<{ url: string; headers: Record<string, string> }> = [];
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const hdrs = Object.fromEntries(new Headers(init?.headers).entries());
+        capturedCalls.push({ url: String(input), headers: hdrs });
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        type: 'fuel',
+                        totalCost: 72.5,
+                        currency: 'CAD',
+                        vendor: 'Shell',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch;
+
+      const defaultRes = await scanReceiptPost(
+        makeCtx(makeScanRequest(), { DB: db, GEMINI_API_KEY: 'gem-key' })
+      );
+      expect(defaultRes.status).toBe(200);
+      expect(capturedCalls[0].url).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+      );
+      expect(capturedCalls[0].headers['user-agent']).toBeUndefined();
+
+      const customRes = await scanReceiptPost(
+        makeCtx(makeScanRequest(), {
+          DB: db,
+          GEMINI_API_KEY: 'gem-key',
+          GEMINI_MODEL: 'gemini-2.5-pro',
+        })
+      );
+      expect(customRes.status).toBe(200);
+      expect(capturedCalls[1].url).toBe(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent'
+      );
+
+      globalThis.fetch = vi.fn(async () => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'AbortError';
+        throw err;
+      }) as typeof fetch;
+
+      const timeoutRes = await scanReceiptPost(
+        makeCtx(makeScanRequest(), { DB: db, GEMINI_API_KEY: 'gem-key' })
+      );
+      expect(timeoutRes.status).toBe(504);
+      const timeoutBody = (await timeoutRes.json()) as { code: string };
+      expect(timeoutBody.code).toBe('UPSTREAM_TIMEOUT');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

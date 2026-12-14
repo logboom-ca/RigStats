@@ -18,12 +18,14 @@ import {
   sortExpensesDesc,
 } from '../../services/localDb';
 import { BATCH_CHUNK_SIZE } from '../../services/syncEngine';
-import type {
-  Attachment,
-  Expense,
-  ExpenseBatchRowPatch,
-  ExpenseBulkEditPatch,
-  ExpenseDraft,
+import { normalizeWheelPositions } from '../../data/expenseTaxonomy';
+import {
+  validateAttachmentFile,
+  type Attachment,
+  type Expense,
+  type ExpenseBatchRowPatch,
+  type ExpenseBulkEditPatch,
+  type ExpenseDraft,
 } from '../../types';
 import { useSyncBridge, useUiPreferences } from '../SyncContext';
 import { normalizeFilesArg, useRecordsBridge } from './RecordsBridgeContext';
@@ -53,12 +55,13 @@ export interface ExpensesContextValue {
   removeExpensesBatch: (expenseIds: string[]) => Promise<number>;
 }
 
-function sanitizeExpenseDraft(draft: ExpenseDraft): ExpenseDraft {
+export function sanitizeExpenseDraft(draft: ExpenseDraft): ExpenseDraft {
   const clean: ExpenseDraft = { ...draft };
   if (clean.type !== 'maintenance') {
     delete clean.nextDueOdometer;
     delete clean.warrantyExpires;
     delete clean.maintenancePlanIds;
+    delete clean.positions;
     if (clean.type === 'fuel') {
       delete clean.nextDueDate;
     }
@@ -76,6 +79,14 @@ function sanitizeExpenseDraft(draft: ExpenseDraft): ExpenseDraft {
     if (!clean.warrantyExpires?.trim()) delete clean.warrantyExpires;
     if (clean.maintenancePlanIds && clean.maintenancePlanIds.length === 0) {
       delete clean.maintenancePlanIds;
+    }
+    if (clean.positions !== undefined) {
+      const normalizedPositions = normalizeWheelPositions(clean.positions);
+      if (normalizedPositions.length > 0) {
+        clean.positions = normalizedPositions;
+      } else {
+        delete clean.positions;
+      }
     }
   }
 
@@ -105,6 +116,8 @@ function sanitizeExpenseDraft(draft: ExpenseDraft): ExpenseDraft {
               ? Number(amountRaw.toFixed(2))
               : 0;
           const subCategory = li.subCategory?.trim().slice(0, 60) || undefined;
+          const positions =
+            clean.type === 'maintenance' ? normalizeWheelPositions(li.positions) : [];
           const maintenancePlanId =
             clean.type === 'maintenance' && li.maintenancePlanId?.trim()
               ? li.maintenancePlanId.trim()
@@ -115,6 +128,7 @@ function sanitizeExpenseDraft(draft: ExpenseDraft): ExpenseDraft {
             label,
             amount,
             ...(subCategory ? { subCategory } : {}),
+            ...(positions.length > 0 ? { positions } : {}),
             ...(maintenancePlanId ? { maintenancePlanId } : {}),
             ...(notes ? { notes } : {}),
           };
@@ -198,6 +212,13 @@ export const ExpensesProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const id = generateUuid();
       const cleanDraft = sanitizeExpenseDraft(draft);
       const files = normalizeFilesArg(receiptFiles);
+      for (const f of files) {
+        const validationErr = validateAttachmentFile(f, 'expense');
+        if (validationErr) {
+          pushToast(validationErr, 'error');
+          throw new Error(validationErr);
+        }
+      }
 
       if (mode === 'demo') {
         const next: Expense = {
@@ -445,6 +466,13 @@ export const ExpensesProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const now = new Date().toISOString();
       const cleanDraft = sanitizeExpenseDraft(draft);
       const files = normalizeFilesArg(receiptFiles);
+      for (const f of files) {
+        const validationErr = validateAttachmentFile(f, 'expense');
+        if (validationErr) {
+          pushToast(validationErr, 'error');
+          throw new Error(validationErr);
+        }
+      }
 
       const applyEditedExpense = (base: Expense): Expense => {
         const next: Expense = {
@@ -463,12 +491,16 @@ export const ExpensesProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           delete next.nextDueDate;
           delete next.warrantyExpires;
           delete next.maintenancePlanIds;
+          delete next.positions;
         } else {
           if (cleanDraft.nextDueOdometer === undefined) delete next.nextDueOdometer;
           if (!cleanDraft.nextDueDate) delete next.nextDueDate;
           if (!cleanDraft.warrantyExpires) delete next.warrantyExpires;
           if (!cleanDraft.maintenancePlanIds || cleanDraft.maintenancePlanIds.length === 0) {
             delete next.maintenancePlanIds;
+          }
+          if (!cleanDraft.positions || cleanDraft.positions.length === 0) {
+            delete next.positions;
           }
         }
         if (cleanDraft.type !== 'fuel') {

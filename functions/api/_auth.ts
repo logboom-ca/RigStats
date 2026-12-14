@@ -314,9 +314,41 @@ export async function requireHouseholdAuth(
       };
     }
 
+    const clientIp = getClientIp(request);
+    const rateCheck = authRateLimiter.check(clientIp);
+    if (rateCheck.blocked) {
+      return {
+        response: jsonResponse(
+          {
+            error: `Too many invalid PIN attempts. Please wait ${rateCheck.retryAfterSec} seconds and try again.`,
+            code: 'RATE_LIMITED',
+            retryAfter: rateCheck.retryAfterSec,
+            endpoint,
+          },
+          429,
+          { 'Retry-After': String(rateCheck.retryAfterSec) }
+        ),
+      };
+    }
+
     const headerDriver = request.headers.get('X-Driver-Name')?.trim() || undefined;
     const household = await verifyPinAndAutoUpgrade(rawPin, env, headerDriver);
     if (!household) {
+      const failure = authRateLimiter.recordFailure(clientIp);
+      if (failure.blocked) {
+        return {
+          response: jsonResponse(
+            {
+              error: `Too many invalid PIN attempts. Please wait ${failure.retryAfterSec} seconds and try again.`,
+              code: 'RATE_LIMITED',
+              retryAfter: failure.retryAfterSec,
+              endpoint,
+            },
+            429,
+            { 'Retry-After': String(failure.retryAfterSec) }
+          ),
+        };
+      }
       return {
         response: jsonResponse(
           { error: 'Invalid household PIN.', code: 'INVALID_PIN', endpoint },
@@ -325,6 +357,7 @@ export async function requireHouseholdAuth(
       };
     }
 
+    authRateLimiter.recordSuccess(clientIp);
     return { household, authMethod: 'pin' };
   } catch (err) {
     return { response: classifyApiError(err, endpoint) };

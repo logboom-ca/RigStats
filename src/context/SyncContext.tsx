@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import {
+  ApiError,
   checkLocalBootstrapStatus,
   createLocalPreviewHousehold,
   formatApiErrorMessage,
@@ -90,7 +91,9 @@ export interface SyncContextValue {
   lastSyncedAt: string | null;
   dataLoading: boolean;
   syncError: string | null;
+  syncAuthRequired: boolean;
   syncConflicts: SyncConflict[];
+  conflictModalOpen: boolean;
   updateDriverName: (name: string) => void;
   configureHousehold: (input: {
     driverName: string;
@@ -104,6 +107,8 @@ export interface SyncContextValue {
   continueInDemoMode: (driverName?: string) => void;
   disconnectHousehold: () => Promise<void>;
   syncNow: (options?: SyncNowOptions) => Promise<void>;
+  openConflictModal: () => void;
+  deferSyncConflicts: () => void;
   resolveSyncConflict: (
     conflict: SyncConflict,
     resolution: 'keep_local' | 'use_server'
@@ -183,6 +188,27 @@ export function isHouseholdConnected(
   p: Pick<HouseholdProfile, 'householdId' | 'householdPin'>
 ): boolean {
   return Boolean(p.householdId?.trim() || p.householdPin?.trim());
+}
+
+/**
+ * Only clear IndexedDB when switching from one verified household to a DIFFERENT household.
+ * Re-authenticating with the same PIN after session cookie expiry (when householdPin was cleared to '')
+ * must keep all unsynced offline IndexedDB records and queued receipts intact.
+ */
+export function shouldClearHouseholdCacheOnConfigure(
+  previousHouseholdId: string | null | undefined,
+  verifiedHouseholdId: string
+): boolean {
+  const prev = (previousHouseholdId || '').trim();
+  const next = verifiedHouseholdId.trim();
+  return Boolean(prev) && prev !== next;
+}
+
+export function hasNonDeferredConflict(
+  incoming: SyncConflict[],
+  deferredVersions: ReadonlyMap<string, number>
+): boolean {
+  return incoming.some((c) => deferredVersions.get(conflictKey(c)) !== c.serverVersion);
 }
 
 function getSystemDarkPreference(): boolean {
@@ -377,7 +403,9 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [dataLoading, setDataLoading] = useState<boolean>(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncAuthRequired, setSyncAuthRequired] = useState<boolean>(false);
   const [syncConflicts, setSyncConflicts] = useState<SyncConflict[]>([]);
+  const [conflictModalOpen, setConflictModalOpen] = useState<boolean>(false);
 
   const syncInFlightRef = useRef<boolean>(false);
   const syncQueuedRef = useRef<boolean>(false);
@@ -385,6 +413,8 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const profileRef = useRef<HouseholdProfile>(profile);
   const modeRef = useRef<DataMode>(mode);
   const isOnlineRef = useRef<boolean>(isOnline);
+  const syncConflictsRef = useRef<SyncConflict[]>(syncConflicts);
+  const deferredConflictVersionsRef = useRef<Map<string, number>>(new Map());
 
   const fleetHandlerRef = useRef<FleetSyncBridgeHandler | null>(null);
   const recordsHandlerRef = useRef<RecordsSyncBridgeHandler | null>(null);
@@ -398,6 +428,9 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     isOnlineRef.current = isOnline;
   }, [isOnline]);
+  useEffect(() => {
+    syncConflictsRef.current = syncConflicts;
+  }, [syncConflicts]);
 
   useEffect(() => {
     let active = true;
@@ -449,6 +482,19 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
     applySnapshot(snapshot);
   }, [applySnapshot]);
 
+  const openConflictModal = useCallback(() => {
+    if (syncConflictsRef.current.length > 0) {
+      setConflictModalOpen(true);
+    }
+  }, []);
+
+  const deferSyncConflicts = useCallback(() => {
+    for (const c of syncConflictsRef.current) {
+      deferredConflictVersionsRef.current.set(conflictKey(c), c.serverVersion);
+    }
+    setConflictModalOpen(false);
+  }, []);
+
   const runSync = useCallback(
     async (options?: {
       silent?: boolean;
@@ -477,6 +523,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       syncInFlightRef.current = true;
       setIsSyncing(true);
       setSyncError(null);
+      setSyncAuthRequired(false);
 
       try {
         const result = await executeSyncCycle({
@@ -507,13 +554,32 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         setLastSyncedAt(result.lastSyncedAt);
 
+        if (result.rejectedAttachments.length > 0) {
+          const first = result.rejectedAttachments[0];
+          const rejectionMsg =
+            result.rejectedAttachments.length === 1
+              ? `Attachment "${first.fileName}" could not be uploaded (${first.reason}). Other records synced.`
+              : `${result.rejectedAttachments.length} attachments could not be uploaded (e.g. "${first.fileName}": ${first.reason}). Other records synced.`;
+          setSyncError(rejectionMsg);
+          pushToast(rejectionMsg, 'error');
+        }
+
         if (result.conflicts.length > 0) {
-          setSyncConflicts((prev) => mergeConflicts(prev, result.conflicts));
-          pushToast(
-            `${result.conflicts.length} version conflict${result.conflicts.length === 1 ? '' : 's'} detected — review required.`,
-            'info'
+          const hasNew = hasNonDeferredConflict(
+            result.conflicts,
+            deferredConflictVersionsRef.current
           );
-        } else if (!options?.silent) {
+          setSyncConflicts((prev) => mergeConflicts(prev, result.conflicts));
+          if (hasNew) {
+            setConflictModalOpen(true);
+          }
+          if (hasNew || !options?.silent) {
+            pushToast(
+              `${result.conflicts.length} version conflict${result.conflicts.length === 1 ? '' : 's'} detected — review required.`,
+              'info'
+            );
+          }
+        } else if (!options?.silent && result.rejectedAttachments.length === 0) {
           pushToast(
             options?.forceFull
               ? `Full sync completed with ${verified.householdName}.`
@@ -521,6 +587,8 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
           );
         }
       } catch (err) {
+        const isAuthErr = err instanceof ApiError && err.status === 401;
+        setSyncAuthRequired(isAuthErr);
         const msg = formatApiErrorMessage(err, 'Unable to sync with household database.');
         setSyncError(msg);
         if (!options?.silent) {
@@ -569,7 +637,12 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
+      deferredConflictVersionsRef.current.delete(key);
+      const remainingCount = syncConflictsRef.current.filter((c) => conflictKey(c) !== key).length;
       setSyncConflicts((prev) => prev.filter((c) => conflictKey(c) !== key));
+      if (remainingCount === 0) {
+        setConflictModalOpen(false);
+      }
       if (res.snapshot) {
         applySnapshot(res.snapshot);
       } else {
@@ -586,7 +659,10 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (mode === 'demo') {
       setSyncError(null);
+      setSyncAuthRequired(false);
+      deferredConflictVersionsRef.current.clear();
       setSyncConflicts([]);
+      setConflictModalOpen(false);
       setPendingCount(0);
       setDataLoading(true);
 
@@ -611,6 +687,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setDataLoading(true);
     setSyncError(null);
+    setSyncAuthRequired(false);
 
     const hydrate = async () => {
       try {
@@ -654,6 +731,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
     setSyncError(null);
+    setSyncAuthRequired(false);
     setModeState(nextMode);
     try {
       localStorage.setItem(MODE_STORAGE_KEY, nextMode);
@@ -684,19 +762,24 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const verified = await verifyHouseholdPin(trimmedPin, trimmedDriver);
 
-      const previousPin = profileRef.current.householdPin.trim();
-      const pinChanged = previousPin !== trimmedPin;
-      const householdChanged =
-        Boolean(profileRef.current.householdId) &&
-        profileRef.current.householdId !== verified.householdId;
+      const previousHouseholdId = profileRef.current.householdId;
+      const householdChanged = shouldClearHouseholdCacheOnConfigure(
+        previousHouseholdId,
+        verified.householdId
+      );
+      const isInitialConnect = !(previousHouseholdId || '').trim();
 
-      if (pinChanged || householdChanged) {
+      if (householdChanged) {
         await clearAllHouseholdIndexedDb();
         applyFullBundleToState(EMPTY_BUNDLE);
+        deferredConflictVersionsRef.current.clear();
         setSyncConflicts([]);
+        setConflictModalOpen(false);
         setPendingCount(0);
         setLastSyncedAt(null);
       }
+      setSyncError(null);
+      setSyncAuthRequired(false);
 
       const nextProfile: HouseholdProfile = {
         driverName: trimmedDriver || profileRef.current.driverName || 'Driver',
@@ -721,7 +804,7 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setShowOnboardingModal(false);
       await runSync({
         silent: true,
-        forceFull: pinChanged || householdChanged,
+        forceFull: householdChanged || isInitialConnect,
         overridePin: verified.sessionActive ? undefined : trimmedPin,
         overrideHouseholdId: verified.householdId,
       });
@@ -745,9 +828,13 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       await clearAllHouseholdIndexedDb();
       applyFullBundleToState(EMPTY_BUNDLE);
+      deferredConflictVersionsRef.current.clear();
       setSyncConflicts([]);
+      setConflictModalOpen(false);
       setPendingCount(0);
       setLastSyncedAt(null);
+      setSyncError(null);
+      setSyncAuthRequired(false);
 
       const nextProfile: HouseholdProfile = {
         driverName: trimmedDriver || profileRef.current.driverName || 'Driver',
@@ -822,10 +909,13 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore
     }
+    deferredConflictVersionsRef.current.clear();
     setSyncConflicts([]);
+    setConflictModalOpen(false);
     setPendingCount(0);
     setLastSyncedAt(null);
     setSyncError(null);
+    setSyncAuthRequired(false);
     pushToast('Disconnected household & cleared local cache. Switched to Demo Mode.', 'info');
   }, [pushToast]);
 
@@ -929,7 +1019,9 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lastSyncedAt,
       dataLoading,
       syncError,
+      syncAuthRequired,
       syncConflicts,
+      conflictModalOpen,
       updateDriverName,
       configureHousehold,
       createLocalHousehold,
@@ -937,6 +1029,8 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       disconnectHousehold,
       syncNow,
       resolveSyncConflict,
+      openConflictModal,
+      deferSyncConflicts,
     }),
     [
       mode,
@@ -951,7 +1045,9 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lastSyncedAt,
       dataLoading,
       syncError,
+      syncAuthRequired,
       syncConflicts,
+      conflictModalOpen,
       updateDriverName,
       configureHousehold,
       createLocalHousehold,
@@ -959,6 +1055,8 @@ export const SyncProvider: React.FC<{ children: React.ReactNode }> = ({ children
       disconnectHousehold,
       syncNow,
       resolveSyncConflict,
+      openConflictModal,
+      deferSyncConflicts,
     ]
   );
 

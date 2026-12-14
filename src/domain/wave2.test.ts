@@ -15,6 +15,7 @@ import { calculateTireAgeStatus, calculateTireSetStats } from './tires';
 import { appendPartsUsedToNotes, applyPartInventoryDeductions } from './parts';
 import {
   calculateUpcomingMaintenanceAlerts,
+  calculateVehicleMaintenancePlanStatuses,
   computeSnoozeUntilDate,
   isReminderSnoozed,
 } from './maintenance';
@@ -528,5 +529,127 @@ describe('Age-Based Life Expectancy (Tires & Batteries)', () => {
 
     const expBatAlert = alerts.find((a) => a.id === `wear-item:${expiredBattery.id}`);
     expect(expBatAlert?.status).toBe('overdue');
+  });
+
+  it('includes trailer towed trip distance in maintenance plan statuses, scoped alerts, and checklist intervalKm checks', () => {
+    const towTruck = makeVehicle({ id: 'truck-1', initialOdometer: 20000 });
+    const trailer = makeTrailer({
+      id: 'trl-1',
+      initialOdometer: 1000,
+    });
+    const towingTrips: Trip[] = [
+      {
+        id: 'trip-1',
+        vehicleId: towTruck.id,
+        trailerId: trailer.id,
+        name: 'Banff Haul',
+        category: 'towing',
+        status: 'completed',
+        startDate: '2026-04-01',
+        endDate: '2026-04-05',
+        startOdometer: 20000,
+        endOdometer: 24200,
+        distanceKm: 4200,
+        towing: true,
+        isOffRoad: false,
+        notes: '',
+        syncStatus: 'synced',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'trip-2',
+        vehicleId: towTruck.id,
+        trailerId: trailer.id,
+        name: 'Okanagan Loop',
+        category: 'towing',
+        status: 'completed',
+        startDate: '2026-05-01',
+        endDate: '2026-05-03',
+        distanceKm: 1300,
+        towing: true,
+        isOffRoad: false,
+        notes: '',
+        syncStatus: 'synced',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const trailerPlan: MaintenancePlanItem = {
+      id: 'plan-trl-bearings',
+      vehicleId: trailer.id,
+      title: 'Wheel Bearing Repack',
+      subCategory: 'Brakes & Hubs · Wheel Bearings',
+      matchKeywords: 'bearing',
+      triggerMode: 'distance_only',
+      intervalKm: 5000,
+      lastDoneOdometer: 1000,
+      sortOrder: 1,
+      isEnabled: true,
+      syncStatus: 'synced',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const [planStatus] = calculateVehicleMaintenancePlanStatuses(
+      trailer,
+      [trailerPlan],
+      [],
+      [],
+      '2026-06-01',
+      undefined,
+      { trips: towingTrips, vehicles: [towTruck, trailer] }
+    );
+    expect(planStatus.nextDueOdometer).toBe(6000);
+    expect(planStatus.kmRemaining).toBe(-500);
+    expect(planStatus.status).toBe('overdue');
+
+    // Scoped `[trailer]` alerts still calculate towed distance when allVehicles is supplied
+    const scopedAlerts = calculateUpcomingMaintenanceAlerts(
+      [trailer],
+      [],
+      [],
+      [],
+      trailer.id,
+      '2026-06-01',
+      [trailerPlan],
+      [],
+      towingTrips,
+      { allVehicles: [towTruck, trailer] }
+    );
+    const bearingAlert = scopedAlerts.find((a) => a.id === `plan:${trailerPlan.id}`);
+    expect(bearingAlert).toBeDefined();
+    expect(bearingAlert?.isTrailer).toBe(true);
+    expect(bearingAlert?.latestOdometer).toBe(6500);
+    expect(bearingAlert?.kmRemaining).toBe(-500);
+    expect(bearingAlert?.status).toBe('overdue');
+
+    const checklistTemplate: ChecklistTemplate = {
+      id: 'tpl-trl-5k',
+      title: 'Trailer 5,000 km Hub & Brake Check',
+      category: 'maintenance',
+      assetScope: 'trailer',
+      vehicleId: trailer.id,
+      intervalKm: 5000,
+      itemsJson: '[]',
+      isPreset: false,
+      syncStatus: 'synced',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const [dueItem] = calculateChecklistDueItems(
+      [checklistTemplate],
+      [],
+      [trailer],
+      [],
+      [],
+      '2026-06-01',
+      towingTrips,
+      [towTruck, trailer]
+    );
+    expect(dueItem.dueState).toBe('overdue');
+    expect(dueItem.nextDueOdometer).toBe(6000);
+    expect(dueItem.kmRemaining).toBe(-500);
   });
 });

@@ -2,11 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   CHECKLIST_CATEGORIES,
   type ChecklistAssetScope,
+  type ChecklistRun,
   type ChecklistTemplate,
+  type Expense,
+  type Trip,
+  type Vehicle,
 } from '../types';
 import {
   CHECKLIST_STARTER_PRESETS,
   buildInitialResultsFromTemplate,
+  calculateChecklistDueItems,
   findMatchingTemplateForPreset,
   parseChecklistItems,
   presetNeedsUpgrade,
@@ -223,5 +228,129 @@ describe('preset matching, in-place upgrade detection, and run initialization', 
     expect(results.every((r) => r.status === 'pending')).toBe(true);
     const breakawayStep = results.find((r) => r.itemId === 'ep-3');
     expect(breakawayStep?.guidance).toMatch(/^CRITICAL:/);
+  });
+
+  it('evaluates intervalKm inspection templates for trailers using towed trip distance and completed run odometer', () => {
+    const towTruck: Vehicle = {
+      id: 'veh-tow',
+      name: '2024 Tacoma',
+      year: 2024,
+      make: 'Toyota',
+      model: 'Tacoma',
+      vehicleType: 'vehicle',
+      fuelType: 'Regular',
+      initialOdometer: 10000,
+      color: '#87968D',
+      isActive: true,
+      syncStatus: 'synced',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const trailer: Vehicle = {
+      id: 'trl-escape',
+      name: 'Escape 17B',
+      year: 2020,
+      make: 'Escape',
+      model: '17B',
+      vehicleType: 'trailer',
+      trailerType: 'travel',
+      fuelType: 'Regular',
+      initialOdometer: 1000,
+      color: '#C96F43',
+      isActive: true,
+      syncStatus: 'synced',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const template = makeTemplateFromPreset('preset-escape-periodic-inspection', {
+      vehicleId: trailer.id,
+      intervalKm: 5000,
+    });
+    const trip1: Trip = {
+      id: 'trip-trl-1',
+      vehicleId: towTruck.id,
+      trailerId: trailer.id,
+      name: 'Rockies Loop',
+      category: 'towing',
+      status: 'completed',
+      startDate: '2026-04-01',
+      endDate: '2026-04-10',
+      distanceKm: 5200,
+      towing: true,
+      isOffRoad: false,
+      notes: '',
+      syncStatus: 'synced',
+      createdAt: '2026-04-10T00:00:00.000Z',
+      updatedAt: '2026-04-10T00:00:00.000Z',
+    };
+    const expenses: Expense[] = [];
+
+    // 1000 initial + 5200 towed = 6200 >= 1000 + 5000 -> overdue
+    const [overdueItem] = calculateChecklistDueItems(
+      [template],
+      [],
+      [trailer],
+      expenses,
+      [],
+      '2026-05-01',
+      [trip1],
+      [towTruck, trailer]
+    );
+    expect(overdueItem.dueState).toBe('overdue');
+    expect(overdueItem.nextDueOdometer).toBe(6000);
+    expect(overdueItem.kmRemaining).toBe(-200);
+
+    // Completing inspection at 6200 km resets the next 5000 km target to 11200 km
+    const completedRun: ChecklistRun = {
+      id: 'run-trl-1',
+      templateId: template.id,
+      vehicleId: trailer.id,
+      title: template.title,
+      status: 'completed',
+      startedDate: '2026-05-02',
+      completedDate: '2026-05-02',
+      odometer: 6200,
+      resultsJson: '[]',
+      notes: '',
+      completedBy: 'Alex',
+      syncStatus: 'synced',
+      createdAt: '2026-05-02T00:00:00.000Z',
+      updatedAt: '2026-05-02T00:00:00.000Z',
+    };
+    const [okItem] = calculateChecklistDueItems(
+      [template],
+      [completedRun],
+      [trailer],
+      expenses,
+      [],
+      '2026-05-15',
+      [trip1],
+      [towTruck, trailer]
+    );
+    expect(okItem.dueState).toBe('ok');
+    expect(okItem.nextDueOdometer).toBe(11200);
+    expect(okItem.kmRemaining).toBe(5000);
+
+    // After towing another 4300 km (effective 10500 km), remaining 700 km <= 1000 -> due_soon
+    const trip2: Trip = {
+      ...trip1,
+      id: 'trip-trl-2',
+      name: 'Coastal Tour',
+      startDate: '2026-05-20',
+      endDate: '2026-05-28',
+      distanceKm: 4300,
+    };
+    const [dueSoonItem] = calculateChecklistDueItems(
+      [template],
+      [completedRun],
+      [trailer],
+      expenses,
+      [],
+      '2026-06-01',
+      [trip1, trip2],
+      [towTruck, trailer]
+    );
+    expect(dueSoonItem.dueState).toBe('due_soon');
+    expect(dueSoonItem.kmRemaining).toBe(700);
   });
 });

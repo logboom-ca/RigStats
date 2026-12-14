@@ -201,7 +201,17 @@ export const ReceiptViewerModal: React.FC<ReceiptViewerModalProps> = ({
       )}
 
       {/* Viewer Surface */}
-      <div className="flex-1 overflow-auto p-4 bg-[#EBE7DF]/60 dark:bg-[#181A18]/80 flex items-center justify-center min-h-[300px]">
+      <div className="flex-1 overflow-auto p-4 bg-[#EBE7DF]/60 dark:bg-[#181A18]/80 flex flex-col items-center justify-center gap-3 min-h-[300px]">
+        {activeAttachment?.uploadError && (
+          <div
+            role="alert"
+            className="w-full max-w-2xl rounded-lg border border-[#C96F43] bg-[#C96F43]/10 px-3.5 py-2.5 text-xs text-[#C96F43]"
+          >
+            <span className="font-semibold">Not synced to cloud:</span>{' '}
+            {activeAttachment.uploadError} Delete and re-attach a supported file.
+          </div>
+        )}
+
         {loading && (
           <div className="flex flex-col items-center gap-2 text-xs text-[#555B55] dark:text-[#9FA6A0]">
             <Loader2 className="w-6 h-6 animate-spin text-[#C96F43]" />

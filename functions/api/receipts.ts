@@ -171,7 +171,7 @@ export const onRequestPost = withApiErrorHandling(
         {
           error: validation.isVideo
             ? 'Video attachment exceeds the 25 MB maximum limit.'
-            : 'Receipt or photo attachment exceeds the 10 MB maximum limit.',
+            : 'Receipt or photo attachment exceeds the 15 MB maximum limit.',
           code: 'FILE_TOO_LARGE',
           endpoint: ENDPOINT,
         },

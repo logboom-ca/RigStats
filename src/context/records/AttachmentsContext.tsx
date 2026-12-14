@@ -15,7 +15,7 @@ import {
   putPendingDeleteLocal,
 } from '../../services/localDb';
 import {
-  validateIssueMediaFile,
+  validateAttachmentFile,
   type Attachment,
   type AttachmentEntityType,
   type Expense,
@@ -89,12 +89,10 @@ export const AttachmentsProvider: React.FC<{ children: React.ReactNode }> = ({ c
       file: File,
       date?: string
     ): Promise<Attachment> => {
-      if (entityType === 'issue') {
-        const validationErr = validateIssueMediaFile(file);
-        if (validationErr) {
-          pushToast(validationErr, 'error');
-          throw new Error(validationErr);
-        }
+      const validationErr = validateAttachmentFile(file, entityType);
+      if (validationErr) {
+        pushToast(validationErr, 'error');
+        throw new Error(validationErr);
       }
       const { mode, profile, isOnline, isConnected } = bridge.getSession();
       const now = new Date().toISOString();

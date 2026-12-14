@@ -1227,4 +1227,173 @@ describe('POST /api/sync — Atomic Batch Sync Endpoint', () => {
     expect(hhADelBody.deltas.expenses.records).toHaveLength(0);
     expect(hhADelBody.deltas.expenses.deletedIds.sort()).toEqual(['exp-a1', 'exp-a2']);
   });
+
+  it('preserves TripWaypoint time, anchorExpenseId, and anchorPosition plus wheel positions across POST /api/sync without schema changes', async () => {
+    const pinHash = await sha256Hex('1234');
+    const { db, state } = createSyncMockD1([{ id: 'hh-a', name: 'Sweet Family Garage', pinHash }]);
+
+    const syncRes = await syncPost(
+      makeCtx(
+        makePostRequest(
+          {
+            changes: {
+              vehicles: [
+                {
+                  id: 'veh-a1',
+                  name: '2024 Tacoma',
+                  year: 2024,
+                  make: 'Toyota',
+                  model: 'Tacoma',
+                  fuelType: 'Regular',
+                  initialOdometer: 10000,
+                },
+                {
+                  id: 'trl-a1',
+                  name: 'Escape 17B',
+                  year: 2020,
+                  make: 'Escape',
+                  model: '17B',
+                  vehicleType: 'trailer',
+                  fuelType: 'Regular',
+                  initialOdometer: 1000,
+                },
+              ],
+              trips: [
+                {
+                  id: 'trip-h3',
+                  vehicleId: 'veh-a1',
+                  trailerId: 'trl-a1',
+                  name: 'Bow Valley Run',
+                  category: 'towing',
+                  status: 'completed',
+                  startDate: '2026-07-01',
+                  endDate: '2026-07-04',
+                  towing: true,
+                  waypointsJson: JSON.stringify([
+                    {
+                      id: 'wp-1',
+                      name: 'Lake Louise',
+                      date: '2026-07-01',
+                      time: '14:35',
+                      odometer: 10250,
+                      anchorExpenseId: 'exp-fuel-1',
+                      anchorPosition: 'after',
+                    },
+                    {
+                      id: 'wp-2',
+                      name: 'Field Invalid Anchor',
+                      date: '2026-07-02',
+                      time: '99:99',
+                      anchorExpenseId: 'bad',
+                      anchorPosition: 'middle',
+                    },
+                  ]),
+                },
+              ],
+              expenses: [
+                {
+                  id: 'exp-maint-pos',
+                  vehicleId: 'veh-a1',
+                  date: '2026-07-03',
+                  type: 'maintenance',
+                  subCategory: 'Brakes · Brake Pads',
+                  positions: ['RR', 'RL'],
+                  odometer: 10400,
+                  totalCost: 420,
+                  currency: 'CAD',
+                  vendor: 'Alpine Brakes',
+                  lineItems: [
+                    {
+                      id: 'li-1',
+                      label: 'Rear Ceramic Pads',
+                      amount: 260,
+                      subCategory: 'Brakes · Brake Pads',
+                      positions: ['RR', 'RL', 'BAD_TOKEN'],
+                    },
+                    {
+                      id: 'li-2',
+                      label: 'Shop Supplies',
+                      amount: 40,
+                      positions: [],
+                    },
+                  ],
+                },
+                {
+                  id: 'exp-trl-single',
+                  vehicleId: 'trl-a1',
+                  date: '2026-07-04',
+                  type: 'maintenance',
+                  subCategory: 'Brakes & Hubs · Assemblies (Left)',
+                  positions: ['FL'],
+                  odometer: 1500,
+                  totalCost: 310,
+                  currency: 'CAD',
+                  vendor: 'Trailer Depot',
+                },
+                {
+                  id: 'exp-legacy-atf',
+                  vehicleId: 'veh-a1',
+                  date: '2026-07-05',
+                  type: 'maintenance',
+                  subCategory: 'Powertrain & Engine · Fluid (ATF)',
+                  odometer: 10450,
+                  totalCost: 180,
+                  currency: 'CAD',
+                  vendor: 'Dealer',
+                },
+              ],
+            },
+          },
+          '1234'
+        ),
+        db
+      )
+    );
+
+    expect(syncRes.status).toBe(200);
+    const body = (await syncRes.json()) as {
+      deltas: {
+        trips: { records: Array<{ id: string; waypointsJson?: string }> };
+        expenses: {
+          records: Array<{
+            id: string;
+            subCategory?: string;
+            positions?: string[];
+            lineItems?: Array<{ id: string; positions?: string[] }>;
+          }>;
+        };
+      };
+    };
+
+    const syncedTrip = body.deltas.trips.records.find((t) => t.id === 'trip-h3');
+    expect(syncedTrip?.waypointsJson).toBeDefined();
+    const waypoints = JSON.parse(syncedTrip!.waypointsJson!) as Array<Record<string, unknown>>;
+    expect(waypoints[0]).toMatchObject({
+      id: 'wp-1',
+      time: '14:35',
+      anchorExpenseId: 'exp-fuel-1',
+      anchorPosition: 'after',
+    });
+    expect(waypoints[1].time).toBeUndefined();
+    expect(waypoints[1].anchorExpenseId).toBeUndefined();
+    expect(waypoints[1].anchorPosition).toBeUndefined();
+
+    const maintExp = body.deltas.expenses.records.find((e) => e.id === 'exp-maint-pos');
+    expect(maintExp?.subCategory).toBe('Brakes · Brake Pads (Rear: RL, RR)');
+    expect(maintExp?.positions).toEqual(['RL', 'RR']);
+    expect(maintExp?.lineItems?.[0].positions).toEqual(['RL', 'RR']);
+    expect(maintExp?.lineItems?.[1].positions).toBeUndefined();
+
+    // Preserves single-axle trailer formatting `(Left)` without rewriting to FL
+    const singleAxleExp = body.deltas.expenses.records.find((e) => e.id === 'exp-trl-single');
+    expect(singleAxleExp?.subCategory).toBe('Brakes & Hubs · Assemblies (Left)');
+    expect(singleAxleExp?.positions).toEqual(['FL']);
+    expect(state.expenses.get('exp-trl-single')?.sub_category).toBe(
+      'Brakes & Hubs · Assemblies (Left)'
+    );
+
+    // Non-position parenthetical tags like (ATF) do not fabricate wheel positions
+    const legacyAtfExp = body.deltas.expenses.records.find((e) => e.id === 'exp-legacy-atf');
+    expect(legacyAtfExp?.positions).toBeUndefined();
+  });
 });

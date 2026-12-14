@@ -6,10 +6,11 @@ import {
   withApiErrorHandling,
 } from './_auth';
 import {
-  GEMINI_RECEIPT_MODEL,
+  GEMINI_SCAN_TIMEOUT_MS,
   normalizeAndValidateScannedReceipt,
   RECEIPT_EXTRACTION_PROMPT,
   RECEIPT_REST_RESPONSE_SCHEMA,
+  resolveGeminiReceiptModel,
 } from './_receiptScan';
 import type { PagesContext } from './_types';
 
@@ -114,7 +115,10 @@ export const onRequestPost = withApiErrorHandling(
 
     const base64Data = arrayBufferToBase64(await file.arrayBuffer());
 
-    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_RECEIPT_MODEL}:generateContent`;
+    const modelId = resolveGeminiReceiptModel(context.env?.GEMINI_MODEL);
+    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      modelId
+    )}:generateContent`;
 
     const geminiPayload = {
       contents: [
@@ -138,6 +142,8 @@ export const onRequestPost = withApiErrorHandling(
       },
     };
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), GEMINI_SCAN_TIMEOUT_MS);
     let upstream: Response;
     try {
       upstream = await fetch(geminiEndpoint, {
@@ -145,11 +151,23 @@ export const onRequestPost = withApiErrorHandling(
         headers: {
           'Content-Type': 'application/json',
           'x-goog-api-key': apiKey,
-          'User-Agent': 'aistudio-build',
         },
+        signal: controller.signal,
         body: JSON.stringify(geminiPayload),
       });
     } catch (err) {
+      const timedOut =
+        controller.signal.aborted || (err instanceof Error && err.name === 'AbortError');
+      if (timedOut) {
+        return jsonResponse(
+          {
+            error: 'Gemini receipt scan timed out after 20 seconds. Please try again.',
+            code: 'UPSTREAM_TIMEOUT',
+            endpoint: ENDPOINT,
+          },
+          504
+        );
+      }
       return jsonResponse(
         {
           error:
@@ -161,6 +179,8 @@ export const onRequestPost = withApiErrorHandling(
         },
         502
       );
+    } finally {
+      clearTimeout(timeoutId);
     }
 
     if (!upstream.ok) {

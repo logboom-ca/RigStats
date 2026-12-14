@@ -414,7 +414,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const handleUploadDoc = async (vehicleId: string, files: FileList | null) => {
     if (!files || files.length === 0) return;
     for (const file of Array.from(files)) {
-      await uploadAttachment('vehicle', vehicleId, file);
+      try {
+        await uploadAttachment('vehicle', vehicleId, file);
+      } catch {
+        // uploadAttachment already surfaced the validation error toast
+      }
     }
   };
 

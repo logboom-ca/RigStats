@@ -384,6 +384,7 @@ export function applyExpenseBulkEditPatch(
     delete next.nextDueDate;
     delete next.warrantyExpires;
     delete next.maintenancePlanIds;
+    delete next.positions;
 
     if (patch.fuelGrade !== undefined) {
       next.fuelGrade = patch.fuelGrade;
@@ -426,6 +427,7 @@ export function applyExpenseBulkEditPatch(
       delete next.nextDueOdometer;
       delete next.warrantyExpires;
       delete next.maintenancePlanIds;
+      delete next.positions;
     }
   }
 
@@ -524,6 +526,7 @@ export function applyExpenseRowPatch(
     delete next.nextDueDate;
     delete next.warrantyExpires;
     delete next.maintenancePlanIds;
+    delete next.positions;
 
     if ('litres' in patch) {
       if (typeof patch.litres === 'number' && Number.isFinite(patch.litres) && patch.litres > 0) {
@@ -584,6 +587,7 @@ export function applyExpenseRowPatch(
       delete next.nextDueOdometer;
       delete next.warrantyExpires;
       delete next.maintenancePlanIds;
+      delete next.positions;
     }
   }
 

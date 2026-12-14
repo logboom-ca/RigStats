@@ -1,27 +1,37 @@
 import { describe, expect, it, vi } from 'vitest';
-import type {
-  Attachment,
-  ChecklistRun,
-  ChecklistTemplate,
-  Expense,
-  MaintenancePlanItem,
-  PartInventoryItem,
-  PendingAttachmentBlob,
-  PendingDelete,
-  PendingReceiptBlob,
-  SyncConflict,
-  TireEvent,
-  TireSet,
-  Trip,
-  Vehicle,
-  VehicleIssue,
-  WearItem,
+import {
+  MAX_ISSUE_VIDEO_BYTES,
+  MAX_PHOTO_PDF_BYTES,
+  validateAttachmentFile,
+  type Attachment,
+  type ChecklistRun,
+  type ChecklistTemplate,
+  type Expense,
+  type MaintenancePlanItem,
+  type PartInventoryItem,
+  type PendingAttachmentBlob,
+  type PendingDelete,
+  type PendingReceiptBlob,
+  type SyncConflict,
+  type TireEvent,
+  type TireSet,
+  type Trip,
+  type Vehicle,
+  type VehicleIssue,
+  type WearItem,
 } from '../types';
+import { deriveSyncBadgeState } from '../components/SyncStatusBadge';
+import { sanitizeExpenseDraft } from '../context/records/ExpensesContext';
+import {
+  hasNonDeferredConflict,
+  shouldClearHouseholdCacheOnConfigure,
+} from '../context/SyncContext';
 import { ApiError, formatApiErrorMessage } from './apiClient';
 import { CURRENT_SYNC_SCHEMA_VERSION, type SyncWatermark } from './localDb';
 import {
   computeNextWatermark,
   executeSyncCycle,
+  loadHydratedLocalSnapshot,
   resolveSyncConflictRecord,
   resolveSyncPullMode,
   type SyncApiDeps,
@@ -206,10 +216,16 @@ function createInMemoryLocalDeps(seed?: Partial<InMemoryLocalState>): {
     },
 
     getAllReceiptBlobsLocal: async () => Array.from(state.receiptBlobs.values()),
+    putReceiptBlobLocal: async (blob) => {
+      state.receiptBlobs.set(blob.expenseId, blob);
+    },
     deleteReceiptBlobLocal: async (expenseId) => {
       state.receiptBlobs.delete(expenseId);
     },
     getAllPendingAttachmentBlobsLocal: async () => Array.from(state.pendingAttachmentBlobs.values()),
+    putPendingAttachmentBlobLocal: async (blob) => {
+      state.pendingAttachmentBlobs.set(blob.attachmentId, blob);
+    },
     deletePendingAttachmentBlobLocal: async (attachmentId) => {
       state.pendingAttachmentBlobs.delete(attachmentId);
     },
@@ -1156,6 +1172,355 @@ describe('syncEngine — consolidated POST /api/sync batch flow', () => {
     expect(state.expenses.get('exp-fb')?.syncStatus).toBe('synced');
     expect(result.hadLocalChanges).toBe(true);
     expect(result.conflicts).toEqual([]);
+  });
+
+  it('quarantines 400, 413, and 415 attachment/receipt upload rejections so delta pulls and subsequent valid uploads succeed', async () => {
+    const syncedExp = makeExpense({ id: 'exp-1', syncStatus: 'synced', version: 2 });
+    const makeAtt = (id: string, entityType: Attachment['entityType'], entityId: string, fileName: string, mimeType: string): Attachment => ({
+      id,
+      householdId: 'hh-1',
+      entityType,
+      entityId,
+      r2Key: '',
+      fileName,
+      mimeType,
+      createdAt: '2026-06-01T10:00:00.000Z',
+      syncStatus: 'pending',
+      hasLocalBlob: true,
+    });
+    const makePendingBlob = (
+      attachmentId: string,
+      entityType: Attachment['entityType'],
+      entityId: string,
+      fileName: string,
+      mimeType: string
+    ): PendingAttachmentBlob => ({
+      attachmentId,
+      entityType,
+      entityId,
+      blob: new Blob([new Uint8Array([1, 2, 3])], { type: mimeType }),
+      mimeType,
+      fileName,
+      date: '2026-06-01',
+      createdAt: '2026-06-01T10:00:00.000Z',
+    });
+
+    const attachments = new Map<string, Attachment>([
+      ['att-400', makeAtt('att-400', 'expense', 'exp-1', 'corrupt.jpg', 'image/jpeg')],
+      ['att-413', makeAtt('att-413', 'vehicle', 'v-1', 'oversize.pdf', 'application/pdf')],
+      ['att-415', makeAtt('att-415', 'issue', 'iss-1', 'bad.svg', 'image/svg+xml')],
+      ['att-good', makeAtt('att-good', 'expense', 'exp-1', 'valid.jpg', 'image/jpeg')],
+    ]);
+    const pendingAttachmentBlobs = new Map<string, PendingAttachmentBlob>([
+      ['att-400', makePendingBlob('att-400', 'expense', 'exp-1', 'corrupt.jpg', 'image/jpeg')],
+      ['att-413', makePendingBlob('att-413', 'vehicle', 'v-1', 'oversize.pdf', 'application/pdf')],
+      ['att-415', makePendingBlob('att-415', 'issue', 'iss-1', 'bad.svg', 'image/svg+xml')],
+      ['att-good', makePendingBlob('att-good', 'expense', 'exp-1', 'valid.jpg', 'image/jpeg')],
+    ]);
+    const receiptBlobs = new Map<string, PendingReceiptBlob>([
+      [
+        'exp-1',
+        {
+          expenseId: 'exp-1',
+          blob: new Blob([new Uint8Array([4, 5, 6])], { type: 'image/png' }),
+          mimeType: 'image/png',
+          fileName: 'legacy-bad.png',
+          year: '2026',
+          createdAt: '2026-06-01T09:00:00.000Z',
+        },
+      ],
+    ]);
+
+    const { state, local } = createInMemoryLocalDeps({
+      expenses: new Map([[syncedExp.id, syncedExp]]),
+      attachments,
+      pendingAttachmentBlobs,
+      receiptBlobs,
+    });
+
+    const pulledVehicle = makeVehicle({ id: 'v-pulled', name: 'Pulled Camper' });
+    const api = createMockApiDeps({
+      uploadAttachmentRemote: vi.fn(
+        async (
+          _pin: string,
+          _entityType: Attachment['entityType'],
+          _entityId: string,
+          _blob: Blob,
+          fileName: string,
+          _date?: string,
+          id?: string,
+        ) => {
+          if (fileName === 'corrupt.jpg') throw new ApiError('Corrupt file header.', 400);
+          if (fileName === 'oversize.pdf') throw new ApiError('File exceeds 15 MB limit.', 413);
+          if (fileName === 'bad.svg') throw new ApiError('Unsupported MIME type.', 415);
+          return {
+            id: id || 'att-good',
+            householdId: 'hh-1',
+            entityType: 'expense',
+            entityId: 'exp-1',
+            r2Key: 'hh-1/expenses/2026/att-good.jpg',
+            fileName: 'valid.jpg',
+            mimeType: 'image/jpeg',
+            createdAt: '2026-06-01T10:00:00.000Z',
+            syncStatus: 'synced',
+          } satisfies Attachment;
+        },
+      ),
+      uploadReceiptRemote: vi.fn(async () => {
+        throw new ApiError('Unsupported legacy receipt format.', 415);
+      }),
+      syncBatchRemote: vi.fn(async () => ({
+        synced: {
+          vehicles: [],
+          trips: [],
+          expenses: [],
+          tireSets: [],
+          tireEvents: [],
+          maintenancePlans: [],
+          vehicleIssues: [],
+          checklistTemplates: [],
+          checklistRuns: [],
+          wearItems: [],
+          partsInventory: [],
+        },
+        updatedVersions: {
+          vehicles: {},
+          trips: {},
+          expenses: {},
+          tireSets: {},
+          tireEvents: {},
+          maintenancePlans: {},
+          vehicleIssues: {},
+          checklistTemplates: {},
+          checklistRuns: {},
+          wearItems: {},
+          partsInventory: {},
+        },
+        conflicts: [],
+        deleted: {
+          vehicles: [],
+          trips: [],
+          expenses: [],
+          tireSets: [],
+          tireEvents: [],
+          maintenancePlans: [],
+          vehicleIssues: [],
+          checklistTemplates: [],
+          checklistRuns: [],
+          wearItems: [],
+          partsInventory: [],
+          attachments: [],
+        },
+        deltas: {
+          vehicles: { records: [pulledVehicle], deletedIds: [] },
+          trips: { records: [], deletedIds: [] },
+          expenses: { records: [], deletedIds: [] },
+          tireSets: { records: [], deletedIds: [] },
+          tireEvents: { records: [], deletedIds: [] },
+          maintenancePlans: { records: [], deletedIds: [] },
+          vehicleIssues: { records: [], deletedIds: [] },
+          checklistTemplates: { records: [], deletedIds: [] },
+          checklistRuns: { records: [], deletedIds: [] },
+          wearItems: { records: [], deletedIds: [] },
+          partsInventory: { records: [], deletedIds: [] },
+          attachments: { records: [], deletedIds: [] },
+        },
+        serverTimestamp: '2026-07-10T12:00:00.000Z',
+      })),
+    });
+
+    const cycleNow = '2026-07-10T12:00:00.000Z';
+    const result = await executeSyncCycle({}, { api, local, now: () => cycleNow });
+
+    expect(result.rejectedAttachments).toHaveLength(4);
+    expect(result.rejectedAttachments.map((r) => r.status)).toEqual([400, 413, 415, 415]);
+    // Valid attachment uploaded and delta pull + watermark still succeeded
+    expect(state.pendingAttachmentBlobs.has('att-good')).toBe(false);
+    expect(state.attachments.get('att-good')?.syncStatus).toBe('synced');
+    expect(state.vehicles.get('v-pulled')?.name).toBe('Pulled Camper');
+    expect(state.watermarks.get('hh-1')).toBeDefined();
+
+    // Quarantined blobs stay preserved locally with quarantine metadata, excluded from pendingCount
+    expect(state.pendingAttachmentBlobs.get('att-400')?.quarantinedAt).toBe(cycleNow);
+    expect(state.pendingAttachmentBlobs.get('att-413')?.uploadErrorStatus).toBe(413);
+    expect(state.receiptBlobs.get('exp-1')?.quarantinedAt).toBe(cycleNow);
+
+    const att413 = result.snapshot?.attachments.find((a) => a.id === 'att-413');
+    expect(att413?.hasLocalBlob).toBe(true);
+    expect(att413?.uploadError).toContain('15 MB');
+    expect(result.snapshot?.pendingCount).toBe(0);
+
+    const freshSnapshot = await loadHydratedLocalSnapshot(local);
+    expect(freshSnapshot.pendingCount).toBe(0);
+
+    // Next sync cycle skips already-quarantined blobs instead of re-uploading them
+    vi.clearAllMocks();
+    const secondResult = await executeSyncCycle({}, { api, local, now: () => cycleNow });
+    expect(api.uploadAttachmentRemote).not.toHaveBeenCalled();
+    expect(api.uploadReceiptRemote).not.toHaveBeenCalled();
+    expect(secondResult.rejectedAttachments).toEqual([]);
+  });
+
+  it('rethrows transient 401 and 500 attachment upload errors instead of quarantining them', async () => {
+    const att: Attachment = {
+      id: 'att-auth',
+      householdId: 'hh-1',
+      entityType: 'expense',
+      entityId: 'exp-1',
+      r2Key: '',
+      fileName: 'receipt.jpg',
+      mimeType: 'image/jpeg',
+      createdAt: '2026-06-01T10:00:00.000Z',
+      syncStatus: 'pending',
+      hasLocalBlob: true,
+    };
+    const blob: PendingAttachmentBlob = {
+      attachmentId: 'att-auth',
+      entityType: 'expense',
+      entityId: 'exp-1',
+      blob: new Blob([new Uint8Array([1, 2])], { type: 'image/jpeg' }),
+      mimeType: 'image/jpeg',
+      fileName: 'receipt.jpg',
+      date: '2026-06-01',
+      createdAt: '2026-06-01T10:00:00.000Z',
+    };
+
+    const { state, local } = createInMemoryLocalDeps({
+      attachments: new Map([[att.id, att]]),
+      pendingAttachmentBlobs: new Map([[blob.attachmentId, blob]]),
+    });
+
+    const api401 = createMockApiDeps({
+      uploadAttachmentRemote: vi.fn(async () => {
+        throw new ApiError('Session expired', 401);
+      }),
+    });
+    await expect(executeSyncCycle({}, { api: api401, local })).rejects.toMatchObject({ status: 401 });
+    expect(state.pendingAttachmentBlobs.get('att-auth')?.quarantinedAt).toBeUndefined();
+
+    const api500 = createMockApiDeps({
+      uploadAttachmentRemote: vi.fn(async () => {
+        throw new ApiError('Upstream R2 failure', 500);
+      }),
+    });
+    await expect(executeSyncCycle({}, { api: api500, local })).rejects.toMatchObject({ status: 500 });
+    expect(state.pendingAttachmentBlobs.get('att-auth')?.quarantinedAt).toBeUndefined();
+  });
+
+  it('covers same-PIN re-auth preservation, conflict deferral matching, sync badge error states, attachment validation, and wheel position sanitization', () => {
+    // C2: Preserve offline IndexedDB on same-PIN re-authentication
+    expect(shouldClearHouseholdCacheOnConfigure('hh-sweet-family', 'hh-sweet-family')).toBe(false);
+    expect(shouldClearHouseholdCacheOnConfigure('', 'hh-sweet-family')).toBe(false);
+    expect(shouldClearHouseholdCacheOnConfigure(null, 'hh-sweet-family')).toBe(false);
+    expect(shouldClearHouseholdCacheOnConfigure('hh-sweet-family', 'hh-other')).toBe(true);
+
+    // H7: Deferrable conflict matching & visible sync error/401 badge states
+    const conflictV2: SyncConflict = {
+      id: 'exp-1',
+      entityType: 'expense',
+      localVersion: 1,
+      serverVersion: 2,
+      localRecord: {},
+      serverRecord: {},
+    };
+    const deferred = new Map<string, number>([['expense:exp-1', 2]]);
+    expect(hasNonDeferredConflict([conflictV2], deferred)).toBe(false);
+    expect(hasNonDeferredConflict([{ ...conflictV2, serverVersion: 3 }], deferred)).toBe(true);
+
+    const authBadge = deriveSyncBadgeState({
+      isOnline: true,
+      isSyncing: false,
+      pendingCount: 0,
+      syncError: 'Authentication required.',
+      syncAuthRequired: true,
+      householdName: 'Sweet Family Garage',
+    });
+    expect(authBadge.kind).toBe('auth_required');
+    expect(authBadge.statusLabel).toBe('Re-enter PIN');
+    expect(authBadge.mobileDotTone).toBe('bg-red-500');
+
+    const errorBadge = deriveSyncBadgeState({
+      isOnline: true,
+      isSyncing: false,
+      pendingCount: 0,
+      syncError: 'Network timeout',
+      syncAuthRequired: false,
+    });
+    expect(errorBadge.kind).toBe('error');
+    expect(errorBadge.statusLabel).toBe('Sync Error');
+    expect(errorBadge.mobileDotTone).toBe('bg-red-500');
+
+    // C3: Unified 15 MB photo/PDF & 25 MB issue video attachment validation across all entity types
+    const makeSizedFile = (name: string, type: string, size: number): File => {
+      const f = new File([new Uint8Array(Math.min(size, 16))], name, { type });
+      Object.defineProperty(f, 'size', { value: size });
+      return f;
+    };
+    const okJpg = makeSizedFile('receipt.jpg', 'image/jpeg', 1024);
+    const tooBigPdf = makeSizedFile('manual.pdf', 'application/pdf', MAX_PHOTO_PDF_BYTES + 1);
+    const clip18Mb = makeSizedFile('rattle.mp4', 'video/mp4', 18 * 1024 * 1024);
+    const clip26Mb = makeSizedFile('long.mp4', 'video/mp4', MAX_ISSUE_VIDEO_BYTES + 1);
+    const badSvg = makeSizedFile('icon.svg', 'image/svg+xml', 512);
+    const emptyFile = makeSizedFile('empty.jpg', 'image/jpeg', 0);
+
+    for (const entityType of ['expense', 'vehicle', 'trip', 'tire_set', 'checklist_run'] as const) {
+      expect(validateAttachmentFile(okJpg, entityType)).toBeNull();
+      expect(validateAttachmentFile(tooBigPdf, entityType)).toContain('15 MB');
+      expect(validateAttachmentFile(clip18Mb, entityType)).toContain('only supported on Vehicle Issues');
+      expect(validateAttachmentFile(badSvg, entityType)).toContain('not a supported file type');
+      expect(validateAttachmentFile(emptyFile, entityType)).toContain('empty');
+    }
+    expect(validateAttachmentFile(clip18Mb, 'issue')).toBeNull();
+    expect(validateAttachmentFile(clip26Mb, 'issue')).toContain('25 MB');
+
+    // H3: sanitizeExpenseDraft preserves wheel positions on maintenance records & strips on non-maintenance
+    const cleanMaint = sanitizeExpenseDraft({
+      vehicleId: 'v-1',
+      date: '2026-07-01',
+      type: 'maintenance',
+      subCategory: 'Brakes · Brake Pads',
+      positions: ['RR', 'FL'],
+      odometer: 45000,
+      totalCost: 300,
+      currency: 'CAD',
+      vendor: 'Garage',
+      notes: '',
+      submittedBy: 'Alex',
+      lineItems: [
+        {
+          id: 'li-1',
+          label: 'Brake Pads',
+          amount: 200,
+          positions: ['FR', 'FL'],
+        },
+        {
+          id: 'li-2',
+          label: 'Labour',
+          amount: 100,
+          positions: [],
+        },
+      ],
+    });
+    expect(cleanMaint.positions).toEqual(['FL', 'RR']);
+    expect(cleanMaint.lineItems?.[0].positions).toEqual(['FL', 'FR']);
+    expect(cleanMaint.lineItems?.[1].positions).toBeUndefined();
+
+    const cleanOperating = sanitizeExpenseDraft({
+      vehicleId: 'v-1',
+      date: '2026-07-01',
+      type: 'operating',
+      subCategory: 'Parking/Tolls',
+      positions: ['FL'],
+      odometer: 45000,
+      totalCost: 20,
+      currency: 'CAD',
+      vendor: 'City',
+      notes: '',
+      submittedBy: 'Alex',
+      lineItems: [{ id: 'li-op', label: 'Pass', amount: 20, positions: ['FL'] }],
+    });
+    expect(cleanOperating.positions).toBeUndefined();
+    expect(cleanOperating.lineItems?.[0].positions).toBeUndefined();
   });
 });
 

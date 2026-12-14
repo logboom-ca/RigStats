@@ -10,7 +10,7 @@ import {
   templateAppliesToVehicle,
 } from '../data/checklists';
 import type { ChecklistTemplate, Vehicle } from '../types';
-import { getLatestOdometer } from '../utils/calculations';
+import { getEffectiveAssetOdometer } from '../domain/trips';
 import { ChecklistHistoryList } from '../features/checklists/ChecklistHistoryList';
 import {
   ChecklistRunner,
@@ -48,6 +48,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
   const { vehicles, activeVehicleId } = useFleet();
   const {
     expenses,
+    trips,
     tireEvents,
     vehicleIssues,
     checklistTemplates,
@@ -135,9 +136,12 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
         checklistRuns,
         scopedVehicles,
         expenses,
-        tireEvents
+        tireEvents,
+        undefined,
+        trips,
+        vehicles
       ),
-    [checklistTemplates, checklistRuns, scopedVehicles, expenses, tireEvents]
+    [checklistTemplates, checklistRuns, scopedVehicles, expenses, tireEvents, trips, vehicles]
   );
 
   const scopedRuns = useMemo(() => {
@@ -196,10 +200,13 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
         setActiveRunId(existingActive.id);
         return;
       }
-      const isTrailer = vehicle.vehicleType === 'trailer';
-      const latestOdo = isTrailer
-        ? undefined
-        : getLatestOdometer(expenses, vehicle.id, vehicle.initialOdometer, tireEvents);
+      const latestOdo = getEffectiveAssetOdometer(
+        vehicle,
+        trips,
+        expenses,
+        vehicles,
+        tireEvents
+      );
       const initialResults = buildInitialResultsFromTemplate(template);
       const newRunId = await addChecklistRun({
         templateId: template.id,
@@ -207,7 +214,7 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
         title: template.title,
         status: 'in_progress',
         startedDate: todayIso(),
-        ...(latestOdo !== undefined && latestOdo > 0 ? { odometer: latestOdo } : {}),
+        ...(latestOdo > 0 ? { odometer: latestOdo } : {}),
         resultsJson: serializeChecklistResults(initialResults),
         notes: '',
         completedBy: driverDisplayName || 'Driver',
@@ -215,7 +222,16 @@ export const ChecklistsView: React.FC<ChecklistsViewProps> = ({
       setActiveRunId(newRunId);
       pushToast(`Started "${template.title}" for ${vehicle.name}.`, 'info');
     },
-    [addChecklistRun, checklistRuns, driverDisplayName, expenses, pushToast, tireEvents]
+    [
+      addChecklistRun,
+      checklistRuns,
+      driverDisplayName,
+      expenses,
+      pushToast,
+      tireEvents,
+      trips,
+      vehicles,
+    ]
   );
 
   // Handle external deep-link navigation from Dashboard or Vehicle Report

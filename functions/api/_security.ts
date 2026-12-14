@@ -13,7 +13,7 @@ export const PBKDF2_HASH_BYTES = 32;
 export const SESSION_COOKIE_NAME = 'rigstats_session';
 export const SESSION_MAX_AGE_SECONDS = 2_592_000; // 30 days
 
-export const MAX_RECEIPT_BYTES = 10 * 1024 * 1024; // 10 MB for R2 photos & PDFs
+export const MAX_RECEIPT_BYTES = 15 * 1024 * 1024; // 15 MB for R2 photos & PDFs
 export const MAX_SCAN_BYTES = 8 * 1024 * 1024; // 8 MB for Gemini receipt scanning
 export const MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB for Vehicle Issue snag video clips
 
@@ -223,8 +223,12 @@ export function resolveSessionSecret(configuredSecret?: string | null): string {
   }
   if (!loggedFallbackSecretWarning) {
     loggedFallbackSecretWarning = true;
+    const reason =
+      trimmed.length === 0
+        ? 'SESSION_SECRET is not configured'
+        : 'SESSION_SECRET is shorter than 16 characters';
     console.warn(
-      '[RigStats Security] SESSION_SECRET is not configured — using an ephemeral per-isolate signing key. Set SESSION_SECRET in Cloudflare Pages Environment Variables for persistent sessions across worker restarts.'
+      `[RigStats Security] ${reason} — using an ephemeral per-isolate signing key (worker restarts will invalidate active sessions). Configure a 32+ byte secret via \`wrangler pages secret put SESSION_SECRET\`.`
     );
   }
   return ephemeralFallbackSecret;

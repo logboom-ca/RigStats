@@ -7,9 +7,11 @@ import {
   type ChecklistTemplate,
   type Expense,
   type TireEvent,
+  type Trip,
   type Vehicle,
 } from '../types';
-import { addMonthsToIsoDate, getLatestOdometer } from '../domain/shared';
+import { addMonthsToIsoDate } from '../domain/shared';
+import { getEffectiveAssetOdometer } from '../domain/trips';
 import { isReminderSnoozed } from '../domain/maintenance';
 
 export function parseChecklistResults(resultsJson?: string | null): ChecklistRunItemResult[] {
@@ -118,14 +120,20 @@ export function calculateChecklistDueItems(
   vehicles: Vehicle[],
   expenses: Expense[],
   tireEvents: TireEvent[],
-  referenceDateIso: string = new Date().toISOString().slice(0, 10)
+  referenceDateIso: string = new Date().toISOString().slice(0, 10),
+  trips: Trip[] = [],
+  allVehicles?: Vehicle[]
 ): ChecklistDueItem[] {
   const refYear = Number(referenceDateIso.slice(0, 4)) || new Date().getFullYear();
   const refMonth = Number(referenceDateIso.slice(5, 7)) || new Date().getMonth() + 1;
 
+  const fleetForCalc = allVehicles && allVehicles.length > 0 ? allVehicles : vehicles;
   const odoByVehicle = new Map<string, number>();
   for (const v of vehicles) {
-    odoByVehicle.set(v.id, getLatestOdometer(expenses, v.id, v.initialOdometer, tireEvents));
+    odoByVehicle.set(
+      v.id,
+      getEffectiveAssetOdometer(v, trips, expenses, fleetForCalc, tireEvents)
+    );
   }
 
   const out: ChecklistDueItem[] = [];
@@ -160,8 +168,7 @@ export function calculateChecklistDueItems(
         typeof template.intervalMonths === 'number' && template.intervalMonths >= 1;
       const hasIntervalKm =
         typeof template.intervalKm === 'number' &&
-        template.intervalKm >= 100 &&
-        vehicle.vehicleType !== 'trailer';
+        template.intervalKm >= 100;
 
       const templateSnoozed = isReminderSnoozed(template.snoozedUntil, referenceDateIso);
 

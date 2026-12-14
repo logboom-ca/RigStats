@@ -40,6 +40,7 @@ interface TripRow {
 const VALID_CATEGORIES = new Set(['road_trip', 'business', 'towing', 'personal']);
 const VALID_STATUSES = new Set(['planned', 'active', 'completed']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 function sanitizeWaypointsJson(raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === '') return null;
@@ -72,6 +73,12 @@ function sanitizeWaypointsJson(raw: unknown): string | null {
       obj.odometer !== undefined && obj.odometer !== null && obj.odometer !== ''
         ? Number(obj.odometer)
         : NaN;
+    const rawTime = typeof obj.time === 'string' ? obj.time.trim() : '';
+    const hasTime = TIME_RE.test(rawTime);
+    const rawAnchorId = typeof obj.anchorExpenseId === 'string' ? obj.anchorExpenseId.trim() : '';
+    const rawAnchorPos = obj.anchorPosition;
+    const hasAnchor =
+      isValidId(rawAnchorId) && (rawAnchorPos === 'before' || rawAnchorPos === 'after');
     return {
       id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 64) : `wp-${idx + 1}`,
       name: String(obj.name || `Stop ${idx + 1}`).trim().slice(0, 120),
@@ -79,9 +86,16 @@ function sanitizeWaypointsJson(raw: unknown): string | null {
       ...(typeof obj.date === 'string' && ISO_DATE_RE.test(obj.date.trim())
         ? { date: obj.date.trim() }
         : {}),
+      ...(hasTime ? { time: rawTime } : {}),
       ...(Number.isFinite(odo) && odo >= 0 ? { odometer: Math.round(odo) } : {}),
       ...(typeof obj.notes === 'string' && obj.notes.trim()
         ? { notes: obj.notes.trim().slice(0, 200) }
+        : {}),
+      ...(hasAnchor
+        ? {
+            anchorExpenseId: rawAnchorId,
+            anchorPosition: rawAnchorPos as 'before' | 'after',
+          }
         : {}),
     };
   });

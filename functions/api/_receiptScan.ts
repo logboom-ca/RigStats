@@ -1,6 +1,15 @@
 export const US_GALLON_TO_LITRES_SCAN = 3.78541;
 
-export const GEMINI_RECEIPT_MODEL = 'gemini-4-hydrogen';
+export const GEMINI_RECEIPT_MODEL = 'gemini-2.5-flash';
+export const GEMINI_SCAN_TIMEOUT_MS = 20_000;
+
+export function resolveGeminiReceiptModel(configuredModel?: string | null): string {
+  const trimmed = typeof configuredModel === 'string' ? configuredModel.trim() : '';
+  if (/^[a-zA-Z0-9._-]{3,80}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return GEMINI_RECEIPT_MODEL;
+}
 
 export const RECEIPT_EXTRACTION_PROMPT = `You are a strict vehicle expense receipt and dealership service invoice parser for RigStats.
 Analyze the attached receipt photo or PDF document (fuel receipt, mechanic/dealership work order, tire shop invoice, insurance renewal, registration, parking/toll receipt, or parts invoice) and extract structured JSON fields.

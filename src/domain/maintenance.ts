@@ -19,10 +19,10 @@ import {
   compareTireEventsAsc,
   daysBetweenIsoDates,
   formatNumber,
-  getLatestOdometer,
   parseUtcDateMs,
 } from './shared';
 import { calculateTireAgeStatus, calculateTireSetStats } from './tires';
+import { getEffectiveAssetOdometer } from './trips';
 import {
   calculateWearItemProjection,
   formatWearValue,
@@ -256,9 +256,19 @@ export function calculateVehicleMaintenancePlanStatuses(
   expenses: Expense[],
   tireEvents: TireEvent[] = [],
   todayIso: string = new Date().toISOString().slice(0, 10),
-  excludedFallbackByPlanId?: Record<string, string[]>
+  excludedFallbackByPlanId?: Record<string, string[]>,
+  options?: { trips?: Trip[]; vehicles?: Vehicle[]; effectiveOdometer?: number }
 ): MaintenancePlanItemStatus[] {
-  const latestOdo = getLatestOdometer(expenses, vehicle.id, vehicle.initialOdometer, tireEvents);
+  const latestOdo =
+    typeof options?.effectiveOdometer === 'number' && Number.isFinite(options.effectiveOdometer)
+      ? Math.max(0, Math.round(options.effectiveOdometer))
+      : getEffectiveAssetOdometer(
+          vehicle,
+          options?.trips ?? [],
+          expenses,
+          options?.vehicles ?? [],
+          tireEvents
+        );
   const kmPerDay = estimateVehicleKmPerDay(vehicle, expenses, tireEvents);
 
   const vehicleMaintExpenses = expenses
@@ -580,8 +590,11 @@ export function calculateUpcomingMaintenanceAlerts(
   maintenancePlans: MaintenancePlanItem[] = [],
   wearItems: WearItem[] = [],
   trips: Trip[] = [],
-  options?: { includeSnoozed?: boolean }
+  options?: { includeSnoozed?: boolean; allVehicles?: Vehicle[] }
 ): MaintenanceAlertItem[] {
+  const fleetVehiclesForCalc =
+    options?.allVehicles && options.allVehicles.length > 0 ? options.allVehicles : vehicles;
+
   const scopedVehicles = vehicles.filter((v) => {
     if (v.isActive === false) return false;
     if (vehicleScope !== 'all' && vehicleScope !== 'compare') {
@@ -594,9 +607,13 @@ export function calculateUpcomingMaintenanceAlerts(
 
   for (const vehicle of scopedVehicles) {
     const isTrailer = vehicle.vehicleType === 'trailer';
-    const latestOdo = isTrailer
-      ? 0
-      : getLatestOdometer(expenses, vehicle.id, vehicle.initialOdometer, tireEvents);
+    const latestOdo = getEffectiveAssetOdometer(
+      vehicle,
+      trips,
+      expenses,
+      fleetVehiclesForCalc,
+      tireEvents
+    );
     const vehicleMaint = expenses
       .filter((e) => e.vehicleId === vehicle.id && e.type === 'maintenance')
       .sort(compareExpensesAsc);
@@ -648,6 +665,7 @@ export function calculateUpcomingMaintenanceAlerts(
           vehicleId: vehicle.id,
           vehicleName: vehicle.name,
           vehicleColor: vehicle.color,
+          isTrailer,
           source: 'service',
           title: exp.subCategory || 'Maintenance Service',
           subtitle: exp.vendor || exp.notes || undefined,
@@ -677,6 +695,7 @@ export function calculateUpcomingMaintenanceAlerts(
             vehicleId: vehicle.id,
             vehicleName: vehicle.name,
             vehicleColor: vehicle.color,
+            isTrailer,
             source: 'warranty',
             title: `${exp.subCategory || 'Service'} Warranty`,
             subtitle: exp.vendor || exp.notes || undefined,
@@ -701,7 +720,7 @@ export function calculateUpcomingMaintenanceAlerts(
         latestOdo,
         expenses,
         maintenancePlans,
-        isTrailer ? { trailer: vehicle, trips, vehicles } : undefined
+        isTrailer ? { trailer: vehicle, trips, vehicles: fleetVehiclesForCalc } : undefined
       );
       if (
         stats.rotationDueInKm !== null &&
@@ -888,7 +907,9 @@ export function calculateUpcomingMaintenanceAlerts(
         vehiclePlanItems,
         expenses,
         tireEvents,
-        todayIso
+        todayIso,
+        undefined,
+        { trips, vehicles: fleetVehiclesForCalc, effectiveOdometer: latestOdo }
       );
 
       for (const ps of planStatuses) {

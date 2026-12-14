@@ -136,7 +136,7 @@ export const ChecklistRunner: React.FC<ChecklistRunnerProps> = ({
             ? completedDate || run.completedDate
             : undefined,
         odometer:
-          !isTrailer && parsedOdo !== undefined && Number.isFinite(parsedOdo) && parsedOdo >= 0
+          parsedOdo !== undefined && Number.isFinite(parsedOdo) && parsedOdo >= 0
             ? Math.round(parsedOdo)
             : undefined,
         completedBy: completedBy.trim() || 'Driver',
@@ -147,7 +147,6 @@ export const ChecklistRunner: React.FC<ChecklistRunnerProps> = ({
     [
       completedBy,
       completedDate,
-      isTrailer,
       notes,
       odometerInput,
       results,
@@ -369,28 +368,26 @@ export const ChecklistRunner: React.FC<ChecklistRunnerProps> = ({
             />
           </div>
 
-          {!isTrailer && (
-            <div>
-              <label className="block text-[11px] font-semibold text-[#555B55] dark:text-[#9FA6A0] mb-1">
-                Odometer (km)
-              </label>
-              <input
-                type="number"
-                inputMode="numeric"
-                min={0}
-                value={odometerInput}
-                onChange={(e) => {
-                  setOdometerInput(e.target.value);
-                  setDirty(true);
-                }}
-                onBlur={() => {
-                  if (dirty) void persistNow();
-                }}
-                placeholder="Optional"
-                className="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-xs font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] focus:outline-none focus:ring-2 focus:ring-[#C96F43]/40"
-              />
-            </div>
-          )}
+          <div>
+            <label className="block text-[11px] font-semibold text-[#555B55] dark:text-[#9FA6A0] mb-1">
+              {isTrailer ? 'Towed Distance (km)' : 'Odometer (km)'}
+            </label>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              value={odometerInput}
+              onChange={(e) => {
+                setOdometerInput(e.target.value);
+                setDirty(true);
+              }}
+              onBlur={() => {
+                if (dirty) void persistNow();
+              }}
+              placeholder="Optional"
+              className="w-full min-h-[44px] sm:min-h-[40px] px-3 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] bg-[#EBE7DF]/50 dark:bg-[#181A18] text-xs font-mono tabular-nums text-[#1A1D1A] dark:text-[#F2EFE9] focus:outline-none focus:ring-2 focus:ring-[#C96F43]/40"
+            />
+          </div>
 
           <div>
             <label className="block text-[11px] font-semibold text-[#555B55] dark:text-[#9FA6A0] mb-1">

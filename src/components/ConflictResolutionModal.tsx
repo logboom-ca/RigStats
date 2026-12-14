@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Check, CloudDownload, Upload } from 'lucide-react';
+import { AlertTriangle, Check, Clock, CloudDownload, Upload, X } from 'lucide-react';
 import { useSync } from '../context/SyncContext';
 import { AccessibleModal } from './ui/AccessibleModal';
 import type { SyncConflict } from '../types';
@@ -132,7 +132,8 @@ function getDiffFields(
 }
 
 export const ConflictResolutionModal: React.FC = () => {
-  const { syncConflicts, resolveSyncConflict } = useSync();
+  const { syncConflicts, conflictModalOpen, isOnline, resolveSyncConflict, deferSyncConflicts } =
+    useSync();
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const active = syncConflicts[0] || null;
@@ -154,8 +155,9 @@ export const ConflictResolutionModal: React.FC = () => {
 
   return (
     <AccessibleModal
-      open={Boolean(active)}
-      dismissible={false}
+      open={Boolean(active && conflictModalOpen)}
+      dismissible={busyKey === null}
+      onClose={deferSyncConflicts}
       labelledBy="sync-conflict-title"
       panelClassName="w-full max-w-xl max-h-[90dvh] rounded-xl border border-[#D4CEC2] dark:border-[#343A35] bg-[#F7F5F0] dark:bg-[#242825] shadow-xl flex flex-col overflow-hidden"
     >
@@ -176,9 +178,21 @@ export const ConflictResolutionModal: React.FC = () => {
                 </p>
               </div>
             </div>
-            <span className="font-mono tabular-nums text-[11px] font-semibold text-[#C96F43] shrink-0">
-              1 of {syncConflicts.length}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono tabular-nums text-[11px] font-semibold text-[#C96F43]">
+                1 of {syncConflicts.length}
+              </span>
+              <button
+                type="button"
+                disabled={busyKey === activeKey}
+                onClick={deferSyncConflicts}
+                title="Resolve later and continue logging"
+                aria-label="Resolve later"
+                className="p-1.5 rounded-lg text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18] disabled:opacity-50 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <div className="p-4 sm:p-5 space-y-4 overflow-y-auto">
@@ -193,6 +207,16 @@ export const ConflictResolutionModal: React.FC = () => {
               </span>
               . Choose which version to keep so no edits are silently lost.
             </p>
+
+            {!isOnline && (
+              <div
+                role="status"
+                className="rounded-lg border border-[#C96F43]/50 bg-[#C96F43]/10 px-3 py-2 text-xs text-[#C96F43]"
+              >
+                Offline right now — tap <span className="font-semibold">Resolve Later</span> to keep
+                logging offline and resolve once reconnected.
+              </div>
+            )}
 
             <div className="rounded-lg border border-[#D4CEC2] dark:border-[#343A35] overflow-hidden">
               <div className="grid grid-cols-3 bg-[#EBE7DF] dark:bg-[#181A18] px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-[#555B55] dark:text-[#9FA6A0]">
@@ -226,7 +250,16 @@ export const ConflictResolutionModal: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-1">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={busyKey === activeKey}
+                onClick={deferSyncConflicts}
+                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 rounded-lg border border-[#D4CEC2] dark:border-[#343A35] text-xs font-semibold text-[#555B55] dark:text-[#9FA6A0] hover:text-[#1A1D1A] dark:hover:text-[#F2EFE9] hover:bg-[#EBE7DF] dark:hover:bg-[#181A18] disabled:opacity-50 transition-colors sm:mr-auto"
+              >
+                <Clock className="w-4 h-4" />
+                Resolve Later
+              </button>
               <button
                 type="button"
                 disabled={busyKey === activeKey}

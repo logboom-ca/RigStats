@@ -14,5 +14,12 @@ migrations_dir = "migrations"
 binding = "RECEIPTS_BUCKET"
 bucket_name = "rigstats-receipts"
 
-# Configure GEMINI_API_KEY as an encrypted secret (never commit it to wrangler.toml):
+# Configure encrypted Pages secrets (never commit secret values to wrangler.toml):
 #   wrangler pages secret put GEMINI_API_KEY
+#
+# SESSION_SECRET signs HttpOnly household session cookies across Worker isolate restarts.
+# Generate >= 16 chars (e.g. `openssl rand -hex 32`); when unset, an ephemeral per-isolate key is used:
+#   wrangler pages secret put SESSION_SECRET
+#
+# Optional Gemini model override for receipt scanning (defaults to gemini-2.5-flash):
+#   wrangler pages secret put GEMINI_MODEL

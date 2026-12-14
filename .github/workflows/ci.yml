@@ -29,17 +29,20 @@ jobs:
             exit 1
           fi
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: npm ci
 
       - name: TypeScript type-check
-        run: bunx tsc --noEmit
+        run: npx tsc --noEmit
 
       - name: Run unit tests
-        run: bun run test
+        run: npm test
 
       - name: Production Vite build
-        run: bun run build
+        run: npm run build

@@ -132,20 +132,26 @@ const SidebarDriverInfo: React.FC = React.memo(() => {
 SidebarDriverInfo.displayName = 'SidebarDriverInfo';
 
 const ConflictBadge: React.FC = React.memo(() => {
-  const { syncConflicts } = useSync();
+  const { syncConflicts, openConflictModal } = useSync();
   if (syncConflicts.length === 0) return null;
   return (
-    <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#C96F43]/15 text-[#C96F43] text-[11px] font-semibold">
+    <button
+      type="button"
+      onClick={openConflictModal}
+      title="Review deferred sync conflicts"
+      aria-label={`Review ${syncConflicts.length} sync conflict${syncConflicts.length === 1 ? '' : 's'}`}
+      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#C96F43]/15 hover:bg-[#C96F43]/25 text-[#C96F43] text-[11px] font-semibold transition-colors"
+    >
       <AlertTriangle className="w-3.5 h-3.5" />
       {syncConflicts.length}
-    </span>
+    </button>
   );
 });
 ConflictBadge.displayName = 'ConflictBadge';
 
 const ConflictModalGate: React.FC = React.memo(() => {
-  const { syncConflicts } = useSync();
-  if (syncConflicts.length === 0) return null;
+  const { syncConflicts, conflictModalOpen } = useSync();
+  if (syncConflicts.length === 0 || !conflictModalOpen) return null;
   return (
     <ErrorBoundary compact resetKey="conflict-modal">
       <Suspense fallback={<ViewLoadingSkeleton variant="modal" />}>
@@ -218,6 +224,7 @@ export default function App() {
   } = useFleet();
   const {
     expenses,
+    trips,
     tireEvents,
     vehicleIssues,
     checklistTemplates,
@@ -266,13 +273,15 @@ export default function App() {
       checklistRuns,
       vehicles,
       expenses,
-      tireEvents
+      tireEvents,
+      undefined,
+      trips
     ).filter(
       (item) =>
         !item.isSnoozed &&
         (Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon')
     ).length;
-  }, [checklistTemplates, checklistRuns, vehicles, expenses, tireEvents]);
+  }, [checklistTemplates, checklistRuns, vehicles, expenses, tireEvents, trips]);
 
   const openVehicleReport = (vehicleId?: string, tab: VehicleReportTab = 'overview') => {
     setReportNav((prev) => ({

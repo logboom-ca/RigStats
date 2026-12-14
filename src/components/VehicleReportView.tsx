@@ -162,12 +162,24 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       checklistRuns,
       [selectedVehicle],
       expenses,
-      tireEvents
+      tireEvents,
+      todayIso,
+      trips,
+      vehicles
     ).filter(
       (item) =>
         Boolean(item.activeRun) || item.dueState === 'overdue' || item.dueState === 'due_soon'
     ).length;
-  }, [selectedVehicle, checklistTemplates, checklistRuns, expenses, tireEvents]);
+  }, [
+    selectedVehicle,
+    checklistTemplates,
+    checklistRuns,
+    expenses,
+    tireEvents,
+    todayIso,
+    trips,
+    vehicles,
+  ]);
 
   const latestOdometer = useMemo(() => {
     if (!selectedVehicle) return 0;
@@ -198,9 +210,20 @@ export const VehicleReportView: React.FC<VehicleReportViewProps> = ({
       expenses,
       tireEvents,
       todayIso,
-      excludedFallbackByPlanId
+      excludedFallbackByPlanId,
+      { trips, vehicles, effectiveOdometer: latestOdometer }
     );
-  }, [selectedVehicle, vehiclePlanItems, expenses, tireEvents, todayIso, excludedFallbackByPlanId]);
+  }, [
+    selectedVehicle,
+    vehiclePlanItems,
+    expenses,
+    tireEvents,
+    todayIso,
+    excludedFallbackByPlanId,
+    trips,
+    vehicles,
+    latestOdometer,
+  ]);
 
   const handleUnlinkMaintenanceTransaction = async (
     planItemId: string,

@@ -297,7 +297,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       relevantAssets,
       expenses,
       tireEvents,
-      todayIso
+      todayIso,
+      trips,
+      allFleetVehicles
     );
   }, [
     checklistTemplates,
@@ -309,6 +311,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     expenses,
     tireEvents,
     todayIso,
+    trips,
   ]);
 
   const dashboardChecklistAlerts = useMemo(
@@ -444,7 +447,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       maintenancePlans,
       wearItems,
       trips,
-      { includeSnoozed: true }
+      { includeSnoozed: true, allVehicles: allFleetVehicles }
     );
     return computed.map((alert) => {
       if (alert.snoozedUntil) return alert;
